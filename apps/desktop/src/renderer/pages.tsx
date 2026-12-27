@@ -31,8 +31,8 @@ export function Home() {
             <p className="clamp3">{hero.overview}</p>
             <div className="actions">
               <button type="button" className="primary" onClick={() => playCard(hero)}><Icon name="play" fill size={18} />Play</button>
-              <SaveButton card={hero} />
               <LaterButton card={hero} />
+              <SaveButton card={hero} />
               <IconButton icon="info" label="Details" onClick={() => open(hero)} />
             </div>
           </div>
@@ -195,7 +195,7 @@ const from = (lists: { local?: boolean }[]) => (lists.every((l) => l.local) ? 'K
 /** The queue: what plays, one after the other. */
 function Later() {
   const { library: { later }, playLater, open, first } = useStore();
-  if (!later.length) return <p className="empty">Nothing to watch later yet. Use the clock on any movie, show or episode to queue it here.</p>;
+  if (!later.length) return <p className="empty">Nothing to watch later yet. Use “Watch later” on any movie, show or episode to queue it here.</p>;
   return (
     <>
       <p className="buttons"><button type="button" className="primary" disabled={!later.some((l) => l.ids.length)} onClick={() => playLater()}><Icon name="play" fill size={18} />Play all</button></p>
@@ -394,8 +394,8 @@ function EpisodeRow({ card, number, line, next, onPlay, children }: { card: Card
       </button>
       {next && <span className="pill on">Up next</span>}
       {children}
+      <LaterButton card={card} small />
       <SaveButton card={card} />
-      <LaterButton card={card} />
       <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
     </li>
   );
@@ -450,8 +450,8 @@ export function TitlePage({ id }: { id: string }) {
               ? <button type="button" className="primary" disabled={!next} onClick={() => next && play({ id: next.id })}><Icon name="play" fill size={18} />{next ? `${next.position ? 'Resume' : 'Play'} ${episodeCode(next)}` : 'Play'}</button>
               : <button type="button" className="primary" onClick={() => play({ id })}><Icon name="play" fill size={18} />{card.position ? 'Resume' : 'Play'}</button>}
             {card.position > 0 && <button type="button" className="secondary" onClick={() => play({ id, fromStart: true })}>Start over</button>}
-            <SaveButton card={card} />
             <LaterButton card={card} />
+            <SaveButton card={card} />
             <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
             <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => hide(card)} />
           </div>

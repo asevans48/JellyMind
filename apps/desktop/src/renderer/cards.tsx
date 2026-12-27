@@ -22,9 +22,19 @@ export const SaveButton = ({ card }: { card: Card }) => {
   return <IconButton icon="heart" fill={card.favourite} on={card.favourite} label={card.favourite ? 'Remove from list' : 'Add to list'} onClick={() => save(card)} />;
 };
 
-export const LaterButton = ({ card }: { card: Card }) => {
+const laterLabel = (card: Card) => (card.later ? 'Remove from Watch later' : 'Watch later');
+export const LaterIcon = ({ card }: { card: Card }) => {
   const { later } = useStore();
-  return <IconButton icon="clock" on={!!card.later} label={card.later ? 'Remove from Watch later' : 'Watch later'} onClick={() => later(card)} />;
+  return <IconButton icon="clock" on={!!card.later} label={laterLabel(card)} onClick={() => later(card)} />;
+};
+/** In words, wherever there is room for them. */
+export const LaterButton = ({ card, small = false }: { card: Card; small?: boolean }) => {
+  const { later } = useStore();
+  return (
+    <button type="button" className={`${small ? 'pill' : 'secondary'} later${card.later ? ' on' : ''}`} aria-label={laterLabel(card)} aria-pressed={!!card.later} title={laterLabel(card)} onClick={() => later(card)}>
+      <Icon name={card.later ? 'check' : 'plus'} size={small ? 15 : 18} />Watch later
+    </button>
+  );
 };
 
 export const Bar = ({ value }: { value: number }) =>
@@ -57,7 +67,7 @@ function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }
         <div className="actions">
           <button type="button" className="round-play" aria-label={card.position ? 'Resume' : 'Play'} onClick={() => playCard(card)}><Icon name="play" fill /></button>
           <SaveButton card={card} />
-          <LaterButton card={card} />
+          <LaterIcon card={card} />
           <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => {
             hide(card);
             close();

@@ -222,6 +222,37 @@ try {
     await page.locator('.hero h1').waitFor();
     assert.equal(await page.getByRole('region', { name: 'Finish watching' }).count(), 0);
   });
+  await step('Watch later drops what is played to its end, with the server keeping the marks', async () => {
+    await tab('Shows');
+    await page.locator('.grid .card-main', { hasText: 'Hollow Pines' }).click();
+    await page.locator('.hero').getByRole('button', { name: 'Watch later', exact: true }).click();
+    await shot('show-page');
+    await tab('Shows');
+    await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Watch later', exact: true }).click();
+    await tab('Movies');
+    await page.locator('.grid .card-main', { hasText: 'Glass Harbor' }).click();
+    await page.locator('.hero').getByRole('button', { name: 'Watch later', exact: true }).click();
+    const finish = async (row: string) => {
+      await tab('My list');
+      await page.getByRole('radio', { name: /^Watch later/ }).click();
+      await button(`Play ${row}`).click();
+      await moving(page);
+      await toTheEnd();
+      await page.locator('.up-next').waitFor({ timeout: 40_000 });
+      await page.keyboard.press('Escape');
+    };
+    await finish('Glass Harbor');
+    await page.getByRole('radio', { name: 'Watch later 2' }).waitFor();
+    await finish('Thaw');
+    await page.getByRole('radio', { name: 'Watch later 1' }).waitFor();
+    await page.getByText('3 episodes left').waitFor();
+    await finish('Hollow Pines');
+    await page.getByText('Next: S1 E2').waitFor();
+    await page.getByText('2 episodes left').waitFor();
+    await page.locator('.episode').getByRole('button', { name: 'Remove from Watch later' }).click();
+    await page.getByText('Nothing to watch later yet').waitFor();
+  });
   await step('collections and playlists open', async () => {
     await tab('Genres');
     await page.locator('.band', { hasText: 'From your server' }).locator('.tile').first().click();

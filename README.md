@@ -25,7 +25,7 @@ My list has a History tab (also under Settings) with the movies and shows you wa
 lately, then choose what to clear. Cleared titles count as not watched and no longer shape recommendations. With
 read-only mode off, this removes the marks from your server and cannot be undone.
 
-Watch later is a queue, separate from the hearts: use the clock on any movie, show or episode. Play all runs through it,
+Watch later is a queue, separate from the hearts: press Watch later on any movie, show or episode. Play all runs through it,
 a show as the episodes you have left. Titles leave once you finish them. The queue stays on this device.
 
 Speak instead of typing with the microphone button or the V key: tap to talk until you stop, or hold it

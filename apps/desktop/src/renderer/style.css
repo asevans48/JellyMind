@@ -31,6 +31,7 @@ img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .primary:hover:enabled { background: #6aeed8; }
 .secondary { background: rgb(35 40 54 / 0.9); }
 .secondary:hover:enabled { background: #323950; }
+.secondary.later.on { color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal); }
 .text-button { color: var(--teal); font-size: 14px; font-weight: 550; }
 .text-button:hover { text-decoration: underline; }
 .icon-button { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: rgb(26 30 40 / 0.8); border: 1px solid var(--line); transition: background var(--quick); }
