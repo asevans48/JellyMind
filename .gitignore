@@ -21,3 +21,6 @@ coverage/
 
 # OS and editor files
 .DS_Store
+
+# Design tool exports and prompts, kept on this machine only
+docs/design/stitch*

@@ -2,9 +2,7 @@
 
 Status: draft for review · 2026-12-26 · builds on [../PLAN.md](../PLAN.md)
 
-Companion files: [DESIGN.md](DESIGN.md) holds the visual system (colours, type, spacing,
-components) in the format Google Stitch imports. [stitch-prompts.md](stitch-prompts.md) holds the
-prompts that generate each screen.
+Companion file: [DESIGN.md](DESIGN.md) holds the visual system (colours, type, spacing, components).
 
 ## 1. What we are making
 
