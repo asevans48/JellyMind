@@ -8,7 +8,7 @@
 #
 # Precedence, highest first:
 #   1. variables already set in the environment
-#   2. secrets/ai-server.env and secrets/jellyfin.env
+#   2. secrets/ai-server.env, secrets/jellyfin.env and secrets/database.env
 #   3. .env.local
 
 JELLYMIND_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,6 +16,7 @@ JELLYMIND_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 JELLYMIND_ENV_FILES=(
   "$JELLYMIND_ROOT/secrets/ai-server.env"
   "$JELLYMIND_ROOT/secrets/jellyfin.env"
+  "$JELLYMIND_ROOT/secrets/database.env"
   "$JELLYMIND_ROOT/.env.local"
 )
 

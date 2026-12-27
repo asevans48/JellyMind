@@ -1,0 +1,11 @@
+# Only what the image is made from. Secrets and settings must never be copied into it.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages
+!apps/server
+!scripts
+**/node_modules
+**/test
+**/.env*

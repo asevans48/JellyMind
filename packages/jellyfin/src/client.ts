@@ -205,6 +205,16 @@ export class JellyfinClient {
     return { version, userId: this.#userId };
   }
 
+  /** The user behind the token. Undefined for an API key, which has none. Fails when the token is not valid. */
+  async tokenUser(): Promise<string | undefined> {
+    try {
+      return (await this.#get<{ Id?: string }>('/Users/Me')).Id;
+    } catch (e) {
+      if (axios.isAxiosError(e) && e.response?.status === 400) return undefined;
+      throw e;
+    }
+  }
+
   async libraries(): Promise<Library[]> {
     const found = this.#usesApiKey ? await this.#allLibraries() : await this.#myLibraries();
     // A playlists folder must never count as a scope; see ApprovalRegistry.

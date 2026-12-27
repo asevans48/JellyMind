@@ -28,6 +28,8 @@ const EnvSchema = z.object({
   JELLYMIND_EMBEDDINGS_DIMENSIONS: z.coerce.number().int().positive().optional(),
   JELLYMIND_LLM_MODEL: z.string().optional(),
   JELLYMIND_STT_MODEL: z.string().optional(),
+  JELLYMIND_DATABASE_URL: z.string().regex(/^postgres(?:ql)?:\/\/\S+$/).optional(),
+  JELLYMIND_SERVER_URL: httpUrl.optional(),
 });
 
 export interface JellyfinConfig {
@@ -56,6 +58,10 @@ export interface AppConfig {
   jellyfin: JellyfinConfig;
   ai?: AiConfig;
   embeddingsSource: EmbeddingsSource;
+  /** Postgres for the index. Holds a password. Without it the index is a file. */
+  databaseUrl?: string | undefined;
+  /** A JellyMind server that holds the index, for apps. */
+  serverUrl?: string | undefined;
   /** Problems worth showing. Never contains a credential. */
   warnings: string[];
 }
@@ -93,6 +99,8 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   }
 
   return {
+    databaseUrl: e.JELLYMIND_DATABASE_URL,
+    serverUrl: e.JELLYMIND_SERVER_URL,
     embeddingsSource: e.JELLYMIND_EMBEDDINGS_SOURCE,
     jellyfin: {
       url: e.JELLYMIND_JELLYFIN_URL,

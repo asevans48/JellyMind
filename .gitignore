@@ -20,6 +20,7 @@ coverage/
 /.eval/
 
 # Local data
+/data/
 *.duckdb
 *.duckdb.wal
 

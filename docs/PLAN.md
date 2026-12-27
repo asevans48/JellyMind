@@ -382,8 +382,8 @@ One logical schema, two implementations, one conformance test suite that both mu
 
 | Capability | DuckDB | Postgres |
 |---|---|---|
-| Lexical | `fts` extension, BM25 via `match_bm25` | weighted `tsvector` generated column + GIN, `websearch_to_tsquery`, `ts_rank_cd` |
-| Vector | One table per embedder with a `FLOAT[n]` column, exact `array_cosine_similarity` scan | One table per embedder with a `pgvector` column |
+| Lexical | `fts` extension, BM25 via `match_bm25` | weighted `tsvector` column + GIN. Each word is ranked by itself and weighted by how rare it is, since Postgres does not do that |
+| Vector | One table per embedder with a `FLOAT[n]` column, exact `array_cosine_similarity` scan | One `pgvector` table for all embedders, exact scan |
 | Fuzzy title | In Core, by shared letter groups over the titles in memory, so both stores behave the same | The same |
 | Deployment | One file, one writer process | Any reachable Postgres with `vector` installed |
 
@@ -408,15 +408,12 @@ section 4.9), add small boosts (exact title, preferred type), over-fetch, then h
 ### 4.4 Permissions and per-user state
 
 The index is shared, but Jellyfin users can have different library access and parental limits.
-Core never returns index rows directly. It takes the candidate ids and calls
-`GET /Items?ids=...&userId=...&enableUserData=true` with the caller's token. Jellyfin returns only
-what that user may see, with fresh watched state, resume position and image tags.
-
-The same call applies per-user filters such as `isPlayed=false`, so Core does not mirror watched
-state. Purely structured requests ("unwatched comedies from the 90s by rating") skip the index and
-go straight to Jellyfin's native filters. For recommendations Core reads a user's watch history
-from Jellyfin on demand and caches it for a few minutes. Favourites and playlists are read the
-same way, so one viewer's playlist never reaches another viewer through the index.
+Core answers with ids only, and only ids the caller may see. Before the first answer it lists what
+that caller can see in Jellyfin, with the caller's own token, and keeps the list for five minutes.
+Searches, similar titles, recommendations and themes are all limited to it, so a hidden title does
+not take up a place in the results either. The app then reads the titles themselves from Jellyfin
+with its own sign-in, so watched marks, playlists and artwork never pass through Core. What the
+viewer has watched, saved or put in a list is sent with each question and not kept.
 
 Clients authenticate to Core with their Jellyfin access token. Core validates it with
 `GET /Users/Me` and caches the result briefly. There is no separate account system. Embedded Core
@@ -470,16 +467,20 @@ index before planning.
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/capabilities` | Which of embeddings, LLM, STT are configured; index status |
-| `POST /v1/query` | Prompt in; SSE stream of `plan`, `results`, optional `action` |
-| `POST /v1/search` | Hybrid search with explicit filters, no planner |
-| `GET /v1/similar/{itemId}` | Similar titles: vector neighbours, re-ranked and diversified |
-| `GET /v1/home` | Ordered home rows for the calling user, each with a reason |
-| `GET /v1/rows/{rowId}` | One row in full, for "See all" and lazy loading |
-| `GET /v1/genres`, `GET /v1/themes` | Cleaned genre list; library themes from clustering |
-| `POST /v1/feedback` | Record or undo "Not interested" |
-| `POST /v1/stt` | Audio in, transcript out |
-| `GET /v1/index/status`, `POST /v1/index/sync` | Admin |
+| `GET /health` | Whether it is running. The only route without a sign-in |
+| `GET /v1/status` | How much is indexed, which embedders are in use, whether there is a language model |
+| `POST /v1/read` | A prompt read by the rules, at once |
+| `POST /v1/plan` | A prompt read by the language model, in seconds |
+| `POST /v1/find` | Carries out a plan |
+| `GET /v1/similar?id=` | Similar titles |
+| `POST /v1/home` | Picks, "because" rows and themes for the taste sent with it |
+
+Every answer is `{ "ok": ... }` or `{ "problem": "..." }`. Send `Authorization: Bearer <Jellyfin token>`.
+An API key belongs to no user, so it also needs `X-JellyMind-User: <user id>`; with a user's own token
+that header is ignored. Speech-to-text is added in Phase 6.
+
+The server speaks plain HTTP. Outside the home network, put it behind a proxy with TLS, because the
+token is sent with every request.
 
 ### 4.8 Configuration
 
@@ -750,6 +751,23 @@ watching screen is skipped: one connection is one viewer.
 | Time for the language model | 4 to 8 s for one request, 12.6 s median with three at once. Results from the rules show first and are replaced only when the model reads something different |
 | Read-only check on the live server | Passed, reads only |
 | Not covered | Prompts written by the owner. The 36 were invented together with the rules, so real prompts will do worse |
+
+### 6.6 Phase 3 results
+
+| Item | Result |
+|---|---|
+| Built | Postgres store, `apps/server`, sign-in with the Jellyfin token, limits per viewer, a switch in the app's Settings, a Dockerfile, CI jobs for a real Postgres and for the image |
+| Shared store tests | Both stores pass all 14. Postgres ran as PGlite: real Postgres with pgvector, compiled to WebAssembly |
+| Search eval, DuckDB and Postgres | Descriptions in the top 5: 88% and 88%. Titles, people and similar titles: the same. Median 25 ms and 16 ms, without the model |
+| Full text alone | Descriptions in the top 5: 59% and 56% |
+| Restricted user | Never gets a hidden id from search, similar titles, named titles, recommendations or themes, nor by naming ids or claiming to be somebody else |
+| Real library | The server read all 2,806 titles, reads only |
+| Not run | Docker does not work on the development Mac. The image's steps were run by hand and the result started; the image itself and a Postgres server are first tested in CI |
+
+- Set `JELLYMIND_DATABASE_URL` to use Postgres, in the server or directly in the app. The app then keeps
+  each viewer's index in a schema of its own.
+- Themes, prompts read by the rules and the total count come from the whole library. A theme that is
+  mostly hidden from a viewer is left out.
 
 ## 7. Risks
 

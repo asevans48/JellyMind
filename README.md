@@ -22,6 +22,7 @@ found at gemma.ai/resources/terms.
 ## Check it
 
 ```sh
+pnpm server     # one index for every device, read from your server; see docs/PLAN.md 4.7
 pnpm check      # types, lint, tests
 pnpm e2e        # drives the app against the mock server
 pnpm live:app   # drives the app against your server, reading only; prints counts, never titles

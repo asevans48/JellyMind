@@ -20,6 +20,7 @@
     "spike:package": "node spikes/desktop/duckdb-package.ts",
     "build": "node apps/desktop/build.ts",
     "app": "pnpm build && scripts/with-env.sh apps/desktop/node_modules/.bin/electron apps/desktop",
+    "server": "scripts/with-env.sh node apps/server/src/main.ts",
     "app:mock": "pnpm build && node apps/desktop/test/play-mock.ts",
     "e2e": "pnpm build && node apps/desktop/test/e2e.ts",
     "live:app": "pnpm build && scripts/with-env.sh node apps/desktop/test/live.ts",

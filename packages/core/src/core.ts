@@ -52,6 +52,8 @@ export interface PlanAnswer extends SearchAnswer {
  */
 export const WORDS_WEIGHT = 0.05;
 const RANK = 60;
+/** The ids one viewer may see. Undefined when the whole index is theirs. */
+export type Visible = ReadonlySet<string> | undefined;
 const TITLES: ItemType[] = ['Movie', 'Series'];
 const BATCH = 8;
 const RETRY_MS = 30_000;
@@ -250,21 +252,27 @@ export class Core {
   }
 
   /** Undefined until the library has been learned. */
-  async home(taste: Taste): Promise<Home | undefined> {
+  async home(taste: Taste, visible?: Visible): Promise<Home | undefined> {
     const vectors = await this.titleVectors();
     if (!vectors) return undefined;
-    const { picks, fit } = recommend(taste, this.#items, vectors.map);
+    const sees = (id: string) => visible?.has(id) ?? true;
+    const { picks, fit } = recommend(taste, this.#items, visible ? new Map([...vectors.map].filter(([id]) => sees(id))) : vectors.map);
     const out = new Set(taste.exclude);
     const because: Home['because'] = [];
     for (const seed of taste.seeds) {
       if (because.length === 3) break;
-      const items = (await this.similar(seed, 24)).map((f) => f.id).filter((id) => !out.has(id)).slice(0, 14);
+      const items = (await this.similar(seed, 24, visible)).map((f) => f.id).filter((id) => !out.has(id)).slice(0, 14);
       // Two rows about the same thing are one too many.
       if (items.length < 4 || because.some((b) => b.items.filter((i) => items.includes(i)).length > items.length / 3)) continue;
       because.push({ seed, items });
     }
+    // Its name was made from all its titles, so a theme that is mostly hidden stays hidden.
+    const themes = (await this.themes()).flatMap((t) => {
+      const items = t.items.filter(sees);
+      return items.length === t.items.length ? [t] : items.length >= Math.max(4, t.items.length / 2) ? [{ ...t, items }] : [];
+    });
     const liking = (t: Theme) => t.items.reduce((s, id) => s + (fit[id] ?? 0), 0) / t.items.length;
-    return { picks, fit, because, themes: (await this.themes()).toSorted((a, b) => liking(b) - liking(a)) };
+    return { picks, fit, because, themes: themes.toSorted((a, b) => liking(b) - liking(a)) };
   }
 
   // ---- Asking it ----
@@ -310,8 +318,8 @@ export class Core {
   }
 
   /** Carries out a plan. `only` and `not` are ids that depend on the viewer, such as what they have watched. */
-  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; limit?: number } = {}): Promise<PlanAnswer> {
-    const { limit = 60 } = options;
+  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; limit?: number; visible?: Visible } = {}): Promise<PlanAnswer> {
+    const { limit = 60, visible } = options;
     const { filters: f, sort } = plan;
     const filter: Filter = {
       genres: f.genres, people: f.people, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
@@ -320,7 +328,7 @@ export class Core {
     };
     const only = options.only && new Set(options.only);
     const not = new Set(options.not);
-    const open = (id: string) => !not.has(id) && (only?.has(id) ?? true);
+    const open = (id: string) => (visible?.has(id) ?? true) && !not.has(id) && (only?.has(id) ?? true);
     const arrange = (list: Found[]) => {
       const kept = list.filter((x) => open(x.id));
       if (sort === 'relevance') return kept.slice(0, limit);
@@ -331,16 +339,16 @@ export class Core {
       // With a description too, only titles that fit it well are put in order.
       return (text || plan.referenceTitle ? kept.slice(0, 24) : kept).toSorted((a, b) => value(b) - value(a)).slice(0, limit);
     };
-    const named = plan.referenceTitle ? this.titles.find(plan.referenceTitle, { limit: 1, atLeast: 0.5 })[0] : undefined;
+    const named = plan.referenceTitle ? this.titles.find(plan.referenceTitle, { limit: 1, atLeast: 0.5, keep: (i) => visible?.has(i.id) ?? true })[0] : undefined;
     const reference = named && { id: named.item.id, score: named.score };
     const text = [plan.semanticQuery, plan.lexicalQuery].filter(Boolean).join(' ');
     if (plan.intent === 'similar_to' && reference) {
-      const alike = (await this.similar(reference.id, 200)).filter((x) => matches(this.#items.get(x.id), filter));
+      const alike = (await this.similar(reference.id, 200, visible)).filter((x) => matches(this.#items.get(x.id), filter));
       return { titles: arrange(alike), episodes: [], meaning: true, reference };
     }
     if (text) {
       // Enough to still fill the page after the viewer's own limits.
-      const found = await this.search(text, { filter, limit: only || not.size ? 1000 : Math.max(limit, 60) });
+      const found = await this.search(text, { filter, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible ? { episodes: 200 } : {}) });
       return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference };
     }
     const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && matches(i, filter));
@@ -390,16 +398,17 @@ export class Core {
   }
 
   /** Titles like this one. An episode stands for its series. */
-  async similar(id: string, limit = 14): Promise<Found[]> {
+  async similar(id: string, limit = 14, visible?: Visible): Promise<Found[]> {
     const asked = this.#items.get(id);
     const item = asked?.type === 'Episode' && asked.seriesId ? this.#items.get(asked.seriesId) : asked;
-    if (!item) return [];
+    const sees = (x: string) => visible?.has(x) ?? true;
+    if (!item || !sees(item.id)) return [];
     const vectors = await this.titleVectors();
     const mine = vectors?.map.get(item.id);
-    if (!vectors || !mine) return this.#alikeOnPaper(item, limit);
+    if (!vectors || !mine) return this.#alikeOnPaper(item, limit, sees);
     const scored = [...vectors.map].flatMap(([other, v]) => {
       const o = this.#items.get(other);
-      return !o || other === item.id ? [] : [{ id: other, score: dot(mine, v) + 0.1 * onPaper(item, o), why: ['meaning'] as Why[] }];
+      return !o || other === item.id || !sees(other) ? [] : [{ id: other, score: dot(mine, v) + 0.1 * onPaper(item, o), why: ['meaning'] as Why[] }];
     });
     // One more from the same collection is welcome; a row of sequels is not.
     const groups = new Set(item.collections);
@@ -410,9 +419,9 @@ export class Core {
     });
     return diversify(ranked, vectors.map, limit, 0.15);
   }
-  #alikeOnPaper(item: IndexItem, limit: number): Found[] {
+  #alikeOnPaper(item: IndexItem, limit: number, sees: (id: string) => boolean): Found[] {
     return [...this.#items.values()]
-      .filter((o) => o.type !== 'Episode' && o.id !== item.id)
+      .filter((o) => o.type !== 'Episode' && o.id !== item.id && sees(o.id))
       .map((o) => ({ id: o.id, score: onPaper(item, o), why: ['words'] as Why[] }))
       .filter((x) => x.score > 0.2)
       .toSorted((a, b) => b.score - a.score)

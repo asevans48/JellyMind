@@ -9,6 +9,8 @@ export interface OpenOptions {
   vendor: string;
   /** The folder that has the built-in model, if it was shipped. */
   models: string;
+  /** A Postgres to use instead of the file, and the viewer's own part of it. */
+  database?: { url: string; schema: string } | undefined;
   ai: AiConfig | undefined;
   embeddingsSource: EmbeddingsSource;
 }

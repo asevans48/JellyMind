@@ -1,0 +1,19 @@
+{
+  "name": "@jellymind/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/api.ts" },
+  "dependencies": {
+    "@jellymind/ai": "workspace:*",
+    "@jellymind/contracts": "workspace:*",
+    "@jellymind/core": "workspace:*",
+    "@jellymind/jellyfin": "workspace:*",
+    "@jellymind/store": "workspace:*",
+    "@jellymind/store-duckdb": "workspace:*",
+    "@jellymind/store-postgres": "workspace:*",
+    "@jellymind/sync": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": { "@jellymind/jellyfin-mock": "workspace:*" }
+}

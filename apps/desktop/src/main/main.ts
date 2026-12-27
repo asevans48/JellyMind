@@ -8,14 +8,15 @@ import { tasteOf } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
-import type { Api, Status } from '../api.ts';
+import type { Api, IndexView, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
 import { ask, think } from './ask.ts';
-import { CoreHost } from './core-host.ts';
+import { CoreHost, type Index } from './core-host.ts';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
 import { Overlay } from './overlay.ts';
 import { openPlayback } from './playback.ts';
+import { RemoteCore } from './remote-core.ts';
 
 if (process.env['JELLYMIND_DATA_DIR']) app.setPath('userData', process.env['JELLYMIND_DATA_DIR']);
 const data = (name: string) => join(app.getPath('userData'), name);
@@ -51,6 +52,18 @@ const saved = {
   forget: () => rmSync(data('connection'), { force: true }),
 };
 
+/** The JellyMind server chosen in Settings. Not a secret: the sign-in it gets is the one saved above. */
+const chosen = {
+  read(): string | undefined {
+    try {
+      return z.object({ server: Url.optional() }).parse(JSON.parse(readFileSync(data('index.json'), 'utf8'))).server;
+    } catch {
+      return undefined;
+    }
+  },
+  write: (server: string | undefined) => writeFileSync(data('index.json'), JSON.stringify({ server })),
+};
+
 function deviceId(): string {
   try {
     return readFileSync(data('device-id'), 'utf8');
@@ -84,7 +97,9 @@ interface Connected {
   client: JellyfinClient;
   library: LibraryService;
   media: MediaServer;
-  core: CoreHost;
+  core: Index;
+  /** Opens the index on a JellyMind server, or on this computer. */
+  openIndex(server: string | undefined): Index;
   playing: Map<string, { itemId: string; duration: number }>;
   stop(): void;
 }
@@ -107,7 +122,7 @@ const makeClient = (config: JellyfinConfig) =>
 /** Files that are in the packaged app, and in the repository while developing. */
 const shipped = (name: string) => join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), '../..'), name);
 /** The AI server comes from the settings files. Without them everything runs on this machine. */
-function aiSettings(): Pick<AppConfig, 'ai' | 'embeddingsSource'> {
+function aiSettings(): Pick<AppConfig, 'ai' | 'embeddingsSource' | 'databaseUrl' | 'serverUrl'> {
   try {
     return loadConfig({ JELLYMIND_JELLYFIN_URL: 'http://unused', ...process.env });
   } catch {
@@ -132,25 +147,32 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     timer = setTimeout(() => {
       library.load().then(() => {
         send('library-changed');
-        if (titlesChanged) core.sync().catch(() => {});
+        if (titlesChanged) connected?.core.sync().catch(() => {});
         titlesChanged = false;
       }).catch(() => {});
     }, 4000);
   };
   const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(false) });
   connected?.stop();
-  const { ai, embeddingsSource } = aiSettings();
-  const core = new CoreHost(join(import.meta.dirname, 'worker.js'), {
+  const { ai, embeddingsSource, databaseUrl, serverUrl } = aiSettings();
+  const changed = (view: IndexView) => send('index', view);
+  // Jellyfin itself is only ever asked through the client that checks each request.
+  const other = (server: string) => {
+    if (new URL(server).host === new URL(client.baseUrl).host) throw new Friendly('That is the Jellyfin server. A JellyMind server has an address of its own.');
+    return server;
+  };
+  const openIndex = (server: string | undefined): Index => server ? new RemoteCore(other(server), { token: client.accessToken, userId }, changed) : new CoreHost(join(import.meta.dirname, 'worker.js'), {
     // One index per server and viewer, so it never holds a title this viewer may not see.
     path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai, embeddingsSource,
-  }, () => library.indexItems(), (view) => send('index', view), () => send('home-changed'));
+    ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
+  }, () => library.indexItems(), changed, () => send('home-changed'));
   connected = {
-    client, library, media, core, playing: new Map(),
+    client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, playing: new Map(),
     stop: () => {
       clearTimeout(timer);
       unwatch();
       media.stop();
-      void core.close();
+      void connected?.core.close();
     },
   };
   const ready = () =>
@@ -287,6 +309,27 @@ const handlers: Handlers = {
   },
   setHidden: async (id, on) => live().library.setHidden(Id.parse(id), on === true),
   index: async () => live().core.view(),
+  useServer: async (input) => {
+    if (aiSettings().serverUrl) throw new Friendly('The JellyMind server comes from your settings files');
+    const url = Url.optional().safeParse(input || undefined);
+    if (!url.success) throw new Friendly('That is not a web address');
+    const c = live();
+    if (url.data) {
+      const trial = c.openIndex(url.data) as RemoteCore;
+      try {
+        await trial.check();
+      } catch (e) {
+        throw new Friendly((e as Error).name === 'Error' ? (e as Error).message : 'That server could not be reached');
+      } finally {
+        await trial.close();
+      }
+    }
+    chosen.write(url.data);
+    const old = c.core;
+    c.core = c.openIndex(url.data);
+    void old.close();
+    send('index', c.core.view());
+  },
   after: (id) => {
     const { core, library } = live();
     return afterTitle(library, async (about) => (await core.similar(about, 40)).map((f) => f.id), Id.parse(id));

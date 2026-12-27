@@ -394,12 +394,35 @@ function IndexPanel() {
     void api.index().then(setIndex, () => {});
     return api.onIndex(setIndex);
   }, []);
+  const [address, setAddress] = useState('');
+  const [open, setOpen] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const [busy, setBusy] = useState(false);
   if (!index) return null;
+  const use = (url?: string) => {
+    setBusy(true);
+    setProblem(undefined);
+    api.useServer(url).then(() => setOpen(false), (e: unknown) => setProblem(message(e))).finally(() => setBusy(false));
+  };
   return (
     <section className="panel">
       <h2>Search</h2>
       <p>{indexLine(index)}</p>
-      {index.model && <p className="meta">{index.builtIn ? `The model (${index.model}) runs on this computer. Nothing is sent anywhere.` : `The model (${index.model}) runs on your AI server.`}</p>}
+      {index.server && <p className="meta">The index is on the JellyMind server at {index.server}, which every device can share.</p>}
+      {index.problem && <p className="warning">{index.problem}. Search finds titles by name until then.</p>}
+      {index.model && <p className="meta">{index.builtIn ? (index.server ? `The model (${index.model}) runs on that server.` : `The model (${index.model}) runs on this computer. Nothing is sent anywhere.`) : `The model (${index.model}) runs on your AI server.`}</p>}
+      {index.server ? <button type="button" className="secondary" disabled={busy} onClick={() => use()}>Use this computer instead</button>
+        : open ? (
+          <form className="server" onSubmit={(e) => {
+            e.preventDefault();
+            use(address);
+          }}>
+            <label>JellyMind server address<input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="http://media-box:8765" spellCheck={false} autoFocus /></label>
+            <p className="meta">Your Jellyfin sign-in is sent to it with each question, so it can check what you may see. Use only a server you trust.</p>
+            <button type="submit" className="secondary" disabled={busy || !address.trim()}>{busy ? 'Checking' : 'Use this server'}</button>
+          </form>
+        ) : <button type="button" className="secondary" onClick={() => setOpen(true)}>Use a JellyMind server</button>}
+      {problem && <p className="warning" role="alert">{problem}</p>}
     </section>
   );
 }

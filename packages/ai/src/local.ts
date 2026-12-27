@@ -1,9 +1,10 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Tokenizer } from '@huggingface/tokenizers';
 import * as ort from 'onnxruntime-node';
 import { normalise, type Embedder } from './embedder.ts';
-import type { LocalModel } from './models.ts';
+import { BUILT_IN, type LocalModel } from './models.ts';
 
 /** Runs an embeddings model on this machine's CPU. Nothing leaves the machine, and nothing is downloaded. */
 export class LocalEmbedder implements Embedder {
@@ -63,4 +64,11 @@ export class LocalEmbedder implements Embedder {
     for (let i = 0; i < data.length; i++) sum[i % size] = (sum[i % size] ?? 0) + (data[i] ?? 0);
     return normalise(sum);
   }
+}
+
+/** The model that ships with JellyMind. Undefined when it is not there or this machine cannot run it; full text still works. */
+export async function openBuiltIn(models: string): Promise<Embedder | undefined> {
+  const folder = join(models, BUILT_IN.name);
+  if (!existsSync(join(folder, BUILT_IN.file))) return undefined;
+  return LocalEmbedder.open(folder, BUILT_IN).catch(() => undefined);
 }

@@ -7,6 +7,8 @@ export const MOVIES_LIBRARY = id(0x1001);
 export const SHOWS_LIBRARY = id(0x1002);
 export const USER_ID = id(0x2001);
 export const OTHER_USER_ID = id(0x2002);
+/** Has parental limits. */
+export const CHILD_USER_ID = id(0x2003);
 export const COLLECTIONS_LIBRARY = id(0x1003);
 export const PLAYLISTS_FOLDER = id(0x1004);
 
@@ -96,6 +98,8 @@ export const LIBRARY: readonly MockItem[] = [
 ].map(withCast);
 
 const byName = (...names: string[]) => names.map((n) => LIBRARY.find((i) => i.Name === n)?.Id ?? '');
+/** What the child may not see: a movie from a collection, one with a shared cast, and a whole series. */
+export const RESTRICTED: ReadonlySet<string> = new Set(byName('Night Ferry', 'Low Tide', 'Copper Wire', 'Hollow Pines'));
 export const LISTS: readonly MockList[] = [
   { Id: id(0x3001), Name: 'Lost at Sea', Type: 'BoxSet', items: byName('Night Ferry', 'Low Tide', 'Cold Pier', 'Glass Harbor') },
   { Id: id(0x3002), Name: 'Deep Space [Smart]', Type: 'BoxSet', items: byName('Second Sun', 'The Long Orbit', 'Monolith Nine') },

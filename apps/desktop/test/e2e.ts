@@ -1,9 +1,10 @@
 /**
  * Drives the built app against the mock server.
- *   node test/e2e.ts [signed-in|read-only|endings|all] [screenshot folder]
+ *   node test/e2e.ts [signed-in|read-only|endings|remote|all] [screenshot folder]
  * The parts share nothing, so they can run at the same time.
  */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { MockJellyfin } from '@jellymind/jellyfin-mock';
@@ -11,7 +12,7 @@ import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
 const [, , part = 'all', shots] = process.argv;
-assert(['signed-in', 'read-only', 'endings', 'all'].includes(part));
+assert(['signed-in', 'read-only', 'endings', 'remote', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
 let { app, page, data, problems } = await launch({});
@@ -351,6 +352,59 @@ try {
     await page.keyboard.press('Escape');
   });
   all.push(...problems);
+  }
+  if (part === 'remote' || part === 'all') {
+    if (part === 'remote') await connectReadOnly();
+    // The server as it is really started, reading the same Jellyfin.
+    const server = spawn(process.execPath, [join(import.meta.dirname, '../../server/src/main.ts')], {
+      env: {
+        PATH: process.env['PATH'], JELLYMIND_JELLYFIN_URL: mock.url, JELLYMIND_JELLYFIN_API_KEY: 'mock-api-key', JELLYMIND_JELLYFIN_USERNAME: 'demo',
+        JELLYMIND_SERVER_PORT: '18765', JELLYMIND_INDEX_FILE: join(data, 'server.duckdb'),
+      },
+    });
+    const stopped = new Promise<number | null>((done) => server.once('exit', done));
+    let said = '';
+    for (const out of [server.stdout, server.stderr]) out.on('data', (d: Buffer) => (said += d.toString()));
+    try {
+      await step('moves to a JellyMind server and finds things there', async () => {
+        for (let i = 0; i < 100 && !said.includes('listening'); i++) await page.waitForTimeout(100);
+        assert(said.includes('listening on http://127.0.0.1:18765'), said);
+        await button('Settings').click();
+        await button('Use a JellyMind server').click();
+        await page.getByLabel('JellyMind server address').fill(mock.url);
+        await button('Use this server').click();
+        await page.getByRole('alert').filter({ hasText: 'That is the Jellyfin server' }).waitFor();
+        await page.getByLabel('JellyMind server address').fill('http://127.0.0.1:1');
+        await button('Use this server').click();
+        await page.getByRole('alert').filter({ hasText: 'could not be reached' }).waitFor();
+        await page.getByLabel('JellyMind server address').fill('http://127.0.0.1:18765/');
+        await shot('server-form');
+        await button('Use this server').click();
+        await page.getByText('The index is on the JellyMind server at 127.0.0.1:18765').waitFor();
+        await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
+        await shot('server-in-use');
+        await page.getByLabel('Search', { exact: true }).fill('an empty ship drifting with nobody on board');
+        await page.locator('main[aria-busy="false"] h1', { hasText: 'an empty ship' }).waitFor();
+        assert((await page.locator('.grid .card-text strong').allTextContents()).slice(0, 3).includes('Low Tide'));
+        await tab('Home');
+        await page.getByRole('region', { name: 'Top picks for you' }).waitFor({ timeout: 15_000 });
+      });
+      await step('says so when that server stops, and moves back to this computer', async () => {
+        server.kill('SIGTERM');
+        assert.equal(await stopped, 0, said);
+        // By name, from what the app already has.
+        await page.getByLabel('Search', { exact: true }).fill('night ferry');
+        await page.locator('.grid .card-text strong', { hasText: 'Night Ferry' }).waitFor();
+        await button('Settings').click();
+        await button('Use this computer instead').click();
+        await button('Use a JellyMind server').waitFor();
+        await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
+      });
+      assert(!said.includes('mock-api-key'), 'the server printed its key');
+    } finally {
+      server.kill();
+    }
+    all.push(...problems);
   }
   assert.deepEqual(all, [], 'the window reported errors');
   console.log('ok    no errors in the window');

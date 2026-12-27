@@ -67,8 +67,12 @@ export interface IndexView {
   /** How many of them the model in use has covered. */
   learned: number;
   model?: string;
-  /** Runs on this machine, not on the AI server. */
+  /** Made where the index is, not on the AI server. */
   builtIn: boolean;
+  /** The JellyMind server that holds the index. Without it, this computer does. */
+  server?: string;
+  /** Why that server cannot be used. */
+  problem?: string;
 }
 
 export interface Api {
@@ -97,6 +101,8 @@ export interface Api {
   home(): Promise<HomeParts | undefined>;
   setHidden(id: string, on: boolean): Promise<void>;
   index(): Promise<IndexView>;
+  /** Moves to the index on a JellyMind server, or back to this computer's without an address. */
+  useServer(url: string | undefined): Promise<void>;
   /** A similar movie, or an episode of a similar show, to start when this one is over. */
   after(id: string): Promise<Card | undefined>;
   play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
@@ -110,5 +116,5 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'similar', 'home', 'setHidden', 'index', 'after', 'play', 'progress',
+  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'similar', 'home', 'setHidden', 'index', 'useServer', 'after', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];

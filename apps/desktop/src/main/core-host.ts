@@ -3,13 +3,33 @@ import type { IndexItem, IndexStatus } from '@jellymind/core';
 import type { IndexView } from '../api.ts';
 import type { CoreCalls, OpenOptions, Reply } from '../worker/protocol.ts';
 
-type Phase = 'starting' | 'reading' | 'open' | 'failed';
+/** The index, wherever it is. */
+export interface Index extends Pick<CoreCalls, 'read' | 'plan' | 'find' | 'home' | 'similar'> {
+  readonly thinks: boolean;
+  view(): IndexView;
+  sync(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export type Phase = 'starting' | 'reading' | 'open' | 'failed';
+
+export function viewOf(phase: Phase, status: IndexStatus | undefined): IndexView {
+  const embedders = status?.embedders ?? [];
+  const best = embedders.find((e) => !e.working) ?? embedders.toSorted((a, b) => b.done - a.done)[0];
+  const items = status?.items ?? 0;
+  const learning = best !== undefined && best.done < items;
+  return {
+    state: phase === 'open' ? (learning ? 'learning' : 'ready') : phase,
+    items, usable: phase !== 'failed' && (status?.usable ?? false), learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
+    ...(best ? { model: best.name.replace(/^\w+:/, '').replace(/[@:].*$/, '') } : {}),
+  };
+}
 
 /** The process before this one, which may still hold the index file. */
 let before: Promise<unknown> = Promise.resolve();
 
 /** Starts the index process and talks to it. The app keeps working without it, on plain word search. */
-export class CoreHost {
+export class CoreHost implements Index {
   readonly #file: string;
   readonly #options: OpenOptions;
   readonly #read: () => AsyncIterable<IndexItem[]>;
@@ -85,15 +105,7 @@ export class CoreHost {
   }
 
   view(): IndexView {
-    const embedders = this.#status?.embedders ?? [];
-    const best = embedders.find((e) => !e.working) ?? embedders.toSorted((a, b) => b.done - a.done)[0];
-    const items = this.#status?.items ?? 0;
-    const learning = best !== undefined && best.done < items;
-    return {
-      state: this.#phase === 'open' ? (learning ? 'learning' : 'ready') : this.#phase,
-      items, usable: this.#phase !== 'failed' && (this.#status?.usable ?? false), learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
-      ...(best ? { model: best.name.replace(/^\w+:/, '').replace(/[@:].*$/, '') } : {}),
-    };
+    return viewOf(this.#phase, this.#status);
   }
 
   /** Brings the index in line with the server. A call during a sync runs one more after it. */

@@ -159,7 +159,7 @@ export function Results({ words: q, enter }: { words: string; enter: number }) {
       <div className="grid">{titles.map((m) => <TitleCard key={m.card.id} card={m.card} why={m.why} />)}</div>
       {episodes.length > 0 && <section className="band"><h2>Episodes</h2><div className="grid wide-grid">{episodes.map((m) => <TitleCard key={m.card.id} card={m.card} wide />)}</div></section>}
       {fresh && !start && !control && titles.length > 3 && (
-        <form className="narrow" onSubmit={(e) => {
+        <form className="follow-up" onSubmit={(e) => {
           e.preventDefault();
           narrow(more);
         }}>

@@ -2,7 +2,7 @@
  * Scores search and similar titles on the owner's own library, through the real Core, store and
  * model. Fails below the gate. Prints scores, never titles.
  *   pnpm eval:prepare   reads the library (GET only) and writes .eval/trial.json, which stays on this machine
- *   pnpm eval [weight...]
+ *   pnpm eval [--postgres] [--words] [weight...]   --words scores full text alone, which has no gate
  * Add real searches in .eval/searches.json: [{ "text": "...", "expect": ["A title", "or another"] }]
  */
 import { existsSync, readFileSync } from 'node:fs';
@@ -11,6 +11,8 @@ import { BUILT_IN, type Embedder } from '@jellymind/ai';
 import { LocalEmbedder } from '@jellymind/ai/local';
 import { Core, WORDS_WEIGHT, type IndexItem } from '@jellymind/core';
 import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
+import { PostgresStore } from '../packages/store-postgres/src/index.ts';
+import { pglite } from '../packages/store-postgres/test/pglite.ts';
 
 const root = join(import.meta.dirname, '..');
 interface Doc { title: string; year: number | null; type: string; genres: string[]; overview: string; people: string[]; groups: string[] }
@@ -56,14 +58,16 @@ if (existsSync(own)) {
 }
 
 let failed = false;
-const weights = process.argv.slice(2).map(Number);
+const flags = process.argv.slice(2);
+const [postgres, wordsOnly] = [flags.includes('--postgres'), flags.includes('--words')];
+const weights = flags.filter((f) => !f.startsWith('--')).map(Number);
 for (const wordsWeight of weights.length ? weights : [WORDS_WEIGHT]) {
-  const store = await DuckDbStore.open({ path: ':memory:', ftsExtension: ftsExtensionIn(join(root, 'vendor')) });
-  const core = await Core.open({ store, embedders: [embedder], wordsWeight });
+  const store = postgres ? await PostgresStore.open({ db: await pglite() }) : await DuckDbStore.open({ path: ':memory:', ftsExtension: ftsExtensionIn(join(root, 'vendor')) });
+  const core = await Core.open({ store, embedders: wordsOnly ? [] : [embedder], wordsWeight });
   await core.put(items);
   await core.settle(items.map((i) => i.id));
   await core.embedded();
-  console.log(`\nfull text counts ${wordsWeight}`);
+  console.log(`\n${postgres ? 'Postgres' : 'DuckDB'}, ${wordsOnly ? 'full text alone' : `full text counts ${wordsWeight}`}`);
   const times: number[] = [];
   for (const [name, { cases, gate, at }] of Object.entries(sets)) {
     let hits = 0;
@@ -79,7 +83,7 @@ for (const wordsWeight of weights.length ? weights : [WORDS_WEIGHT]) {
       if (rank >= 0) gain += 1 / (rank + 1);
     }
     const share = hits / cases.length;
-    if (share < gate) failed = true;
+    if (share < gate && !wordsOnly) failed = true;
     console.log(`  ${share < gate ? 'BELOW' : 'ok   '} ${name.padEnd(28)} ${(share * 100).toFixed(0)}% (gate ${gate * 100}%)  first ${((100 * first) / cases.length).toFixed(0)}%  mrr ${(gain / cases.length).toFixed(3)}  of ${cases.length}`);
   }
   let mates = 0;

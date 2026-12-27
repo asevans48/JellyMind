@@ -5,13 +5,15 @@ import { SPEC_VERSION } from '@jellymind/jellyfin/spec';
 import { createReadStream, statSync } from 'node:fs';
 import { artwork } from './artwork.ts';
 import {
-  COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, SHOWS_LIBRARY, USER_ID,
+  COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, CHILD_USER_ID, RESTRICTED, SHOWS_LIBRARY, USER_ID,
   type MockItem, type MockList, type UserData,
 } from './library.ts';
 import { checkRequest, checkResponse, matchOperation } from './validate.ts';
 
 export const MOCK_PRODUCT = 'JellyMind Mock Jellyfin';
 export const MOCK_USER = { username: 'demo', password: 'demo' };
+/** May not see the titles in RESTRICTED. */
+export const MOCK_CHILD = { username: 'child', password: 'child' };
 /** Accepted like an API key made by hand, for tests that do not sign in. */
 export const MOCK_API_KEY = 'mock-api-key';
 
@@ -56,11 +58,14 @@ const PUBLIC = new Set([
   'POST /QuickConnect/Initiate', 'GET /QuickConnect/Connect', 'GET /Items/{itemId}/Images/{imageType}', 'POST /Users/AuthenticateWithQuickConnect',
 ]);
 
+const sees = (user: string | undefined, i: MockItem) => user !== CHILD_USER_ID || !RESTRICTED.has(i.SeriesId ?? i.Id);
+
 /** Stands in for Jellyfin wherever JellyMind writes. State lives in memory and starts empty. */
 export class MockJellyfin {
   /** Every request that reached a route, in order. */
   readonly requests: RecordedRequest[] = [];
-  readonly #tokens = new Set([MOCK_API_KEY]);
+  /** To the user behind it. An API key has none. */
+  readonly #tokens = new Map<string, string | undefined>([[MOCK_API_KEY, undefined]]);
   readonly #userData = new Map<string, UserData>();
   readonly #quickConnect = new Map<string, { code: string; approved: boolean }>();
   readonly #media: MockMedia | undefined;
@@ -134,10 +139,13 @@ export class MockJellyfin {
       const invalid = checkRequest(matched.op, url.searchParams, body);
       if (invalid.length) return problem(400, invalid);
 
+      const [tokenUser, asked] = [this.#tokens.get(token), plain(url.searchParams.get('userId'))];
+      // Only an administrator's token may read as somebody else.
+      if (tokenUser && asked && asked !== tokenUser && tokenUser !== USER_ID) return { status: 403 };
       const handler = this.#routes[route];
       if (!handler) return problem(501, `${route} is not implemented by the mock`);
       const reply = handler({
-        tokenUser: token === MOCK_API_KEY ? undefined : USER_ID, params: matched.params, query: url.searchParams, body: (body ?? {}) as Record<string, unknown>,
+        tokenUser: this.#tokens.get(token), params: matched.params, query: url.searchParams, body: (body ?? {}) as Record<string, unknown>,
       });
       if (reply.status < 400 && !reply.raw) {
         const wrong = checkResponse(matched.op, reply.status, reply.body);
@@ -195,8 +203,8 @@ export class MockJellyfin {
   #lists(lists: MockList[]): Reply {
     return { status: 200, body: { Items: lists.map((l) => this.#list(l)), TotalRecordCount: lists.length, StartIndex: 0 } };
   }
-  #members(l: MockList): MockItem[] {
-    return l.items.flatMap((i) => this.#item(i) ?? []);
+  #members(l: MockList, user: string | undefined): MockItem[] {
+    return l.items.flatMap((i) => this.#item(i) ?? []).filter((i) => sees(user, i));
   }
 
   #page(items: MockItem[], query: URLSearchParams): Reply {
@@ -212,7 +220,7 @@ export class MockJellyfin {
     };
   }
 
-  #filter(query: URLSearchParams): MockItem[] {
+  #filter(query: URLSearchParams, user: string | undefined): MockItem[] {
     const list = (name: string, split = ',') => query.getAll(name).flatMap((v) => v.split(split)).filter(Boolean);
     const ids = list('ids').map(plain);
     const types = list('includeItemTypes');
@@ -220,7 +228,7 @@ export class MockJellyfin {
     const parent = plain(query.get('parentId'));
     return LIBRARY.filter(
       (i) =>
-        (!ids.length || ids.includes(i.Id)) &&
+        sees(user, i) && (!ids.length || ids.includes(i.Id)) &&
         (!types.length || types.includes(i.Type)) &&
         (!genres.length || genres.some((g) => i.Genres?.includes(g))) &&
         (!query.has('isFavorite') || String(this.#data(i.Id).IsFavorite) === query.get('isFavorite')) &&
@@ -232,13 +240,13 @@ export class MockJellyfin {
     return LIBRARY.find((i) => i.Id === plain(itemId));
   }
 
-  #signedIn(): Reply {
+  #signedIn(id = USER_ID): Reply {
     const token = randomBytes(16).toString('hex');
-    this.#tokens.add(token);
-    return { status: 200, body: { User: this.#user(), AccessToken: token, ServerId: 'mock' } };
+    this.#tokens.set(token, id);
+    return { status: 200, body: { User: this.#user(id), AccessToken: token, ServerId: 'mock' } };
   }
-  #user() {
-    return { Name: MOCK_USER.username, Id: USER_ID, HasPassword: true };
+  #user(id = USER_ID) {
+    return { Name: id === USER_ID ? MOCK_USER.username : MOCK_CHILD.username, Id: id, HasPassword: true };
   }
 
   /** Apply a playback position the way Jellyfin's resume rules do. */
@@ -279,8 +287,8 @@ export class MockJellyfin {
         Id: 'mock', StartupWizardCompleted: true,
       },
     }),
-    'GET /Users': () => ({ status: 200, body: [this.#user()] }),
-    'GET /Users/Me': ({ tokenUser }) => (tokenUser ? { status: 200, body: this.#user() } : { status: 400 }),
+    'GET /Users': () => ({ status: 200, body: [this.#user(), this.#user(CHILD_USER_ID)] }),
+    'GET /Users/Me': ({ tokenUser }) => (tokenUser ? { status: 200, body: this.#user(tokenUser) } : { status: 400 }),
     'GET /Library/VirtualFolders': () => ({
       status: 200,
       body: [
@@ -291,6 +299,7 @@ export class MockJellyfin {
     }),
     'GET /Items': ({ query, tokenUser }) => {
       const parent = plain(query.get('parentId'));
+      const user = plain(query.get('userId')) || tokenUser;
       // The real server turns these into queries that can write. Nothing may send them.
       if (/boxset|playlist/i.test(query.get('includeItemTypes') ?? '')) return { status: 418 };
       if (parent === PLAYLISTS_FOLDER) {
@@ -298,9 +307,9 @@ export class MockJellyfin {
       }
       if (parent === COLLECTIONS_LIBRARY) return this.#lists(LISTS.filter((l) => l.Type === 'BoxSet'));
       const collection = LISTS.find((l) => l.Id === parent && l.Type === 'BoxSet');
-      if (collection) return this.#page(this.#members(collection), query);
+      if (collection) return this.#page(this.#members(collection, user), query);
       if (!parent && !query.has('ids')) return { status: 200, body: this.#views() };
-      return this.#page(this.#filter(query), query);
+      return this.#page(this.#filter(query, user), query);
     },
     'GET /Library/MediaFolders': () => {
       const views = this.#views();
@@ -311,7 +320,7 @@ export class MockJellyfin {
       const list = LISTS.find((l) => l.Id === plain(params['playlistId']) && l.Type === 'Playlist');
       if (!list) return { status: 404 };
       if (list.owner !== (tokenUser ?? plain(query.get('userId')))) return { status: 403 };
-      return this.#page(this.#members(list), query);
+      return this.#page(this.#members(list, list.owner), query);
     },
     'GET /MediaSegments/{itemId}': ({ params }) => ({
       status: 200,
@@ -329,15 +338,16 @@ export class MockJellyfin {
     }),
     'GET /Videos/{itemId}/stream': () =>
       this.#media ? { status: 200, raw: { type: 'video/x-matroska', file: this.#media.file } } : { status: 404 },
-    'GET /UserItems/Resume': ({ query }) =>
+    'GET /UserItems/Resume': ({ query, tokenUser }) =>
       this.#page(
-        this.#filter(query)
+        this.#filter(query, plain(query.get('userId')) || tokenUser)
           .filter((i) => this.#data(i.Id).PlaybackPositionTicks > 0)
           .toSorted((a, b) => (this.#data(b.Id).LastPlayedDate ?? '').localeCompare(this.#data(a.Id).LastPlayedDate ?? '')),
         query,
       ),
-    'GET /Shows/NextUp': ({ query }) => {
-      const episodes = LIBRARY.filter((i) => i.Type === 'Episode');
+    'GET /Shows/NextUp': ({ query, tokenUser }) => {
+      const user = plain(query.get('userId')) || tokenUser;
+      const episodes = LIBRARY.filter((i) => i.Type === 'Episode' && sees(user, i));
       const next = [...Map.groupBy(episodes, (e) => e.SeriesId).values()].flatMap((list) => {
         const last = list.findLastIndex((e) => this.#data(e.Id).Played);
         const following = last >= 0 ? list[last + 1] : undefined;
@@ -345,8 +355,8 @@ export class MockJellyfin {
       });
       return this.#page(next, query);
     },
-    'GET /Genres': ({ query }) => {
-      const names = [...new Set(this.#filter(query).flatMap((i) => i.Genres ?? []))].toSorted();
+    'GET /Genres': ({ query, tokenUser }) => {
+      const names = [...new Set(this.#filter(query, plain(query.get('userId')) || tokenUser).flatMap((i) => i.Genres ?? []))].toSorted();
       return {
         status: 200,
         body: {
@@ -359,7 +369,7 @@ export class MockJellyfin {
     'POST /Users/AuthenticateByName': ({ body }) =>
       body['Username'] === MOCK_USER.username && body['Pw'] === MOCK_USER.password
         ? this.#signedIn()
-        : { status: 401 },
+        : body['Username'] === MOCK_CHILD.username && body['Pw'] === MOCK_CHILD.password ? this.#signedIn(CHILD_USER_ID) : { status: 401 },
     'GET /QuickConnect/Enabled': () => ({ status: 200, body: true }),
     'POST /QuickConnect/Initiate': () => {
       const secret = randomBytes(16).toString('hex');

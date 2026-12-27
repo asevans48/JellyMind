@@ -1,0 +1,107 @@
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { QueryPlanSchema } from '@jellymind/contracts';
+import type { Core } from '@jellymind/core';
+import { z } from 'zod';
+import type { Viewer, Viewers } from './viewers.ts';
+
+/** Room for the ids of a large library, and no more. */
+const MOST_BYTES = 4 * 1024 * 1024;
+const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
+const Ids = z.array(Id).max(100_000);
+const Prompt = z.object({ text: z.string().trim().max(500), lists: z.array(z.string().max(300)).max(1000).default([]) });
+const Find = z.object({ plan: QueryPlanSchema, only: Ids.optional(), not: Ids.optional() });
+const Weighed = z.object({ id: Id, weight: z.number(), saved: z.boolean().optional() });
+const Taste = z.object({ liked: z.array(Weighed).max(10_000), disliked: z.array(Weighed).max(10_000), exclude: Ids, seeds: z.array(Id).max(100) });
+
+class Refused extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function bodyOf(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > MOST_BYTES) throw new Refused(413, 'Too large');
+    chunks.push(c as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new Refused(400, 'Not JSON');
+  }
+}
+
+/** `Bearer <token>`, or the header Jellyfin's own apps send. */
+const tokenOf = (header = ''): string | undefined => /^Bearer (\S+)$/i.exec(header)?.[1] ?? /^MediaBrowser .*\bToken="([^"]+)"/i.exec(header)?.[1];
+
+interface Call { core: Core; viewer: Viewer; url: URL; body: () => Promise<unknown>; signal: AbortSignal }
+const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
+  'GET /v1/status': async ({ core }) => core.status(),
+  'POST /v1/read': async ({ core, body }) => {
+    const { text, lists } = Prompt.parse(await body());
+    return core.read(text, lists);
+  },
+  'POST /v1/plan': async ({ core, body, signal }) => {
+    const { text, lists } = Prompt.parse(await body());
+    return core.plan(text, lists, signal);
+  },
+  'POST /v1/find': async ({ core, viewer: { visible }, body }) => {
+    const { plan, only, not } = Find.parse(await body());
+    return core.find(plan, { only, not, visible });
+  },
+  'GET /v1/similar': async ({ core, viewer: { visible }, url }) => {
+    const limit = z.coerce.number().int().min(1).max(200).default(14).parse(url.searchParams.get('limit') ?? undefined);
+    return core.similar(Id.parse(url.searchParams.get('id')), limit, visible);
+  },
+  'POST /v1/home': async ({ core, viewer: { visible }, body }) => core.home(Taste.parse(await body()), visible),
+};
+
+/**
+ * JellyMind's index over HTTP. It answers with ids only, and only ones the caller may see. The app reads
+ * the titles themselves from Jellyfin with its own sign-in, so watched marks and artwork never pass through here.
+ */
+export function createApi(ready: () => Core | undefined, viewers: Viewers): Server {
+  const answer = async (req: IncomingMessage, signal: AbortSignal): Promise<unknown> => {
+    const url = new URL(req.url ?? '/', 'http://here');
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /health') return true;
+    const handler = Object.hasOwn(ROUTES, route) ? ROUTES[route] : undefined;
+    const token = tokenOf(req.headers.authorization);
+    if (!token) throw new Refused(401, 'Send your Jellyfin access token');
+    const user = z.string().max(100).optional().parse(req.headers['x-jellymind-user']);
+    const viewer = await viewers.find(token, user).catch(() => {
+      throw new Refused(502, 'Jellyfin did not answer');
+    });
+    if (!viewer) throw new Refused(401, 'Jellyfin does not accept that access token');
+    if (!handler) throw new Refused(404, 'No such route');
+    const core = ready();
+    if (!core) throw new Refused(503, 'The index is still opening');
+    return handler({ core, viewer, url, body: () => bodyOf(req), signal });
+  };
+  const server = createServer((req, res) => {
+    const gone = new AbortController();
+    res.once('close', () => gone.abort());
+    answer(req, gone.signal).then(
+      (ok) => [200, { ok: ok ?? null }] as const,
+      (e: unknown) => {
+        if (e instanceof Refused) return [e.status, { problem: e.message }] as const;
+        if (e instanceof z.ZodError) return [400, { problem: 'That request is not in the expected form' }] as const;
+        if (!gone.signal.aborted) console.error('A request failed:', (e as Error).message);
+        return [500, { problem: 'Something went wrong' }] as const;
+      },
+    ).then(([status, body]) => {
+      if (res.destroyed) return;
+      // Whatever was not read is thrown away with the connection.
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(status === 413 ? { Connection: 'close' } : {}) });
+      res.end(JSON.stringify(body));
+    }).catch(() => res.destroy());
+  });
+  server.requestTimeout = 60_000;
+  server.headersTimeout = 15_000;
+  return server;
+}
