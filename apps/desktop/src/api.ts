@@ -133,6 +133,8 @@ export interface Api {
   /** Undefined until the library has been learned. */
   home(): Promise<HomeParts | undefined>;
   setHidden(id: string, on: boolean): Promise<void>;
+  /** Puts a title in the Watch later queue, at the end unless told where, or takes it off. */
+  setLater(id: string, on: boolean, place?: number): Promise<void>;
   index(): Promise<IndexView>;
   /** Moves to the index on a JellyMind server, or back to this computer's without an address. */
   useServer(url: string | undefined): Promise<void>;
@@ -169,6 +171,6 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setLater', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

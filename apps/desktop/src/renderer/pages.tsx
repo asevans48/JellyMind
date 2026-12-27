@@ -5,7 +5,7 @@ import {
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Art, Bar, Collage, Grid, IconButton, ListTile, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
+import { Art, Bar, Collage, Grid, IconButton, LaterButton, ListTile, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { sized, useStore } from './store.tsx';
 
@@ -32,6 +32,7 @@ export function Home() {
             <div className="actions">
               <button type="button" className="primary" onClick={() => playCard(hero)}><Icon name="play" fill size={18} />Play</button>
               <SaveButton card={hero} />
+              <LaterButton card={hero} />
               <IconButton icon="info" label="Details" onClick={() => open(hero)} />
             </div>
           </div>
@@ -191,6 +192,27 @@ export function GenrePage({ genres }: { genres: string[] }) {
 }
 
 const from = (lists: { local?: boolean }[]) => (lists.every((l) => l.local) ? 'Kept on this device' : lists.some((l) => l.local) ? 'From your server and this device' : 'From your server');
+/** The queue: what plays, one after the other. */
+function Later() {
+  const { library: { later }, playLater, open, first } = useStore();
+  if (!later.length) return <p className="empty">Nothing to watch later yet. Use the clock on any movie, show or episode to queue it here.</p>;
+  return (
+    <>
+      <p className="buttons"><button type="button" className="primary" disabled={!later.some((l) => l.ids.length)} onClick={() => playLater()}><Icon name="play" fill size={18} />Play all</button></p>
+      <p className="meta count">Titles leave by themselves once you finish them. The queue is kept on this device.</p>
+      <ol className="episodes">
+        {later.map(({ card, next, ids }, i) => (
+          <EpisodeRow key={card.id} card={card} number={i + 1} next={false} onPlay={() => (ids[0] ? playLater(ids[0]) : open(card))}
+            line={card.type === 'Series' ? facts(next && `Next: ${episodeCode(next)}`, next?.title, `${ids.length} ${ids.length === 1 ? 'episode' : 'episodes'} left`)
+              : card.type === 'Episode' ? facts(card.seriesTitle, episodeCode(card), runtime(card.duration)) : facts(card.year, runtime(card.duration), card.genres[0])}>
+            {i > 0 && <IconButton icon="top" label="Move to the top" onClick={() => first(card)} />}
+          </EpisodeRow>
+        ))}
+      </ol>
+    </>
+  );
+}
+
 const WITHIN: [number, string][] = [[1, 'last 24 hours'], [7, 'last 7 days'], [30, 'last 30 days'], [90, 'last 90 days']];
 const titlesOf = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'title' : 'titles'}`;
 /** What was watched or started, and the way to clear it. */
@@ -274,10 +296,10 @@ function History() {
   );
 }
 
-type Tab = 'saved' | 'progress' | 'playlists' | 'history';
-export function MyList() {
+type Tab = 'saved' | 'later' | 'progress' | 'playlists' | 'history';
+export function MyList({ at }: { at?: Tab | undefined }) {
   const { library, go } = useStore();
-  const [tab, setTab] = useState<Tab>('saved');
+  const [tab, setTab] = useState<Tab>(at ?? 'saved');
   const saved = library.titles.filter((c) => c.favourite);
   const history = useMemo(() => historyOf(library, {}, Date.now()), [library]);
   const playlists = library.lists.filter((l) => l.kind === 'playlist');
@@ -287,11 +309,12 @@ export function MyList() {
       <div className="filters">
         <Segmented<Tab>
           label="Section" value={tab} onChange={setTab}
-          options={[['saved', `Saved ${saved.length}`], ['progress', `In progress ${library.finish.length + library.next.length}`], ['playlists', `Playlists ${playlists.length}`], ['history', `History ${history.length}`]]}
+          options={[['saved', `Saved ${saved.length}`], ['later', `Watch later ${library.later.length}`], ['progress', `In progress ${library.finish.length + library.next.length}`], ['playlists', `Playlists ${playlists.length}`], ['history', `History ${history.length}`]]}
         />
       </div>
       {tab === 'saved' && <Grid cards={saved} empty="Nothing saved yet. Use the heart on any title to keep it here." />}
       {tab === 'history' && <History />}
+      {tab === 'later' && <Later />}
       {tab === 'progress' && (
         <>
           {!library.finish.length && !library.next.length && <p className="empty">Nothing in progress.</p>}
@@ -361,7 +384,7 @@ export function ListPage({ id }: { id: string }) {
   );
 }
 
-function EpisodeRow({ card, number, line, next, onPlay }: { card: Card; number: number; line: string; next: boolean; onPlay(): void }) {
+function EpisodeRow({ card, number, line, next, onPlay, children }: { card: Card; number: number; line: string; next: boolean; onPlay(): void; children?: React.ReactNode }) {
   const { setPlayed } = useStore();
   return (
     <li className={`episode${card.played ? ' done' : ''}${next ? ' current' : ''}`}>
@@ -370,7 +393,9 @@ function EpisodeRow({ card, number, line, next, onPlay }: { card: Card; number: 
         <span className="episode-text"><strong><span className="num">{number}</span>{card.title}</strong><span className="meta">{line}</span><span className="clamp2 dim">{card.overview}</span></span>
       </button>
       {next && <span className="pill on">Up next</span>}
+      {children}
       <SaveButton card={card} />
+      <LaterButton card={card} />
       <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
     </li>
   );
@@ -426,6 +451,7 @@ export function TitlePage({ id }: { id: string }) {
               : <button type="button" className="primary" onClick={() => play({ id })}><Icon name="play" fill size={18} />{card.position ? 'Resume' : 'Play'}</button>}
             {card.position > 0 && <button type="button" className="secondary" onClick={() => play({ id, fromStart: true })}>Start over</button>}
             <SaveButton card={card} />
+            <LaterButton card={card} />
             <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
             <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => hide(card)} />
           </div>
@@ -634,7 +660,8 @@ function AiPanel() {
 }
 
 export function Settings() {
-  const { status, toast, refresh } = useStore();
+  const { status, toast, refresh, library, go } = useStore();
+  const watched = useMemo(() => historyOf(library, {}, Date.now()).length, [library]);
   const [changes, setChanges] = useState(status.localChanges);
   useEffect(() => {
     void api.status().then((s) => s.phase === 'ready' && setChanges(s.localChanges));
@@ -657,6 +684,11 @@ export function Settings() {
               <button type="button" className="secondary" onClick={() => void api.signOut()}>Sign out</button>
             </>
           )}
+      </section>
+      <section className="panel">
+        <h2>Watch history</h2>
+        <p>{watched ? `You have watched or started ${titlesOf(watched)}. ${watched === 1 ? 'It shapes' : 'They shape'} what JellyMind recommends.` : 'You have not watched anything yet.'}</p>
+        <button type="button" className="secondary" disabled={!watched} onClick={() => go({ name: 'mylist', tab: 'history' })}>See or clear watch history</button>
       </section>
       <IndexPanel />
       <AiPanel />

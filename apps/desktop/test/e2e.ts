@@ -57,8 +57,9 @@ const job = async (text: string) => {
   return page.getByRole('article', { name: text, exact: true }).first();
 };
 const clearing = async (count: string | RegExp) => {
-  await tab('My list');
-  await page.getByRole('radio', { name: /History/ }).click();
+  await button('Settings').click();
+  await shot('settings-history');
+  await button('See or clear watch history').click();
   await button('Clear history').click();
   await button(/^Choose all/).click();
   const bar = page.getByRole('group', { name: 'Clear history' });
@@ -311,6 +312,53 @@ try {
     await button('Mark as not watched').waitFor();
     const bar = await clearing(/titles? chosen/);
     await bar.getByText('on this device only').waitFor();
+    await button('Clear them').click();
+    await page.getByText('Titles you watch will show up here.').waitFor();
+    assert.equal(mock.writes.length, before);
+  });
+  await step('Watch later queues a movie, a show and an episode, and drops what is finished', async () => {
+    const open = async (section: string, title: string) => {
+      await tab(section);
+      await page.locator('.grid .card-main', { hasText: title }).click();
+      await page.locator('.hero h1', { hasText: title }).waitFor();
+    };
+    const later = page.locator('.hero').getByRole('button', { name: 'Watch later', exact: true });
+    const added = page.locator('.hero').getByRole('button', { name: 'Remove from Watch later' });
+    await open('Movies', 'Glass Harbor');
+    await later.click();
+    await added.waitFor();
+    await open('Shows', 'Hollow Pines');
+    await later.click();
+    await added.waitFor();
+    await open('Shows', 'Signal North');
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Watch later', exact: true }).click();
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Remove from Watch later' }).waitFor();
+    await tab('My list');
+    await page.getByRole('radio', { name: 'Watch later 3' }).click();
+    await page.getByText('Next: S1 E1').waitFor();
+    await shot('watch-later');
+    const rows = page.locator('.episode strong');
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Move to the top' }).click();
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Move to the top' }).waitFor({ state: 'detached' });
+    assert.deepEqual(await rows.allTextContents(), ['1Thaw', '2Glass Harbor', '3Hollow Pines']);
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Remove from Watch later' }).click();
+    await page.getByRole('radio', { name: 'Watch later 2' }).waitFor();
+    await button('Play all').click();
+    await moving(page);
+    await toTheEnd();
+    // The movie is over, and the show is next.
+    await page.locator('.up-next', { hasText: 'Hollow Pines' }).waitFor({ timeout: 40_000 });
+    await shot('watch-later-next');
+    await page.keyboard.press('Escape');
+    await page.getByRole('radio', { name: 'Watch later 1' }).waitFor();
+    assert.deepEqual(await rows.allTextContents(), ['1Hollow Pines']);
+    await tab('Home');
+    await page.getByRole('region', { name: 'Watch later' }).locator('.card').first().waitFor();
+    await tab('My list');
+    await page.getByRole('radio', { name: 'Watch later 1' }).click();
+    await page.locator('.episode').getByRole('button', { name: 'Remove from Watch later' }).click();
+    await page.getByText('Nothing to watch later yet').waitFor();
+    await clearing(/titles? chosen/);
     await button('Clear them').click();
     await page.getByText('Titles you watch will show up here.').waitFor();
     assert.equal(mock.writes.length, before);

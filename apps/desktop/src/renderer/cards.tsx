@@ -22,6 +22,11 @@ export const SaveButton = ({ card }: { card: Card }) => {
   return <IconButton icon="heart" fill={card.favourite} on={card.favourite} label={card.favourite ? 'Remove from list' : 'Add to list'} onClick={() => save(card)} />;
 };
 
+export const LaterButton = ({ card }: { card: Card }) => {
+  const { later } = useStore();
+  return <IconButton icon="clock" on={!!card.later} label={card.later ? 'Remove from Watch later' : 'Watch later'} onClick={() => later(card)} />;
+};
+
 export const Bar = ({ value }: { value: number }) =>
   value > 0 ? <span className="bar"><span style={{ width: `${Math.round(value * 100)}%` }} /></span> : null;
 
@@ -52,6 +57,7 @@ function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }
         <div className="actions">
           <button type="button" className="round-play" aria-label={card.position ? 'Resume' : 'Play'} onClick={() => playCard(card)}><Icon name="play" fill /></button>
           <SaveButton card={card} />
+          <LaterButton card={card} />
           <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => {
             hide(card);
             close();
@@ -65,7 +71,7 @@ function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }
 }
 
 export function TitleCard({ card, wide = false, onClick, why, picked }: { card: Card; wide?: boolean; onClick?: () => void; why?: string | undefined; /** Being chosen from: a click picks it. */ picked?: boolean | undefined }) {
-  const { open, playCard, setPlayed, clearPosition, play } = useStore();
+  const { open, playCard, setPlayed, clearPosition, play, later } = useStore();
   const [rect, setRect] = useState<DOMRect>();
   const [menu, setMenu] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -114,6 +120,7 @@ export function TitleCard({ card, wide = false, onClick, why, picked }: { card: 
               <button type="button" role="menuitem" onClick={act(() => play({ id: card.id, fromStart: true }))}>Start over</button>
               <button type="button" role="menuitem" onClick={act(() => open(card))}>Details</button>
               <button type="button" role="menuitem" onClick={act(() => void setPlayed(card, true))}>Mark as watched</button>
+              <button type="button" role="menuitem" onClick={act(() => later(card))}>{card.later ? 'Remove from Watch later' : 'Watch later'}</button>
               {card.position > 0 && <button type="button" role="menuitem" onClick={act(() => clearPosition(card))}>Remove from row</button>}
             </div>
           )}
@@ -172,14 +179,15 @@ export function Shelf({ title, reason, onAll, wide = false, ai = false, children
   );
 }
 export function RowShelf({ row }: { row: Row }) {
-  const { go } = useStore();
-  const all = row.id.startsWith('genre:')
+  const { go, playLater } = useStore();
+  const queue = row.id === 'later';
+  const all = queue ? () => go({ name: 'mylist', tab: 'later' }) : row.id.startsWith('genre:')
     ? () => go({ name: 'genre', genres: [row.id.slice(6)] })
     : row.id.startsWith('theme:') ? () => go({ name: 'theme', id: row.id.slice(6) })
     : row.cards.length > 6 ? () => go({ name: 'row', id: row.id }) : undefined;
   return (
     <Shelf title={row.title} reason={row.reason} onAll={all} ai={row.ai ?? false} wide={row.shape === 'wide'}>
-      {row.cards.map((c) => <TitleCard key={c.id} card={c} wide={row.shape === 'wide'} />)}
+      {row.cards.map((c) => <TitleCard key={c.id} card={c} wide={row.shape === 'wide'} {...(queue ? { onClick: () => playLater(c.id) } : {})} />)}
     </Shelf>
   );
 }

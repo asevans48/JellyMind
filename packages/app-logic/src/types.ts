@@ -25,6 +25,17 @@ export interface Card {
   unwatched?: number;
   /** Marked Not interested on this device. */
   hidden?: boolean;
+  /** In the Watch later queue. */
+  later?: boolean;
+}
+
+/** One place in the Watch later queue. */
+export interface LaterItem {
+  card: Card;
+  /** What plays, in order: the title itself, or what is left of a show. */
+  ids: string[];
+  /** The first of those, when the title is a show. */
+  next?: Card;
 }
 
 export interface ListCard {
@@ -70,6 +81,7 @@ export interface Library {
   finish: Card[];
   next: Card[];
   lists: ListCard[];
+  later: LaterItem[];
   /** False when this sign-in has no safe way to list playlists. */
   playlistsAvailable: boolean;
 }

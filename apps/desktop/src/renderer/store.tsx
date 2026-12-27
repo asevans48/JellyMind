@@ -3,7 +3,7 @@ import type { Card, HomeParts, Library, ListCard, ThemeCard } from '@jellymind/a
 import type { Status } from '../api.ts';
 
 export type View =
-  | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist' } | { name: 'settings' }
+  | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist'; tab?: 'later' | 'history' } | { name: 'settings' }
   | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string } | { name: 'theme'; id: string }
   /** `list` is what the viewer wants to change. */
   | { name: 'console'; list?: string };
@@ -30,6 +30,12 @@ export interface Store {
   playList(id: string): void;
   save(card: Card): void;
   hide(card: Card): void;
+  /** Adds to the Watch later queue, or takes off. */
+  later(card: Card): void;
+  /** Plays the Watch later queue, from the title with this id on. */
+  playLater(id?: string): void;
+  /** To the front of the Watch later queue. */
+  first(card: Card): void;
   theme(id: string): ThemeCard | undefined;
   setPlayed(card: Card, on: boolean): Promise<void>;
   clearPosition(card: Card): void;

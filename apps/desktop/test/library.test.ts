@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { afterTitle } from '../src/main/after.ts';
 import { LibraryService } from '../src/main/library.ts';
 import { Overlay } from '../src/main/overlay.ts';
+import { WatchLater } from '../src/main/watch-later.ts';
 
 let mock: MockJellyfin;
 let file: string;
@@ -24,7 +25,7 @@ async function service(readOnly: boolean) {
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  const library = new LibraryService(client, new Overlay(file));
+  const library = new LibraryService(client, new Overlay(file), undefined, undefined, new WatchLater(`${file}.later`));
   await library.load();
   return library;
 }
@@ -91,6 +92,47 @@ describe.each([['kept on this device', true], ['sent to the server', false]])('c
     // Watching again starts a new history.
     await lib.setPlayed(id('Arrival'), true);
     expect((await lib.view()).next.map((c) => c.title)).toEqual(['The Quarry']);
+  });
+
+  it('keeps a queue of movies, shows and episodes, and takes off what is finished', async () => {
+    const lib = await service(readOnly);
+    const queue = async (l = lib) => (await l.view()).later.map((x) => [x.card.title, x.ids.length]);
+    for (const t of ['Low Tide', 'Hollow Pines', 'Static', 'Cold Pier']) await lib.setLater(id(t), true);
+    expect(await queue()).toEqual([['Low Tide', 1], ['Hollow Pines', 3], ['Static', 1], ['Cold Pier', 1]]);
+    expect(lib.titles().filter((c) => c.later).map((c) => c.title).toSorted()).toEqual(['Cold Pier', 'Hollow Pines', 'Low Tide']);
+    expect(mock.writes).toEqual([]);
+    // Part way through is not finished.
+    expect(await lib.record(id('Low Tide'), 3000, 6240, 'stop')).toBe(false);
+    expect(await lib.record(id('Arrival'), 2800, 2880, 'stop')).toBe(true);
+    expect(await queue()).toEqual([['Low Tide', 1], ['Hollow Pines', 2], ['Static', 1], ['Cold Pier', 1]]);
+    await lib.record(id('Low Tide'), 6200, 6240, 'stop');
+    await lib.setPlayed(id('Static'), true);
+    await lib.setPlayed(id('The Quarry'), true);
+    await lib.setPlayed(id('Frost Line'), true);
+    expect(await queue()).toEqual([['Cold Pier', 1]]);
+    await lib.setLater(id('Night Ferry'), true, 0);
+    // The same after a restart.
+    const again = await service(readOnly);
+    expect(await queue(again)).toEqual([['Night Ferry', 1], ['Cold Pier', 1]]);
+    await again.setLater(id('Night Ferry'), false);
+    expect(await queue(again)).toEqual([['Cold Pier', 1]]);
+  });
+
+  it('queues what was watched before, until it is watched again', async () => {
+    const lib = await service(readOnly);
+    await lib.setPlayed(id('Low Tide'), true);
+    await lib.setPlayed(id('Hollow Pines'), true);
+    await lib.setLater(id('Low Tide'), true);
+    await lib.setLater(id('Hollow Pines'), true);
+    const queue = async () => (await lib.view()).later.map((x) => [x.card.title, x.next?.title]);
+    expect(await queue()).toEqual([['Low Tide', undefined], ['Hollow Pines', 'Arrival']]);
+    await lib.record(id('Low Tide'), 100, 6240, 'tick');
+    await lib.record(id('Arrival'), 2800, 2880, 'stop');
+    expect(await queue()).toEqual([['Low Tide', undefined], ['Hollow Pines', 'The Quarry']]);
+    await lib.record(id('Low Tide'), 6200, 6240, 'stop');
+    await lib.record(id('The Quarry'), 2800, 2880, 'stop');
+    await lib.record(id('Frost Line'), 2800, 2880, 'stop');
+    expect(await queue()).toEqual([]);
   });
 
   it('saves a title', async () => {

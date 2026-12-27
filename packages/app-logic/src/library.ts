@@ -1,5 +1,5 @@
 import { facts } from './format.ts';
-import type { Card, HomeParts, Library, Row } from './types.ts';
+import type { Card, HomeParts, Library, Row, LaterItem } from './types.ts';
 
 const GENRE_NAMES: Record<string, string> = {
   'science fiction': 'Sci-fi', 'sci-fi': 'Sci-fi', scifi: 'Sci-fi', 'sci fi': 'Sci-fi', 'sf': 'Sci-fi',
@@ -129,6 +129,13 @@ export function finishRow(cards: readonly Card[], now: number): Card[] {
   return [...recent.filter((c) => age(c) < 30), ...recent.filter((c) => age(c) >= 30)].slice(0, 12);
 }
 
+/** The Watch later queue from one title on: that title, and what follows it. */
+export function queueFrom(later: readonly LaterItem[], id?: string): { id: string; queue: string[] } | undefined {
+  const all = [...new Set(later.flatMap((l) => l.ids))];
+  const [head, ...queue] = all.slice(id === undefined ? 0 : Math.max(0, all.indexOf(id)));
+  return head === undefined ? undefined : { id: head, queue };
+}
+
 /** Genres of what the viewer finished, started or saved, most common first. */
 export function topGenres(titles: readonly Card[]): string[] {
   const weight = new Map<string, number>();
@@ -175,6 +182,7 @@ export function homeRows(library: Library, now: number, parts: HomeParts = NOTHI
   const own: Row[] = [
     { id: 'finish', title: 'Finish watching', reason: 'Movies you started', shape: 'wide', cards: finishRow(library.finish, now) },
     { id: 'next', title: 'Continue watching', reason: 'Next episodes in series you follow', shape: 'wide', cards: library.next.slice(0, 20) },
+    { id: 'later', title: 'Watch later', reason: 'Your queue, in order', shape: 'wide', cards: [...new Map(library.later.map((l) => [(l.next ?? l.card).id, l.next ?? l.card])).values()].slice(0, 20) },
     { id: 'picks', title: 'Top picks for you', reason: 'Based on what you watch and save', ai: true, shape: 'poster', cards: picks },
     { id: 'saved', title: 'From your list', reason: 'Saved, not watched yet', shape: 'poster', cards: titles.filter((c) => c.favourite && !c.played) },
   ];

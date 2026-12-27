@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Card, HomeParts, Library } from '@jellymind/app-logic';
+import { queueFrom, type Card, type HomeParts, type Library } from '@jellymind/app-logic';
 import type { Status } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { isJob } from '@jellymind/agents/steps';
@@ -145,10 +145,20 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
       setLibrary((l) => l && { ...l, titles: set(l.titles), finish: set(l.finish), next: set(l.next) });
       return attempt(() => api.setFavourite(card.id, on));
     };
+    const setLater = (card: Card, on: boolean, spot?: number) => {
+      setLibrary((l) => l && { ...l, titles: l.titles.map((c) => (c.id === card.id ? { ...c, later: on } : c)) });
+      return attempt(() => api.setLater(card.id, on, spot));
+    };
+    const placeOf = (card: Card) => library.later.findIndex((l) => l.card.id === card.id);
     const setPlayed = async (card: Card, on: boolean) => {
+      const spot = placeOf(card);
       await attempt(async () => {
         await api.setPlayed(card.id, on);
-        toast(on ? `${card.title} marked as watched` : `${card.title} marked as not watched`, () => void attempt(() => api.setPlayed(card.id, !on)));
+        toast(on ? `${card.title} marked as watched` : `${card.title} marked as not watched`, () => void attempt(async () => {
+          await api.setPlayed(card.id, !on);
+          // Marking it as watched took it off the queue.
+          if (on && spot >= 0) await api.setLater(card.id, true, spot);
+        }));
       });
     };
     const open = (card: Card) => go({ name: 'title', id: card.type === 'Episode' && card.seriesId ? card.seriesId : card.id });
@@ -185,6 +195,17 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
         };
         set(!card.hidden);
         toast(card.hidden ? `${card.title} may be suggested again` : `${card.title} will not be suggested`, () => set(!!card.hidden));
+      },
+      later: (card) => {
+        const spot = placeOf(card);
+        const on = !card.later;
+        void setLater(card, on);
+        toast(on ? `${card.title} added to Watch later` : `${card.title} removed from Watch later`, () => void setLater(card, !on, on || spot < 0 ? undefined : spot));
+      },
+      first: (card) => void attempt(() => api.setLater(card.id, true, 0)),
+      playLater: (id) => {
+        const request = queueFrom(library.later, id);
+        if (request) setPlaying(request);
       },
       theme: (id) => parts?.themes.find((t) => t.id === id),
       clearPosition: (card) => void attempt(async () => {
@@ -242,7 +263,7 @@ function Page({ view, said }: { view: View; said: { text: string } | undefined }
     case 'movies': return <TypePage key="movies" type="Movie" />;
     case 'shows': return <TypePage key="shows" type="Series" />;
     case 'genres': return <Genres />;
-    case 'mylist': return <MyList />;
+    case 'mylist': return <MyList key={view.tab ?? ''} at={view.tab} />;
     case 'settings': return <Settings />;
     case 'console': return <Console about={view.list} said={said} />;
     case 'genre': return <GenrePage key={view.genres.join()} genres={view.genres} />;

@@ -1,7 +1,7 @@
 import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, historyOf, homeRows, Listening, readControl, runtime, search, settle, tasteOf, withOverlay,
+  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, historyOf, homeRows, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -54,7 +54,7 @@ describe('home', () => {
   });
   it('shows personal rows with one title, hides thin ones, and repeats a title at most twice', () => {
     const titles = Array.from({ length: 6 }, (_, i) => card(`m${i}`, { genres: ['Drama'], rating: 8, duration: 80 * 60, favourite: i === 0 }));
-    const library: Library = { titles, finish: [], next: [], lists: [], playlistsAvailable: true };
+    const library: Library = { titles, finish: [], next: [], lists: [], later: [], playlistsAvailable: true };
     const { rows } = homeRows(library, NOW);
     expect(rows.map((r) => r.id)).toContain('saved');
     expect(rows.map((r) => r.id)).not.toContain('new-shows');
@@ -63,7 +63,7 @@ describe('home', () => {
     }
   });
   it('copes with an empty library', () =>
-    expect(homeRows({ titles: [], finish: [], next: [], lists: [], playlistsAvailable: true }, NOW)).toMatchObject({ hero: undefined, rows: [] }));
+    expect(homeRows({ titles: [], finish: [], next: [], lists: [], later: [], playlistsAvailable: true }, NOW)).toMatchObject({ hero: undefined, rows: [] }));
 });
 
 describe('home with recommendations', () => {
@@ -72,7 +72,7 @@ describe('home with recommendations', () => {
     ...(i < 3 ? { played: true, lastPlayed: daysAgo(i + 1) } : {}), ...(i === 5 ? { hidden: true } : {}), ...(i === 6 ? { favourite: true } : {}),
   }));
   const library: Library = {
-    titles, finish: [], next: [], playlistsAvailable: true,
+    titles, finish: [], next: [], later: [], playlistsAvailable: true,
     lists: [{ id: 'c', kind: 'collection', title: 'Set', smart: false, items: ['m0', 'm7'], art: [] }],
   };
   const all = (from: number, n: number) => Array.from({ length: n }, (_, i) => `m${from + i}`);
@@ -121,6 +121,19 @@ describe('taste', () => {
   it('turns away from what was turned down or given up on', () => expect(t.disliked).toEqual([{ id: 'no', weight: 1 }, { id: 'left', weight: 0.3 }]));
   it('does not offer what was seen, but still offers what was saved', () => expect(t.exclude.toSorted()).toEqual(['left', 'new', 'no', 'old', 'show']));
   it('starts rows from what was watched lately and what was saved', () => expect(t.seeds).toEqual(['new', 'love', 'old']));
+});
+
+describe('Watch later', () => {
+  const later = [{ card: card('m'), ids: ['m'] }, { card: card('show', { type: 'Series' }), next: card('e2', { type: 'Episode' }), ids: ['e2', 'e3'] }, { card: card('e3', { type: 'Episode' }), ids: ['e3'] }];
+  it('plays each title once, a show as its episodes', () => {
+    expect(queueFrom(later)).toEqual({ id: 'm', queue: ['e2', 'e3'] });
+    expect(queueFrom(later, 'e2')).toEqual({ id: 'e2', queue: ['e3'] });
+    expect(queueFrom([])).toBeUndefined();
+  });
+  it('is a row on the home page, with the next episode of a show', () => {
+    const { rows } = homeRows({ titles: [card('m')], finish: [], next: [], lists: [], later, playlistsAvailable: true }, NOW);
+    expect(ids(rows.find((r) => r.id === 'later')?.cards ?? [])).toEqual(['m', 'e2', 'e3']);
+  });
 });
 
 describe('history', () => {

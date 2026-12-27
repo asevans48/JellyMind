@@ -247,6 +247,11 @@ each title, after the viewer has chosen the titles and confirmed. Jellyfin then 
 position and the last-watched date, for a show with all its episodes. Favourites and lists stay. In read-only mode
 it is recorded in the overlay only.
 
+**Watch later** (asked for by the owner on 2026-12-27) is an ordered queue of movies, shows and episodes, kept on
+this device in every mode. A show stands for its unwatched episodes, without specials. A title leaves once it is
+watched, here or in another app; one that had been watched before it was added leaves once JellyMind sees it
+finished again. It could become a playlist on the server later, so other devices share it.
+
 Limits worth knowing:
 
 - Jellyfin has no read-only API key. An API key has administrator rights and a user token can

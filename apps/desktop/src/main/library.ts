@@ -1,4 +1,4 @@
-import { cleanGenres, settle, withOverlay, type Card, type Library, type ListCard } from '@jellymind/app-logic';
+import { cleanGenres, settle, withOverlay, type Card, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
 import type { IndexItem } from '@jellymind/core';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import { indexPages, watchable as ofVideos } from '@jellymind/sync';
@@ -6,6 +6,7 @@ import type { Details } from '../api.ts';
 import type { ListChange, Rules } from '@jellymind/agents';
 import { LocalLists } from './local-lists.ts';
 import { Overlay } from './overlay.ts';
+import { WatchLater } from './watch-later.ts';
 
 const TICKS = 10_000_000;
 const PAGE = 500;
@@ -22,17 +23,19 @@ export class LibraryService {
   /** Not interested. Jellyfin has no place for it, so it always stays on this device. */
   readonly #hidden: Overlay;
   readonly #here: LocalLists;
+  readonly #later: WatchLater;
   readonly #items = new Map<string, BaseItemDto>();
   #titles: BaseItemDto[] = [];
   #lists: ListCard[] = [];
   #playlistsAvailable = false;
   #libraries: { id: string; type: string | undefined }[] = [];
 
-  constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists()) {
+  constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists(), later = new WatchLater()) {
     this.#client = client;
     this.#overlay = overlay;
     this.#hidden = hidden;
     this.#here = here;
+    this.#later = later;
   }
   get #local(): boolean {
     return this.#client.mode.readOnly;
@@ -199,6 +202,7 @@ export class LibraryService {
       // The server's count says nothing about a show marked on this device.
       unwatched: (this.#local && this.#overlay.get(id)?.played !== undefined ? undefined : u?.UnplayedItemCount) ?? undefined,
       ...(this.#hidden.get(id)?.hidden ? { hidden: true } : {}),
+      ...(this.#later.has(id) ? { later: true } : {}),
     };
   }
 
@@ -264,13 +268,54 @@ export class LibraryService {
       const c = this.#after((await this.episodes(seriesId)).map((e) => this.card(e)));
       if (c) next.set(seriesId, c);
     }
+    // First, since titles that are done leave the queue here.
+    const later = await this.#queue();
     return {
       titles: this.titles(),
       finish: [...finish.values()],
       next: [...next.values()].toSorted((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? '')),
       lists: this.#lists,
+      later,
       playlistsAvailable: this.#playlistsAvailable,
     };
+  }
+
+  /** Specials do not keep a show in the queue, unless it has nothing else. */
+  async #parts(seriesId: string): Promise<Card[]> {
+    const all = (await this.episodes(seriesId)).map((e) => this.card(e));
+    const regular = all.filter((e) => e.season);
+    return regular.length ? regular : all;
+  }
+  /** The Watch later queue. Whatever has been watched, here or in another app, is taken off it. */
+  async #queue(): Promise<LaterItem[]> {
+    const entries = this.#later.all();
+    const unknown = entries.map((e) => e.id).filter((id) => !this.#items.has(id));
+    for (let i = 0; i < unknown.length; i += 100) this.#keep(await this.#client.itemsById(unknown.slice(i, i + 100), ['Overview', 'Genres']));
+    const done: string[] = [];
+    const items = await Promise.all(entries.map(async ({ id, again }): Promise<LaterItem[]> => {
+      const card = this.known(id);
+      // Gone from the library. It comes back if the title does.
+      if (!card) return [];
+      if (card.type !== 'Series') {
+        if (!card.played || again) return [{ card, ids: [id] }];
+        done.push(id);
+        return [];
+      }
+      const parts = await this.#parts(id);
+      const [next, ...rest] = parts.filter((e) => (again ? !again.includes(e.id) : !e.played));
+      if (next) return [{ card, next, ids: [next, ...rest].map((e) => e.id) }];
+      if (parts.length) done.push(id);
+      return parts.length ? [] : [{ card, ids: [] }];
+    }));
+    this.#later.remove(done);
+    return items.flat();
+  }
+  async setLater(id: string, on: boolean, place?: number): Promise<void> {
+    if (!on) return this.#later.remove([id]);
+    const card = this.card(await this.item(id));
+    const parts = card.type === 'Series' ? await this.#parts(id) : [card];
+    const kept = this.#later.all().find((e) => e.id === id);
+    this.#later.put(kept ?? { id, ...(parts.length && parts.every((c) => c.played) ? { again: [] } : {}) }, place);
   }
 
   /** The episode after the last one watched. Its date is that of the one before it, for ordering. */
@@ -334,6 +379,10 @@ export class LibraryService {
 
   async setPlayed(id: string, played: boolean): Promise<void> {
     const item = await this.item(id);
+    await this.#mark(item, id, played);
+    if (played) this.#later.finished(id, item.SeriesId);
+  }
+  async #mark(item: BaseItemDto, id: string, played: boolean): Promise<void> {
     if (!this.#local) {
       this.#update(item, await this.#client.setPlayed(id, played));
       if (item.Type === 'Series') await this.episodes(id);
@@ -387,8 +436,13 @@ export class LibraryService {
     else this.#update(item, await this.#client.setPlayed(id, false));
   }
 
-  async record(id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<void> {
+  /** True when something in the Watch later queue was finished. */
+  async record(id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<boolean> {
     const item = await this.item(id);
+    await this.#report(item, id, position, duration, event);
+    return event === 'stop' && !!settle(position, duration).played && this.#later.finished(id, item.SeriesId);
+  }
+  async #report(item: BaseItemDto, id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<void> {
     if (this.#local) {
       if (event !== 'start') this.#store(item, settle(position, duration));
       return;

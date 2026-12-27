@@ -20,6 +20,7 @@ import { CoreHost, type Index } from './core-host.ts';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
 import { Overlay } from './overlay.ts';
+import { WatchLater } from './watch-later.ts';
 import { openPlayback } from './playback.ts';
 import { RemoteCore } from './remote-core.ts';
 
@@ -186,7 +187,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const info = await client.serverInfo();
   setStatus({ phase: 'loading' });
   const who = createHash('sha256').update(`${client.baseUrl} ${userId}`).digest('hex').slice(0, 16);
-  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)), new LocalLists(data(`lists-${who}.json`)));
+  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)), new LocalLists(data(`lists-${who}.json`)), new WatchLater(data(`watch-later-${who}.json`)));
   await library.load();
   const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
 
@@ -443,6 +444,7 @@ const handlers: Handlers = {
     return core.home(tasteOf(await library.view(), Date.now()));
   },
   setHidden: async (id, on) => live().library.setHidden(Id.parse(id), on === true),
+  setLater: (id, on, place) => live().library.setLater(Id.parse(id), on === true, z.int().min(0).optional().parse(place)),
   index: async () => live().core.view(),
   useServer: async (input) => {
     if (aiSettings().serverUrl) throw new Friendly('The JellyMind server comes from your settings files');
@@ -506,7 +508,7 @@ const handlers: Handlers = {
       playing.delete(String(key));
       media.close(String(key));
     }
-    await library.record(p.itemId, z.number().min(0).parse(position), p.duration, e);
+    if (await library.record(p.itemId, z.number().min(0).parse(position), p.duration, e)) send('library-changed');
   },
 };
 
