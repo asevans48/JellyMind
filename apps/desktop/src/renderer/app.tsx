@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { search, type Card, type Library } from '@jellymind/app-logic';
+import type { Status } from '../api.ts';
+import { api, message } from './bridge.ts';
+import { Grid } from './cards.tsx';
+import { Connect } from './connect.tsx';
+import { moveFocus } from './focus.ts';
+import { Icon } from './icons.tsx';
+import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, TitlePage, TypePage } from './pages.tsx';
+import { Player } from './player.tsx';
+import { StoreContext, useStore, type PlayRequest, type Store, type View } from './store.tsx';
+
+export function App() {
+  const [status, setStatus] = useState<Status>({ phase: 'loading' });
+  useEffect(() => {
+    const off = api.onStatus(setStatus);
+    void api.status().then(setStatus);
+    return off;
+  }, []);
+  if (status.phase === 'connect') return <><div className="drag" /><Connect key={status.problem ?? ''} status={status} /></>;
+  if (status.phase === 'error') {
+    return <main className="connect"><div className="panel connect-card"><h1>Can't open your library</h1><p role="alert">{status.message}</p><button type="button" className="primary" onClick={() => void api.retry()}>Try again</button></div></main>;
+  }
+  if (status.phase === 'loading') return <Loading />;
+  return <Main status={status} />;
+}
+const Loading = () => <main className="connect"><div className="drag" /><p className="loading" role="status"><span className="spinner" />Opening your library</p></main>;
+
+interface Place { view: View; scroll: number }
+interface Toast { id: number; text: string; undo?: () => void }
+const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], ['shows', 'Shows'], ['genres', 'Genres'], ['mylist', 'My list']];
+
+function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
+  const [library, setLibrary] = useState<Library>();
+  const [places, setPlaces] = useState<Place[]>([{ view: { name: 'home' }, scroll: 0 }]);
+  const [playing, setPlaying] = useState<PlayRequest>();
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [text, setText] = useState('');
+  const prompt = useRef<HTMLInputElement>(null);
+  const place = places.at(-1) ?? { view: { name: 'home' }, scroll: 0 };
+  const { view } = place;
+
+  const toast = useCallback((words: string, undo?: () => void) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t.slice(-2), { id, text: words, ...(undo ? { undo } : {}) }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
+  }, []);
+  const refresh = useCallback(async () => {
+    try {
+      setLibrary(await api.library());
+    } catch (e) {
+      toast(message(e));
+    }
+  }, [toast]);
+  useEffect(() => {
+    void refresh();
+    return api.onLibraryChanged(() => void refresh());
+  }, [refresh]);
+
+  const go = useCallback((to: View) => {
+    setText('');
+    const scroll = document.documentElement.scrollTop;
+    setPlaces((p) => [...p.slice(0, -1).slice(-30), { ...(p.at(-1) as Place), scroll }, { view: to, scroll: 0 }]);
+  }, []);
+  const back = useCallback(() => setPlaces((p) => (p.length > 1 ? p.slice(0, -1) : [{ view: { name: 'home' }, scroll: 0 }])), []);
+  useLayoutEffect(() => {
+    document.documentElement.scrollTop = place.scroll;
+  }, [place, text === '']);
+
+  const closePlayer = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    setPlaying(undefined);
+    // The player reports where it stopped as it closes; read after that.
+    setTimeout(() => void refresh(), 300);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (playing) return;
+    const onKey = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLInputElement;
+      if ((e.key === '/' && !typing) || (e.key === 'k' && (e.metaKey || e.ctrlKey))) {
+        e.preventDefault();
+        prompt.current?.focus();
+      } else if (e.key === 'Escape') {
+        if (text) setText('');
+        else if (!typing && places.length > 1) back();
+        prompt.current?.blur();
+      } else moveFocus(e);
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [playing, text, places.length, back]);
+
+  const store = useMemo((): Store | undefined => {
+    if (!library) return undefined;
+    const attempt = async (f: () => Promise<void>) => {
+      try {
+        await f();
+      } catch (e) {
+        toast(message(e));
+      }
+      await refresh();
+    };
+    const favourite = (card: Card, on: boolean) => {
+      // Shown at once, then confirmed.
+      const set = (list: Card[]) => list.map((c) => (c.id === card.id ? { ...c, favourite: on } : c));
+      setLibrary((l) => l && { ...l, titles: set(l.titles), finish: set(l.finish), next: set(l.next) });
+      return attempt(() => api.setFavourite(card.id, on));
+    };
+    const setPlayed = async (card: Card, on: boolean) => {
+      await attempt(async () => {
+        await api.setPlayed(card.id, on);
+        toast(on ? `${card.title} marked as watched` : `${card.title} marked as not watched`, () => void attempt(() => api.setPlayed(card.id, !on)));
+      });
+    };
+    const open = (card: Card) => go({ name: 'title', id: card.type === 'Episode' && card.seriesId ? card.seriesId : card.id });
+    return {
+      library, status, view, go, back, open, toast, refresh, setPlayed,
+      play: setPlaying,
+      playCard: (card) => {
+        if (card.type !== 'Series') return setPlaying({ id: card.id });
+        const next = library.next.find((c) => c.seriesId === card.id);
+        if (next) return setPlaying({ id: next.id });
+        api.details(card.id).then((d) => {
+          const episode = d.episodes.find((e) => !e.played) ?? d.episodes[0];
+          if (episode) setPlaying({ id: episode.id });
+          else toast('This show has no episodes yet');
+        }, (e: unknown) => toast(message(e)));
+      },
+      save: (card) => {
+        const on = !card.favourite;
+        void favourite(card, on);
+        toast(on ? `${card.title} added to your list` : `${card.title} removed from your list`, () => void favourite(card, !on));
+      },
+      clearPosition: (card) => void attempt(async () => {
+        await api.clearPosition(card.id);
+        toast(`${card.title} removed`);
+      }),
+      list: (id) => library.lists.find((l) => l.id === id),
+    };
+  }, [library, status, view, go, back, toast, refresh]);
+  if (!store) return <Loading />;
+
+  const words = text.trim();
+  return (
+    <StoreContext.Provider value={store}>
+      <div className="shell" inert={!!playing}>
+        <nav className="nav" aria-label="Main">
+          <button type="button" className="brand" onClick={() => go({ name: 'home' })}><span className="dot" />JellyMind</button>
+          <div className="nav-tabs">
+            {TABS.map(([name, label]) => (
+              <button type="button" key={name} aria-current={!words && view.name === name ? 'page' : undefined} onClick={() => go({ name } as View)}>{label}</button>
+            ))}
+          </div>
+          <label className="prompt">
+            <Icon name="search" size={18} />
+            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder="Search titles, genres or plots" aria-label="Search" spellCheck={false} />
+            {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : <kbd>/</kbd>}
+          </label>
+          {status.readOnly && <button type="button" className="pill tag" onClick={() => go({ name: 'settings' })}>Read-only</button>}
+          <button type="button" className="avatar" aria-label="Settings" title={status.user} onClick={() => go({ name: 'settings' })}>{status.user.slice(0, 1).toUpperCase()}</button>
+        </nav>
+        {words ? <Results words={words} /> : <Page view={view} />}
+        <div className="toasts" role="status">
+          {toasts.map((t) => (
+            <div className="toast" key={t.id}>{t.text}{t.undo && <button type="button" className="text-button" onClick={() => {
+              t.undo?.();
+              setToasts((all) => all.filter((x) => x.id !== t.id));
+            }}>Undo</button>}</div>
+          ))}
+        </div>
+      </div>
+      {playing && <Player request={playing} close={closePlayer} />}
+    </StoreContext.Provider>
+  );
+
+}
+
+function Results({ words: q }: { words: string }) {
+  const { library } = useStore();
+  const found = search(library.titles, q);
+  return (
+    <main className="page">
+      <header className="heading"><div><h1>{found.length ? `Results for “${q}”` : `Nothing found for “${q}”`}</h1><p className="meta">{found.length ? `${found.length} ${found.length === 1 ? 'title' : 'titles'}` : 'Try fewer words, a genre, or part of a title.'}</p></div></header>
+      <Grid cards={found} empty="" />
+    </main>
+  );
+}
+
+function Page({ view }: { view: View }) {
+  switch (view.name) {
+    case 'home': return <Home />;
+    case 'movies': return <TypePage key="movies" type="Movie" />;
+    case 'shows': return <TypePage key="shows" type="Series" />;
+    case 'genres': return <Genres />;
+    case 'mylist': return <MyList />;
+    case 'settings': return <Settings />;
+    case 'genre': return <GenrePage key={view.genres.join()} genres={view.genres} />;
+    case 'row': return <RowPage id={view.id} />;
+    case 'title': return <TitlePage key={view.id} id={view.id} />;
+    case 'list': return <ListPage key={view.id} id={view.id} />;
+  }
+}

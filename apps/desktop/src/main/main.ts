@@ -1,0 +1,334 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, type IpcMainInvokeEvent } from 'electron';
+import { loadConfig, type JellyfinConfig } from '@jellymind/contracts';
+import { JellyfinClient } from '@jellymind/jellyfin';
+import { z } from 'zod';
+import type { Api, Status } from '../api.ts';
+import { LibraryService } from './library.ts';
+import { MediaServer } from './media.ts';
+import { Overlay } from './overlay.ts';
+import { openPlayback } from './playback.ts';
+
+if (process.env['JELLYMIND_DATA_DIR']) app.setPath('userData', process.env['JELLYMIND_DATA_DIR']);
+const data = (name: string) => join(app.getPath('userData'), name);
+
+/** Shown to the viewer as they are. Anything else becomes a plain sentence without details. */
+class Friendly extends Error {}
+function explain(e: unknown): string {
+  const err = e as { name?: string; message?: string; code?: string; response?: { status?: number } };
+  if (e instanceof Friendly) return e.message;
+  if (err.name === 'UnreviewedServerVersion' || err.name === 'ConfigError') return err.message ?? '';
+  if (err.name === 'ReadOnlyViolation') return 'Read-only mode stopped that request';
+  if (err.response?.status === 401 || err.response?.status === 403) return 'The server did not accept those details';
+  if (err.response?.status) return `The server answered with an error (${err.response.status})`;
+  if (err.code) return 'The server could not be reached';
+  return err.message ?? 'Something went wrong';
+}
+
+interface Saved { url: string; userId: string; username: string; token: string; readOnly: boolean }
+const saved = {
+  read(): Saved | undefined {
+    try {
+      return JSON.parse(safeStorage.decryptString(readFileSync(data('connection')))) as Saved;
+    } catch {
+      return undefined;
+    }
+  },
+  write(s: Saved): void {
+    // Without a keychain the connection lasts until the app closes, and no secret is written in the clear.
+    if (!safeStorage.isEncryptionAvailable()) return;
+    mkdirSync(app.getPath('userData'), { recursive: true });
+    writeFileSync(data('connection'), safeStorage.encryptString(JSON.stringify(s)), { mode: 0o600 });
+  },
+  forget: () => rmSync(data('connection'), { force: true }),
+};
+
+function deviceId(): string {
+  try {
+    return readFileSync(data('device-id'), 'utf8');
+  } catch {
+    const id = randomUUID();
+    mkdirSync(app.getPath('userData'), { recursive: true });
+    writeFileSync(data('device-id'), id);
+    return id;
+  }
+}
+
+/** Apps opened from the Finder do not get the shell's PATH, so the usual places are tried too. */
+function findFfmpeg(): string {
+  const places = [process.env['JELLYMIND_FFMPEG'], join(process.resourcesPath, 'ffmpeg'), '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'];
+  const found = places.find((p) => p && existsSync(p));
+  if (found) return found;
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+  } catch {
+    console.warn('ffmpeg was not found; most files will not play');
+  }
+  return 'ffmpeg';
+}
+
+let window: BrowserWindow | undefined;
+const send = (channel: string, ...args: unknown[]) => {
+  if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
+};
+
+interface Connected {
+  client: JellyfinClient;
+  library: LibraryService;
+  media: MediaServer;
+  playing: Map<string, { itemId: string; duration: number }>;
+  stop(): void;
+}
+let connected: Connected | undefined;
+let status: Status = { phase: 'loading' };
+const setStatus = (s: Status) => {
+  status = s;
+  send('status', s);
+};
+// For the end-to-end checks, which can reach the main process. The window cannot.
+Object.assign(globalThis, { jellymindRequests: () => connected?.client.log ?? [] });
+const live = (): Connected => {
+  if (!connected) throw new Friendly('Not connected to a server');
+  return connected;
+};
+
+const makeClient = (config: JellyfinConfig) =>
+  new JellyfinClient(config, { deviceId: deviceId(), deviceName: 'JellyMind desktop', version: app.getVersion() });
+
+async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[]): Promise<void> {
+  setStatus({ phase: 'loading' });
+  const { version, userId } = await client.connect();
+  const info = await client.serverInfo();
+  const who = createHash('sha256').update(`${client.baseUrl} ${userId}`).digest('hex').slice(0, 16);
+  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)));
+  await library.load();
+  const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
+
+  let timer: NodeJS.Timeout | undefined;
+  const soon = (reload: boolean) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      void (reload ? library.load() : Promise.resolve()).then(() => send('library-changed')).catch(() => {});
+    }, 4000);
+  };
+  const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(true) });
+  connected?.stop();
+  connected = {
+    client, library, media, playing: new Map(),
+    stop: () => {
+      clearTimeout(timer);
+      unwatch();
+      media.stop();
+    },
+  };
+  const ready = () =>
+    setStatus({
+      phase: 'ready', user: username, server: info.ServerName ?? 'Jellyfin', version, readOnly: client.mode.readOnly,
+      fromEnvironment, warnings, localChanges: library.localChanges,
+    });
+  ready();
+}
+
+/** Settings from the environment win, then the connection saved on this device. */
+async function startup(): Promise<void> {
+  let url = '';
+  try {
+    if (process.env['JELLYMIND_JELLYFIN_URL']) {
+      const { jellyfin, warnings } = loadConfig(process.env);
+      url = jellyfin.url;
+      if (jellyfin.apiKey) return await begin(makeClient(jellyfin), jellyfin.username ?? 'You', true, warnings);
+    }
+    const s = saved.read();
+    if (s && (!url || s.url === url)) {
+      url = s.url;
+      const { token, ...rest } = s;
+      return await begin(makeClient({ ...rest, apiKey: token, allowTranscode: false, allowSignIn: false }), s.username, false, []);
+    }
+    setStatus({ phase: 'connect', url });
+  } catch (e) {
+    if (url && process.env['JELLYMIND_JELLYFIN_API_KEY']) setStatus({ phase: 'error', message: explain(e) });
+    else setStatus({ phase: 'connect', url, problem: explain(e) });
+  }
+}
+
+const Url = z.url({ protocol: /^https?$/ }).transform((u) => u.replace(/\/+$/, ''));
+const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
+const Text = z.string().trim().min(1).max(500);
+const Connect = z.discriminatedUnion('readOnly', [
+  z.object({ readOnly: z.literal(true), url: Url, username: Text, apiKey: Text }),
+  z.object({ readOnly: z.literal(false), url: Url, username: Text, password: z.string().max(500) }),
+]);
+const signInConfig = (url: string): JellyfinConfig => {
+  // A server the environment marks read-only is never signed in to, whatever the window asks.
+  const env = process.env['JELLYMIND_JELLYFIN_URL'] ? loadConfig(process.env).jellyfin : undefined;
+  if (env?.readOnly && new URL(env.url).host === new URL(url).host) {
+    throw new Friendly('This server is set to read-only, so JellyMind will not sign in to it. Use an API key.');
+  }
+  return { url, readOnly: false, allowTranscode: false, allowSignIn: true };
+};
+
+async function finishSignIn(client: JellyfinClient, username: string): Promise<void> {
+  await begin(client, username, false, []);
+  saved.write({ url: client.baseUrl, userId: client.userId, username, token: client.accessToken, readOnly: false });
+}
+
+let quick = 0;
+type Handlers = { [K in Exclude<keyof Api, `on${string}`>]: (...args: unknown[]) => ReturnType<Api[K]> };
+const handlers: Handlers = {
+  status: async () => (status.phase === 'ready' ? { ...status, localChanges: connected?.library.localChanges ?? 0 } : status),
+  retry: () => startup(),
+  connect: async (input) => {
+    const parsed = Connect.safeParse(input);
+    if (!parsed.success) throw new Friendly('Fill in the server address, username and the other field');
+    const r = parsed.data;
+    const previous = status;
+    try {
+      if (r.readOnly) {
+        const client = makeClient({ url: r.url, username: r.username, apiKey: r.apiKey, readOnly: true, allowTranscode: false, allowSignIn: false });
+        await begin(client, r.username, false, []);
+        saved.write({ url: r.url, userId: client.userId, username: r.username, token: r.apiKey, readOnly: true });
+      } else {
+        const client = makeClient(signInConfig(r.url));
+        await client.checkVersion();
+        await client.signIn(r.username, r.password);
+        await finishSignIn(client, r.username);
+      }
+    } catch (e) {
+      setStatus(previous);
+      throw e;
+    }
+  },
+  quickConnect: async (input) => {
+    const url = Url.safeParse(input);
+    if (!url.success) throw new Friendly('Fill in the server address first');
+    const client = makeClient(signInConfig(url.data));
+    await client.checkVersion();
+    const { code, secret } = await client.quickConnectStart();
+    const mine = ++quick;
+    void (async () => {
+      for (let i = 0; i < 150; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (mine !== quick) return;
+        if (!(await client.quickConnectApproved(secret))) continue;
+        await client.quickConnectFinish(secret);
+        return finishSignIn(client, 'You');
+      }
+    })().catch((e: unknown) => setStatus({ phase: 'connect', url: url.data, problem: explain(e) }));
+    return { code };
+  },
+  signOut: async () => {
+    quick++;
+    connected?.stop();
+    connected = undefined;
+    saved.forget();
+    setStatus({ phase: 'connect', url: '' });
+  },
+  library: () => live().library.view(),
+  details: (id) => live().library.details(Id.parse(id)),
+  listItems: (id) => live().library.listItems(Id.parse(id)),
+  setFavourite: (id, on) => live().library.setFavourite(Id.parse(id), on === true),
+  setPlayed: (id, on) => live().library.setPlayed(Id.parse(id), on === true),
+  clearPosition: (id) => live().library.clearPosition(Id.parse(id)),
+  clearLocalChanges: async () => live().library.clearLocalChanges(),
+  play: async (id, options) => {
+    const { client, library, media, playing } = live();
+    const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean() }).parse(options);
+    const p = await openPlayback(client, library, media, Id.parse(id), { hevc: o.hevc, ...(o.fromStart ? { fromStart: true } : {}) });
+    playing.set(p.key, { itemId: p.itemId, duration: p.duration });
+    return p;
+  },
+  progress: async (key, position, event) => {
+    const { library, media, playing } = live();
+    const p = playing.get(z.string().parse(key));
+    if (!p) return;
+    const e = z.enum(['start', 'tick', 'stop']).parse(event);
+    if (e === 'stop') {
+      playing.delete(String(key));
+      media.close(String(key));
+    }
+    await library.record(p.itemId, z.number().min(0).parse(position), p.duration, e);
+  },
+};
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'jm', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+const CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src jm:; media-src http://127.0.0.1:*; base-uri 'none'; form-action 'none'";
+const artwork = new Map<string, { type: string; body: ArrayBuffer }>();
+
+/** jm://app is the window's own files. jm://art is artwork, fetched here after passing the guard. */
+async function serve(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.host === 'app') {
+    const root = join(import.meta.dirname, 'renderer');
+    const file = normalize(join(root, url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname)));
+    if (!file.startsWith(root)) return new Response(null, { status: 404 });
+    try {
+      const type = TYPES[extname(file)] ?? 'application/octet-stream';
+      return new Response(await readFile(file), { headers: { 'Content-Type': type, 'Content-Security-Policy': CSP } });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  }
+  const [, id = '', type = '', tag = ''] = url.pathname.split('/');
+  const width = [300, 500, 800, 1920].find((w) => w >= Number(url.searchParams.get('w'))) ?? 1920;
+  const at = connected?.client.imageUrlFor(id, type, decodeURIComponent(tag), width);
+  if (url.host !== 'art' || !connected || !at) return new Response(null, { status: 404 });
+  let image = artwork.get(at);
+  if (!image) {
+    connected.client.assertAllowed('GET', at);
+    const r = await fetch(at, { redirect: 'error' }).catch(() => undefined);
+    const kind = r?.headers.get('content-type') ?? '';
+    if (!r?.ok || !kind.startsWith('image/')) return new Response(null, { status: 404 });
+    image = { type: kind, body: await r.arrayBuffer() };
+    artwork.set(at, image);
+    const oldest = artwork.keys().next().value;
+    if (artwork.size > 600 && oldest) artwork.delete(oldest);
+  }
+  return new Response(image.body, { headers: { 'Content-Type': image.type, 'Cache-Control': 'max-age=86400' } });
+}
+
+function createWindow(): void {
+  window = new BrowserWindow({
+    width: 1360, height: 860, minWidth: 900, minHeight: 600, backgroundColor: '#0A0C10', title: 'JellyMind',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: { x: 18, y: 26 },
+    webPreferences: { preload: join(import.meta.dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (e) => e.preventDefault());
+  void window.loadURL('jm://app/');
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => window?.focus());
+  app.on('window-all-closed', () => app.quit());
+  app.on('quit', () => connected?.stop());
+  void app.whenReady().then(() => {
+    protocol.handle('jm', serve);
+    // The window may load its own files, artwork and the loopback player. It never talks to a server itself.
+    session.defaultSession.webRequest.onBeforeRequest(({ url }, done) => {
+      const media = connected?.media.base;
+      done({ cancel: !(url.startsWith('jm://') || url.startsWith('devtools://') || (media && url.startsWith(`${media}/`))) });
+    });
+    session.defaultSession.setPermissionRequestHandler((_, permission, done) => done(permission === 'fullscreen'));
+    for (const [name, handler] of Object.entries(handlers) as [string, (...a: unknown[]) => Promise<unknown>][]) {
+      ipcMain.handle(name, async (event: IpcMainInvokeEvent, ...args) => {
+        if (!event.senderFrame?.url.startsWith('jm://app/')) throw new Error('Unknown sender');
+        try {
+          return { ok: await handler(...args) };
+        } catch (e) {
+          return { problem: explain(e) };
+        }
+      });
+    }
+    createWindow();
+    void startup();
+  });
+}

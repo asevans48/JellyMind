@@ -1,0 +1,25 @@
+{
+  "name": "@jellymind/desktop",
+  "version": "0.1.0",
+  "productName": "JellyMind",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": { "build": "node build.ts" },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.2.0",
+    "@fontsource-variable/manrope": "^5.2.0",
+    "@jellymind/app-logic": "workspace:*",
+    "@jellymind/contracts": "workspace:*",
+    "@jellymind/jellyfin": "workspace:*",
+    "@jellymind/jellyfin-mock": "workspace:*",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.8.2",
+    "playwright-core": "^1.60.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.4.5",
+    "zod": "4.6.7"
+  }
+}

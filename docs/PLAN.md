@@ -1,6 +1,6 @@
 # JellyMind — build plan
 
-Status: Phase 0 built, except the embeddings spike (section 6.1) · 2026-12-26
+Status: Phase 0 built, except the embeddings spike (section 6.1). Phase 1 built and checked on macOS (section 6.2) · 2026-12-26
 
 JellyMind is a Jellyfin client where the prompt is the main way in. You type or say what you want
 ("that heist movie with the twist ending", "something short and funny we haven't seen", "next
@@ -79,7 +79,7 @@ packages/
   ai/               AI server client and the fake provider for tests
   jellyfin-mock/    mock Jellyfin server for everything that writes (section 3.3)
   client/           typed client for the Core API
-  app-logic/        shared state: prompt session, result model, player state machine
+  app-logic/        shared, no platform code: home rows, filters, local search, watch state, subtitle reader
 spikes/             Phase 0 experiments, rerunnable
 eval/               golden queries and relevance/intent harness
 docs/
@@ -200,7 +200,9 @@ change the library as a side effect, so "GET only" is not enough by itself:
 
 | Kind of request | In read-only mode |
 |---|---|
-| `GET /Items` with a `parentId` or `ids`, `/UserItems/Resume`, `/Shows/NextUp`, `/Genres`, `/Users`, `/Library/VirtualFolders`, `/System/Info/Public` | Allowed, with reviewed parameters only |
+| `GET /Items` with `ids`, or with a `parentId` that an earlier answer showed to be a library, series, season or collection, `/UserItems/Resume`, `/Shows/NextUp`, `/Genres`, `/Users`, `/Library/VirtualFolders`, `/System/Info/Public` | Allowed, with reviewed parameters only |
+| Collections, playlists and their titles | Allowed in the exact forms in section 3.4 |
+| `searchTerm` on `/Items` | Blocked: it goes through search providers that have not been reviewed. Search runs on the device |
 | Images | Allowed once item data shows the image is stored on the server |
 | Direct play, `GET /Videos/{itemId}/stream` with `static=true` | Allowed once item data shows an ordinary local file with a known video stream |
 | WebSocket: receive library changes, send keep-alives | Allowed |
@@ -269,8 +271,9 @@ would write. No real Jellyfin server, the owner's or a throwaway one, is written
 What a mock cannot prove is that the real server behaves the way the spec says. Writes meet a
 real Jellyfin server for the first time only when the owner turns read-only mode off.
 
-To add in Phase 1: the favourites filter on item reads, and a few invented collections and
-playlists, one of them named the way SmartLists names its lists (section 3.4).
+The library has 18 movies, two series, two collections and two playlists, one of each named the way
+SmartLists names its lists. It can serve a real media file for playback tests. The rating route is
+not implemented yet, because nothing uses it.
 
 ### 3.4 Favourites, collections and playlists
 
@@ -310,29 +313,21 @@ and keeps them up to date. It needs Jellyfin 12, which matches this server.
 - Whether the plugin is installed has not been checked: the plugin list is an administrator
   route that is not on the allowlist. JellyMind does not need to know.
 
-**Reading them without writing.** These reads have not been reviewed yet, and one trap is
-already known from the 12.4 source:
+**Reading them without writing.** Each request was traced through the 12.4 source to the database
+and then tried on the live server:
 
-- An `/Items` request that asks for only collections or only playlists makes the server drop the
-  `parentId` and search from the user's root. That is the unscoped query that can create view
-  items (section 3.2). The guard does not refuse that form today, and must before anything asks
-  for these types.
-- Candidates that look like plain reads in the controller code:
+| Need | Request | Verdict |
+|---|---|---|
+| The viewer's libraries, without administrator rights | `GET /Items?userId=` with nothing else | Safe |
+| List collections | `GET /Items` with `userId` and the collections library as `parentId`, no type filter | Safe |
+| Titles in a collection | `GET /Items` with `userId` and the collection as `parentId` | Safe |
+| Find the playlists folder | `GET /Library/MediaFolders` | Safe, administrators only |
+| List playlists | `GET /Items` with the playlists folder as `parentId` and no `userId` | Safe, but only with an API key |
+| The same with a `userId`, or any request for only collections or only playlists | | **Not safe**: the server drops the `parentId`. Blocked |
+| Titles in a playlist, in order | `GET /Playlists/{playlistId}/Items` | Safe, and the server checks that the user may see it |
 
-  | Need | Candidate request |
-  |---|---|
-  | List collections | `GET /Items` with the collections library as `parentId` and no type filter |
-  | Titles in a collection | `GET /Items` with the collection as `parentId` |
-  | Find the playlists folder, which is hidden from the library list | `GET /Library/MediaFolders` |
-  | Titles in a playlist, in order | `GET /Playlists/{playlistId}/Items` |
-
-- Each one is traced through the server source down to the database before it goes on the
-  allowlist, the same way as section 3.2, and then checked against the live server with a script
-  that prints counts only.
-- If no safe way to list a user's playlists turns up, playlists wait until read-only mode is
-  off. Collections do not depend on that.
-- The live check on 2026-12-26 saw that the server has a collections library. Nothing inside it
-  has been read yet.
+So collections work with any sign-in, and playlists only when JellyMind connects with an API key.
+Someone who signs in with a password sees a note saying so in My list. Finding another way is open.
 
 **Creating lists in JellyMind.** Second choice, and not planned. If it is wanted later:
 
@@ -581,13 +576,15 @@ Finish watching row for movies.
   HEVC: under a second to first frame, from the start or midway, with at most one dropped frame.
 - ffmpeg reads through a loopback address inside the app, which checks the request against the
   read-only guard and adds the credential, so the credential is never on a command line.
-- Seeking restarts ffmpeg at the new position. Still to do in Phase 1: a seek bar over the
-  converted stream, choice of audio track, a bundled ffmpeg build with a suitable licence, and
-  hardware encoders for Windows and Linux.
-- One sampled MP4 took 10 seconds to start when played directly. Phase 1 finds out why.
+- Seeking restarts ffmpeg at the new position. The original file is read from Jellyfin in pieces of at
+  most 8 MB, so a paused film does not hold a connection the server would drop.
+- Direct play of an MP4 started in 1.4 seconds in Phase 1. The 10-second start sampled in Phase 0 has
+  not come back.
+- Before release (Phase 7): bundle an ffmpeg build with a suitable licence. Until then the app uses
+  the ffmpeg installed on the machine. The Windows and Linux encoders have not been tried.
 - hls.js and server transcoding are used only when `allowTranscode` is on.
-- Text subtitles as tracks. Most subtitles here are DVD images, which ffmpeg draws into the
-  picture locally (not yet tested).
+- Text subtitles inside the file are drawn by the app. Most subtitles here are DVD images, which ffmpeg
+  draws into the picture locally. Subtitles in separate files are not supported yet.
 - Trickplay thumbnails, media segment skip buttons, progress reporting.
 - An mpv backend for full direct play (HDR, passthrough audio, ASS subtitles) is an optional
   Phase 7 item, for quality rather than to make files play.
@@ -639,6 +636,18 @@ Mobile and Fire TV both require Phase 3, since they only work against a remote C
 | JSON-schema plans (`pnpm spike:planner`) | 8 of 8 valid, section 4.5. A small sample; Phase 5 has the real eval |
 | Embeddings contract | Waiting for an embeddings model on the AI server; needed by Phase 2 |
 
+### 6.2 Phase 1 results
+
+| Item | Result |
+|---|---|
+| Against the mock (`pnpm e2e`) | Passes: password and Quick Connect sign-in, save, genres, search, playback, seeking, subtitles in step, resume, next episode, collections, playlists, arrow keys. Read-only mode sent no writes |
+| Against the live server (`pnpm live:app`) | Passes in read-only mode. Opens in under 3 seconds. A DVD-rip movie starts in 1.2 s, seeks in under 1 s, shows picture subtitles and reaches its end. An episode plays as it is. Collections and playlists open. 308 requests, all GET |
+| Not covered | Packaged app, Windows, Linux, files whose subtitles are separate, and every write to a real Jellyfin server |
+
+Left for the phase that supplies them: AI themes, match reasons and Not interested (Phase 4), the
+prompt as more than a search box (Phase 5), voice (Phase 6), and trickplay thumbnails. The Who's
+watching screen is skipped: one connection is one viewer.
+
 ## 7. Risks
 
 | Risk | Mitigation |
@@ -672,7 +681,7 @@ Mobile and Fire TV both require Phase 3, since they only work against a remote C
 | 7 | Minimum Jellyfin version? | 12.x only |
 | 8 | In read-only mode, may the live server be asked to transcode? | No. The desktop app reads the original file and converts it locally |
 | 9 | In read-only mode, how does development authenticate? | Settled: an API key the owner created by hand, plus the username to read as. The sign-in routes are not called on the live server |
-| 10 | Should the packaged app start in read-only mode? | Yes, until you turn it off in settings |
+| 10 | Should the packaged app start in read-only mode? | Yes. It is a switch on the connect screen, on by default. A server that the environment settings mark read-only cannot be signed in to |
 | 11 | How are features and tests that write exercised? | Settled: against the mock Jellyfin server (section 3.3). No real Jellyfin server is written to, and no throwaway Jellyfin container is used |
 | 12 | How does the desktop app play files Chromium cannot? | Local conversion with ffmpeg, proven in Phase 0. The alternative is an embedded mpv player: better quality and no conversion, but harder to place inside an Electron window |
 | 13 | Collections and playlists: use what the server has, or make them in JellyMind? | Use what the server has, including everything SmartLists produces. JellyMind creates none (section 3.4) |

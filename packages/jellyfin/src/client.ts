@@ -31,6 +31,7 @@ export interface Library {
 }
 
 export interface ItemQuery {
+  /** A library, or a series whose seasons and episodes are wanted. */
   libraryId: string;
   types: BaseItemKind[];
   startIndex?: number;
@@ -40,6 +41,13 @@ export interface ItemQuery {
   sortBy?: string;
   sortOrder?: 'Ascending' | 'Descending';
   minDateLastSaved?: string;
+  favourite?: boolean;
+}
+
+export interface Segment {
+  type: string;
+  start: number;
+  end: number;
 }
 
 export interface ItemPage {
@@ -73,6 +81,8 @@ export class JellyfinClient {
   readonly #http: AxiosInstance;
   readonly #config: JellyfinConfig;
   #userId: string | undefined;
+  /** An API key has no user behind it, which changes what is safe to ask for. */
+  #usesApiKey = false;
 
   constructor(config: JellyfinConfig, identity: ClientIdentity) {
     this.#config = config;
@@ -163,17 +173,23 @@ export class JellyfinClient {
     return this.#get('/System/Info/Public');
   }
 
-  /**
-   * Check the server and work out whose view to read. The policy was reviewed against one server
-   * version, so an unreviewed one is refused rather than assumed to behave the same.
-   */
-  async connect(): Promise<{ version: string; userId: string }> {
+  /** Do this before signing in, so no write reaches a version nobody has reviewed. */
+  async checkVersion(): Promise<string> {
     const { Version: version = '' } = await this.serverInfo();
     if (!version.startsWith(`${REVIEWED_VERSION}.`)) {
       throw new UnreviewedServerVersion(
         `Server is ${version || 'unknown'}; the request policy was reviewed for ${REVIEWED_VERSION}.x`,
       );
     }
+    return version;
+  }
+
+  /**
+   * Check the server and work out whose view to read. The policy was reviewed against one server
+   * version, so an unreviewed one is refused rather than assumed to behave the same.
+   */
+  async connect(): Promise<{ version: string; userId: string }> {
+    const version = await this.checkVersion();
     if (!this.#userId) {
       const wanted = this.#config.username?.toLowerCase();
       if (!wanted) throw new Error('Set a Jellyfin username or user id');
@@ -181,10 +197,29 @@ export class JellyfinClient {
       this.#userId = users.find((u) => u.Name.toLowerCase() === wanted)?.Id;
       if (!this.#userId) throw new Error('The configured username is not a user on this server');
     }
+    // The server answers 400 here for an API key and 200 for a user's own token.
+    this.#usesApiKey = await this.#get('/Users/Me').then(
+      () => false,
+      (e: unknown) => axios.isAxiosError(e) && e.response?.status === 400,
+    );
     return { version, userId: this.#userId };
   }
 
   async libraries(): Promise<Library[]> {
+    const found = this.#usesApiKey ? await this.#allLibraries() : await this.#myLibraries();
+    // A playlists folder must never count as a scope; see ApprovalRegistry.
+    const libraries = found.filter((l) => l.type !== 'playlists');
+    for (const l of libraries) this.approvals.learnLibrary(l.id);
+    return libraries;
+  }
+
+  /** What this user may see. The other route needs an administrator. */
+  async #myLibraries(): Promise<Library[]> {
+    const page = await this.#get<{ Items?: BaseItemDto[] }>('/Items', { userId: this.userId });
+    return (page.Items ?? []).flatMap((f) => (f.Id ? [{ id: f.Id, name: f.Name ?? '', type: f.CollectionType }] : []));
+  }
+
+  async #allLibraries(): Promise<Library[]> {
     const folders = await this.#get<{ ItemId?: string; Name?: string; CollectionType?: string }[]>(
       '/Library/VirtualFolders',
     );
@@ -207,6 +242,7 @@ export class JellyfinClient {
         // Genre names can contain commas, so the server splits this one on pipes.
         genres: q.genres?.join('|'),
         sortBy: q.sortBy, sortOrder: q.sortOrder, minDateLastSaved: q.minDateLastSaved, enableUserData: true,
+        isFavorite: q.favourite, collapseBoxSetItems: false,
       }),
     );
   }
@@ -233,6 +269,51 @@ export class JellyfinClient {
     ).items;
   }
 
+  /** The contents of a library or collection, one level down. Asks for no type: see policy `items`. */
+  async children(parentId: string, fields: ItemFields[] = []): Promise<BaseItemDto[]> {
+    return this.#learn(
+      await this.#get('/Items', { userId: this.userId, parentId, fields, enableUserData: true }),
+    ).items;
+  }
+
+  /**
+   * Playlists this user may open. Needs an API key: with a user's own token there is no way to
+   * list them that is known not to write, so the answer is undefined.
+   */
+  async playlists(): Promise<BaseItemDto[] | undefined> {
+    if (!this.#usesApiKey) return undefined;
+    const folders = await this.#get<{ Items?: BaseItemDto[] }>('/Library/MediaFolders');
+    const folder = folders.Items?.find((f) => f.CollectionType === 'playlists')?.Id;
+    if (!folder) return [];
+    this.approvals.learnPlaylistsFolder(folder);
+    const all = this.#learn(await this.#get('/Items', { parentId: folder })).items;
+    // That list has everyone's playlists. Keep only what the server lets this user open.
+    const mine: BaseItemDto[] = [];
+    for (const p of all) if (p.Id && (await this.playlistItems(p.Id))) mine.push(p);
+    return mine;
+  }
+
+  /** In playlist order, or undefined when this user may not see the playlist. */
+  async playlistItems(playlistId: string, fields: ItemFields[] = []): Promise<BaseItemDto[] | undefined> {
+    try {
+      const route = path('/Playlists/{id}/Items', playlistId);
+      return this.#learn(await this.#get(route, { userId: this.userId, fields, enableUserData: true })).items;
+    } catch (e) {
+      if (axios.isAxiosError(e) && (e.response?.status === 403 || e.response?.status === 404)) return undefined;
+      throw e;
+    }
+  }
+
+  /** Intro, credits and so on, in seconds. */
+  async segments(itemId: string): Promise<Segment[]> {
+    const page = await this.#get<{ Items?: { Type?: string; StartTicks?: number; EndTicks?: number }[] }>(
+      path('/MediaSegments/{id}', itemId),
+    );
+    return (page.Items ?? []).map((s) => ({
+      type: s.Type ?? '', start: (s.StartTicks ?? 0) / 1e7, end: (s.EndTicks ?? 0) / 1e7,
+    }));
+  }
+
   async genres(libraryId: string): Promise<string[]> {
     const page = await this.#get<{ Items?: BaseItemDto[] }>('/Genres', {
       userId: this.userId, parentId: libraryId, enableImages: false,
@@ -252,8 +333,11 @@ export class JellyfinClient {
   /** URL of an item's image, or undefined when it has none that is safe to fetch. */
   imageUrl(item: BaseItemDto, type: 'Primary' | 'Backdrop' | 'Thumb' | 'Logo', maxWidth: number): string | undefined {
     const tag = type === 'Backdrop' ? item.BackdropImageTags?.[0] : item.ImageTags?.[type];
-    if (!item.Id || !tag || !this.approvals.image(item.Id, type, tag)) return undefined;
-    return `${this.#config.url}${path('/Items/{id}/Images/', item.Id)}${type}?${new URLSearchParams({
+    return item.Id && tag ? this.imageUrlFor(item.Id, type, tag, maxWidth) : undefined;
+  }
+  imageUrlFor(id: string, type: string, tag: string, maxWidth: number): string | undefined {
+    if (!this.approvals.image(id, type, tag)) return undefined;
+    return `${this.#config.url}${path('/Items/{id}/Images/', id)}${type}?${new URLSearchParams({
       tag, maxWidth: String(maxWidth), quality: '90',
     })}`;
   }
@@ -304,6 +388,11 @@ export class JellyfinClient {
     if (!r.AccessToken || !r.User?.Id) throw new Error('Sign-in returned no access token');
     this.#api.update({ accessToken: r.AccessToken });
     this.#userId = r.User.Id;
+    this.#usesApiKey = false;
+  }
+  /** What to keep so the next start can skip signing in. A secret: store it encrypted. */
+  get accessToken(): string {
+    return this.#api.accessToken;
   }
 
   async reportStart(info: PlaybackStartInfo): Promise<void> {

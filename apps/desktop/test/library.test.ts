@@ -1,0 +1,93 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JellyfinClient } from '@jellymind/jellyfin';
+import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { LibraryService } from '../src/main/library.ts';
+import { Overlay } from '../src/main/overlay.ts';
+
+let mock: MockJellyfin;
+let file: string;
+beforeEach(async () => {
+  mock = await new MockJellyfin().start();
+  await assertMock(mock.url);
+  file = join(mkdtempSync(join(tmpdir(), 'jellymind-')), 'changes.json');
+});
+afterEach(() => mock.stop());
+
+const id = (title: string) => LIBRARY.find((i) => i.Name === title)?.Id ?? '';
+async function service(readOnly: boolean) {
+  const client = new JellyfinClient(
+    { url: mock.url, apiKey: MOCK_API_KEY, username: 'demo', readOnly, allowTranscode: false, allowSignIn: false },
+    { deviceId: 't', deviceName: 't', version: '0' },
+  );
+  await client.connect();
+  const library = new LibraryService(client, new Overlay(file));
+  await library.load();
+  return library;
+}
+
+describe.each([['kept on this device', true], ['sent to the server', false]])('changes %s', (_, readOnly) => {
+  it('moves a movie through Finish watching', async () => {
+    const lib = await service(readOnly);
+    await lib.record(id('Night Ferry'), 3000, 6720, 'start');
+    await lib.record(id('Night Ferry'), 3000, 6720, 'tick');
+    expect((await lib.view()).finish).toMatchObject([{ title: 'Night Ferry', position: 3000 }]);
+    await lib.record(id('Night Ferry'), 6600, 6720, 'stop');
+    const after = await lib.view();
+    expect(after.finish).toEqual([]);
+    expect(after.titles.find((t) => t.title === 'Night Ferry')?.played).toBe(true);
+    expect(mock.writes.length).toBe(readOnly ? 0 : 3);
+  });
+
+  it('takes a movie off Finish watching without marking it watched', async () => {
+    const lib = await service(readOnly);
+    await lib.record(id('Night Ferry'), 3000, 6720, 'stop');
+    await lib.clearPosition(id('Night Ferry'));
+    const after = await lib.view();
+    expect(after.finish).toEqual([]);
+    expect(after.titles.find((t) => t.title === 'Night Ferry')).toMatchObject({ played: false, position: 0 });
+  });
+
+  it('moves a series to its next episode', async () => {
+    const lib = await service(readOnly);
+    expect((await lib.view()).next).toEqual([]);
+    await lib.setPlayed(id('Arrival'), true);
+    expect((await lib.view()).next.map((c) => c.title)).toEqual(['The Quarry']);
+    await lib.setPlayed(id('The Quarry'), true);
+    expect((await lib.view()).next.map((c) => c.title)).toEqual(['Frost Line']);
+    await lib.setPlayed(id('Frost Line'), true);
+    expect((await lib.view()).next).toEqual([]);
+  });
+
+  it('marks a whole series watched', async () => {
+    const lib = await service(readOnly);
+    await lib.setPlayed(id('Hollow Pines'), true);
+    const d = await lib.details(id('Hollow Pines'));
+    expect(d.card.played).toBe(true);
+    expect(d.episodes.every((e) => e.played)).toBe(true);
+  });
+
+  it('saves a title', async () => {
+    const lib = await service(readOnly);
+    await lib.setFavourite(id('Low Tide'), true);
+    expect((await lib.view()).titles.filter((t) => t.favourite).map((t) => t.title)).toEqual(['Low Tide']);
+  });
+});
+
+it('remembers local changes after a restart, and forgets them when cleared', async () => {
+  await (await service(true)).setFavourite(id('Low Tide'), true);
+  const again = await service(true);
+  expect((await again.view()).titles.some((t) => t.favourite)).toBe(true);
+  again.clearLocalChanges();
+  expect((await again.view()).titles.some((t) => t.favourite)).toBe(false);
+  expect(mock.writes).toEqual([]);
+});
+
+it('shows collections and this user\'s playlists, with the Smart mark taken off the name', async () => {
+  const { lists } = await (await service(true)).view();
+  expect(lists.map((l) => [l.kind, l.title, l.smart, l.items.length])).toEqual([
+    ['collection', 'Lost at Sea', false, 4], ['collection', 'Deep Space', true, 3], ['playlist', 'Friday Night', true, 4],
+  ]);
+});

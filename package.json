@@ -17,7 +17,12 @@
     "live:smoke": "scripts/with-env.sh node spikes/live-smoke.ts",
     "spike:planner": "scripts/with-env.sh node spikes/planner.ts",
     "spike:playback": "scripts/with-env.sh spikes/desktop/node_modules/.bin/electron spikes/desktop/playback.ts",
-    "spike:package": "node spikes/desktop/duckdb-package.ts"
+    "spike:package": "node spikes/desktop/duckdb-package.ts",
+    "build": "node apps/desktop/build.ts",
+    "app": "pnpm build && scripts/with-env.sh apps/desktop/node_modules/.bin/electron apps/desktop",
+    "app:mock": "pnpm build && node apps/desktop/test/play-mock.ts",
+    "e2e": "pnpm build && node apps/desktop/test/e2e.ts",
+    "live:app": "pnpm build && scripts/with-env.sh node apps/desktop/test/live.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

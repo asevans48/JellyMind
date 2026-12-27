@@ -6,6 +6,9 @@ const id = (n: number) => n.toString(16).padStart(32, '0');
 export const MOVIES_LIBRARY = id(0x1001);
 export const SHOWS_LIBRARY = id(0x1002);
 export const USER_ID = id(0x2001);
+export const OTHER_USER_ID = id(0x2002);
+export const COLLECTIONS_LIBRARY = id(0x1003);
+export const PLAYLISTS_FOLDER = id(0x1004);
 
 export interface MockItem {
   Id: string;
@@ -22,6 +25,15 @@ export interface MockItem {
   SeriesName?: string;
   ParentIndexNumber?: number;
   IndexNumber?: number;
+}
+
+/** A collection or playlist. A playlist has an owner, and only the owner may see it. */
+export interface MockList {
+  Id: string;
+  Name: string;
+  Type: 'BoxSet' | 'Playlist';
+  owner?: string;
+  items: string[];
 }
 
 export interface UserData {
@@ -62,6 +74,24 @@ export const LIBRARY: readonly MockItem[] = [
   movie(6, 'Spare Keys', 2022, 92, ['Comedy'], 6.8, 'Flatmates keep locking each other out.'),
   movie(7, 'Corner Bakery', 2024, 96, ['Comedy', 'Romance'], 7.0, 'Rival bakers share one oven.'),
   movie(8, 'Low Tide', 2020, 104, ['Thriller'], 7.3, 'A lighthouse keeper finds a boat with no crew.'),
+  movie(9, 'Velvet Circuit', 2016, 97, ['Sci-fi', 'Thriller'], 7.6, 'A courier carries a memory that is not hers.'),
+  movie(10, 'Winter Observatory', 2023, 121, ['Drama', 'Mystery'], 8.0, 'One night shift, one light that should not be there.'),
+  movie(11, 'Fern Valley', 2018, 114, ['Drama', 'Family'], 7.2, 'A botanist raises her brother in the hills.'),
+  movie(12, 'Monolith Nine', 2024, 138, ['Sci-fi', 'Mystery'], 8.3, 'Nine stones, and the ninth is new.'),
+  movie(13, 'Copper Wire', 2017, 102, ['Crime', 'Thriller'], 7.5, 'An electrician finds a second set of plans.'),
+  movie(14, 'Two Desk Lamps', 2019, 101, ['Romance', 'Drama'], 6.9, 'Night-shift strangers share an office.'),
+  movie(15, 'Late Shift', 2016, 88, ['Comedy', 'Crime'], 7.1, 'The worst heist at the quietest petrol station.'),
+  movie(16, 'Kite Season', 2021, 99, ['Family', 'Adventure'], 7.8, 'A coastal town fights over the wind.'),
+  movie(17, 'Cold Pier', 2015, 111, ['Mystery', 'Thriller'], 7.7, 'Divers find a door on the sea bed.'),
+  movie(18, 'Raincheck', 2018, 94, ['Romance', 'Comedy'], 6.6, 'A first date, postponed eleven times.'),
   ...series(0x31, 'Hollow Pines', ['Mystery', 'Drama'], 'A ranger reopens an old case.', ['Arrival', 'The Quarry', 'Frost Line']),
   ...series(0x32, 'Signal North', ['Sci-fi'], 'An Arctic station goes quiet.', ['Icebound', 'Static', 'Thaw']),
+];
+
+const byName = (...names: string[]) => names.map((n) => LIBRARY.find((i) => i.Name === n)?.Id ?? '');
+export const LISTS: readonly MockList[] = [
+  { Id: id(0x3001), Name: 'Lost at Sea', Type: 'BoxSet', items: byName('Night Ferry', 'Low Tide', 'Cold Pier', 'Glass Harbor') },
+  { Id: id(0x3002), Name: 'Deep Space [Smart]', Type: 'BoxSet', items: byName('Second Sun', 'The Long Orbit', 'Monolith Nine') },
+  { Id: id(0x3101), Name: 'Friday Night [Smart]', Type: 'Playlist', owner: USER_ID, items: byName('Late Shift', 'Arrival', 'Icebound', 'Spare Keys') },
+  { Id: id(0x3102), Name: 'Somebody else', Type: 'Playlist', owner: OTHER_USER_ID, items: byName('Raincheck') },
 ];

@@ -1,0 +1,38 @@
+import { createContext, useContext } from 'react';
+import type { Card, Library, ListCard } from '@jellymind/app-logic';
+import type { Status } from '../api.ts';
+
+export type View =
+  | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist' } | { name: 'settings' }
+  | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string };
+
+export interface PlayRequest {
+  id: string;
+  fromStart?: boolean;
+  /** What follows, when playing a list. */
+  queue?: string[];
+}
+export interface Store {
+  library: Library;
+  status: Extract<Status, { phase: 'ready' }>;
+  view: View;
+  go(view: View): void;
+  back(): void;
+  open(card: Card): void;
+  play(request: PlayRequest): void;
+  /** Plays a movie or episode, or the right episode of a series. */
+  playCard(card: Card): void;
+  save(card: Card): void;
+  setPlayed(card: Card, on: boolean): Promise<void>;
+  clearPosition(card: Card): void;
+  toast(text: string, undo?: () => void): void;
+  refresh(): Promise<void>;
+  list(id: string): ListCard | undefined;
+}
+export const StoreContext = createContext<Store | undefined>(undefined);
+export function useStore(): Store {
+  const store = useContext(StoreContext);
+  if (!store) throw new Error('No store');
+  return store;
+}
+export const sized = (url: string | undefined, w: number) => url && `${url}?w=${w}`;

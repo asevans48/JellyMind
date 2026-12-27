@@ -23,6 +23,7 @@ const client = (over: Partial<JellyfinConfig> = {}) =>
 const writable = async () => {
   const c = client({ readOnly: false });
   await c.connect();
+  await c.libraries();
   return c;
 };
 const item = (name: string) => {
@@ -39,9 +40,9 @@ describe('read-only client', () => {
   it('reads libraries, items, genres and resume', async () => {
     const c = client();
     await c.connect();
-    expect((await c.libraries()).map((l) => l.name)).toEqual(['Movies', 'Shows']);
-    expect((await c.items({ libraryId: MOVIES_LIBRARY, types: ['Movie'], limit: 3 })).total).toBe(8);
-    expect((await c.items({ libraryId: MOVIES_LIBRARY, types: ['Movie'], genres: ['Comedy'] })).items).toHaveLength(2);
+    expect((await c.libraries()).map((l) => l.name)).toEqual(['Movies', 'Shows', 'Collections']);
+    expect((await c.items({ libraryId: MOVIES_LIBRARY, types: ['Movie'], limit: 3 })).total).toBe(18);
+    expect((await c.items({ libraryId: MOVIES_LIBRARY, types: ['Movie'], genres: ['Comedy'] })).items).toHaveLength(4);
     expect(await c.genres(MOVIES_LIBRARY)).toContain('Sci-fi');
     expect(await c.resume(MOVIES_LIBRARY, ['Movie'])).toEqual([]);
     expect(mock.writes).toEqual([]);
@@ -78,7 +79,7 @@ describe('writes against the mock', () => {
     const c = client({ readOnly: false, apiKey: undefined });
     await expect(c.signIn(MOCK_USER.username, 'wrong')).rejects.toThrow('401');
     await c.signIn(MOCK_USER.username, MOCK_USER.password);
-    expect((await c.libraries()).length).toBe(2);
+    expect((await c.libraries()).length).toBe(3);
   });
 
   it('signs in with Quick Connect', async () => {
@@ -88,7 +89,7 @@ describe('writes against the mock', () => {
     mock.approveQuickConnect(code);
     expect(await c.quickConnectApproved(secret)).toBe(true);
     await c.quickConnectFinish(secret);
-    expect((await c.libraries()).length).toBe(2);
+    expect((await c.libraries()).length).toBe(3);
   });
 
   it('moves a movie through Finish watching', async () => {
@@ -115,10 +116,51 @@ describe('writes against the mock', () => {
     expect(await c.nextUp(SHOWS_LIBRARY)).toEqual([]);
   });
 
+  it('saves a favourite that the favourites query then returns', async () => {
+    const c = await writable();
+    await c.setFavourite(item('Low Tide').Id, true);
+    const page = await c.items({ libraryId: MOVIES_LIBRARY, types: ['Movie'], favourite: true });
+    expect(page.items.map((i) => i.Name)).toEqual(['Low Tide']);
+  });
+
   it('sets and clears a favourite', async () => {
     const c = await writable();
     expect((await c.setFavourite(item('Low Tide').Id, true)).IsFavorite).toBe(true);
     expect((await c.setFavourite(item('Low Tide').Id, false)).IsFavorite).toBe(false);
+  });
+});
+
+describe('collections and playlists', () => {
+  it('lists and opens collections with reads only', async () => {
+    const c = client();
+    await c.connect();
+    const library = (await c.libraries()).find((l) => l.type === 'boxsets');
+    const [first] = await c.children(library?.id ?? '');
+    expect(first?.Name).toBe('Lost at Sea');
+    expect((await c.children(first?.Id ?? '')).map((i) => i.Name)).toEqual(['Night Ferry', 'Low Tide', 'Cold Pier', 'Glass Harbor']);
+    expect(mock.writes).toEqual([]);
+  });
+  it('lists only the playlists this user may open, in their own order', async () => {
+    const c = client();
+    await c.connect();
+    const lists = await c.playlists();
+    expect(lists?.map((p) => p.Name)).toEqual(['Friday Night [Smart]']);
+    expect((await c.playlistItems(lists?.[0]?.Id ?? ''))?.map((i) => i.Name)).toEqual(['Late Shift', 'Arrival', 'Icebound', 'Spare Keys']);
+  });
+  it('does not try to list playlists with a user token', async () => {
+    const c = client({ readOnly: false, apiKey: undefined });
+    await c.signIn(MOCK_USER.username, MOCK_USER.password);
+    const before = mock.requests.length;
+    expect(await c.playlists()).toBeUndefined();
+    expect(mock.requests.length).toBe(before);
+  });
+  it('does not let a user token through as if it were an API key', async () => {
+    const signedIn = client({ readOnly: false, apiKey: undefined });
+    await signedIn.signIn(MOCK_USER.username, MOCK_USER.password);
+    const c = client({ apiKey: signedIn.accessToken });
+    await c.connect();
+    expect(await c.playlists()).toBeUndefined();
+    expect((await c.libraries()).length).toBe(3);
   });
 });
 

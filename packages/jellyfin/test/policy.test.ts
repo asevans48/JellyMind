@@ -5,7 +5,7 @@ import { loadSpec } from '../src/spec.ts';
 const ID = 'a'.repeat(32);
 const LOCKED: PolicyMode = { readOnly: true, allowTranscode: false, allowSignIn: false };
 const OPEN: PolicyMode = { readOnly: false, allowTranscode: true, allowSignIn: true };
-const all: Approvals = { directPlay: () => true, image: () => true };
+const all: Approvals = { directPlay: () => true, image: () => true, scope: () => true, playlistsFolder: () => false };
 const get = (url: string, approvals?: Approvals) => decide({ method: 'GET', url }, LOCKED, approvals).allowed;
 
 const operations = Object.entries(loadSpec().paths).flatMap(([template, ops]) =>
@@ -20,7 +20,7 @@ const fill = (t: string) =>
     .replace('{routeFormat}', 'vtt')
     .replace(/\{\w+\}/g, ID);
 /** Between them, these satisfy every rule's query check. */
-const QUERIES = [`?parentId=${ID}&tag=x`, `?static=true&mediaSourceId=${ID}`];
+const QUERIES = ['', `?parentId=${ID}`, `?parentId=${ID}&tag=x`, `?userId=${ID}`, `?static=true&mediaSourceId=${ID}`];
 
 const passing = (mode: PolicyMode) =>
   operations
@@ -46,8 +46,10 @@ describe('policy against the whole OpenAPI spec', () => {
       'GET /Items',
       'GET /Items/{itemId}/Images/{imageType}',
       'GET /Items/{itemId}/Images/{imageType}/{imageIndex}',
+      'GET /Library/MediaFolders',
       'GET /Library/VirtualFolders',
       'GET /MediaSegments/{itemId}',
+      'GET /Playlists/{playlistId}/Items',
       'GET /QuickConnect/Enabled',
       'GET /Shows/NextUp',
       'GET /System/Info/Public',
@@ -90,8 +92,28 @@ describe('GET routes that write on Jellyfin 12.4', () => {
     ['genre creation', '/Genres/Nope'],
     ['studio creation through a filter', `/Items?parentId=${ID}&Studios=Nope`],
     ['artist creation through a filter', `/Items?ids=${ID}&artists=Nope`],
+    ['view creation through a collection type', `/Items?parentId=${ID}&includeItemTypes=BoxSet`],
+    ['view creation through a playlist type in another case', `/Items?parentId=${ID}&IncludeItemTypes=playlist`],
+    ['view creation through a type given as a number', `/Items?parentId=${ID}&includeItemTypes=3`],
+    ['an unreviewed search provider', `/Items?parentId=${ID}&searchTerm=x`],
+    ['root listing with a filter', `/Items?userId=${ID}&isFavorite=true`],
     ['probe and refresh', `/Items/${ID}/PlaybackInfo`],
   ])('blocks %s', (_, url) => expect(get(url, all)).toBe(false));
+});
+
+describe('what a query may be scoped to', () => {
+  const PLAYLISTS = 'b'.repeat(32);
+  const some: Approvals = { ...all, scope: (id) => id === ID, playlistsFolder: (id) => id === PLAYLISTS };
+  it.each([
+    [true, 'a known library', `/Items?parentId=${ID}&userId=${ID}`],
+    [false, 'an id never seen', `/Items?parentId=${'c'.repeat(32)}&userId=${ID}`],
+    [false, 'resume in an id never seen', `/UserItems/Resume?parentId=${'c'.repeat(32)}`],
+    [true, 'playlists without a user', `/Items?parentId=${PLAYLISTS}`],
+    [false, 'playlists for a user', `/Items?parentId=${PLAYLISTS}&userId=${ID}`],
+    [false, 'resume in the playlists folder', `/UserItems/Resume?parentId=${PLAYLISTS}`],
+    [true, 'the libraries of a user', `/Items?userId=${ID}`],
+    [false, 'a playlist with no user named', `/Playlists/${ID}/Items`],
+  ])('%s: %s', (ok, _, url) => expect(get(url, some)).toBe(ok));
 });
 
 describe('streams and images', () => {

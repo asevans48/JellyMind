@@ -1,8 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SPEC_VERSION } from '@jellymind/jellyfin/spec';
-import { LIBRARY, MOVIES_LIBRARY, SHOWS_LIBRARY, USER_ID, type MockItem, type UserData } from './library.ts';
+import { createReadStream, statSync } from 'node:fs';
+import { artwork } from './artwork.ts';
+import {
+  COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, SHOWS_LIBRARY, USER_ID,
+  type MockItem, type MockList, type UserData,
+} from './library.ts';
 import { checkRequest, checkResponse, matchOperation } from './validate.ts';
 
 export const MOCK_PRODUCT = 'JellyMind Mock Jellyfin';
@@ -22,11 +27,23 @@ export interface RecordedRequest {
   body: unknown;
 }
 
+/** A real media file that every title plays, for playback tests. */
+export interface MockMedia {
+  file: string;
+  container: string;
+  seconds: number;
+  streams: Record<string, unknown>[];
+}
+
 interface Reply {
   status: number;
   body?: unknown;
+  /** Sent as it is, and not checked against the spec. */
+  raw?: { type: string; data?: string; file?: string };
 }
 interface Context {
+  /** Undefined for an API key, as on the real server. */
+  tokenUser: string | undefined;
   params: Record<string, string>;
   query: URLSearchParams;
   body: Record<string, unknown>;
@@ -36,7 +53,7 @@ type Handler = (ctx: Context) => Reply;
 const plain = (id: unknown) => String(id ?? '').replaceAll('-', '').toLowerCase();
 const PUBLIC = new Set([
   'GET /System/Info/Public', 'GET /QuickConnect/Enabled', 'POST /Users/AuthenticateByName',
-  'POST /QuickConnect/Initiate', 'GET /QuickConnect/Connect', 'POST /Users/AuthenticateWithQuickConnect',
+  'POST /QuickConnect/Initiate', 'GET /QuickConnect/Connect', 'GET /Items/{itemId}/Images/{imageType}', 'POST /Users/AuthenticateWithQuickConnect',
 ]);
 
 /** Stands in for Jellyfin wherever JellyMind writes. State lives in memory and starts empty. */
@@ -46,12 +63,19 @@ export class MockJellyfin {
   readonly #tokens = new Set([MOCK_API_KEY]);
   readonly #userData = new Map<string, UserData>();
   readonly #quickConnect = new Map<string, { code: string; approved: boolean }>();
+  readonly #media: MockMedia | undefined;
   #server: Server | undefined;
   url = '';
 
+  constructor(options: { media?: MockMedia } = {}) {
+    this.#media = options.media;
+  }
+
   async start(port = 0): Promise<this> {
     this.#server = createServer((req, res) => {
-      void this.#respond(req).then(({ status, body }) => {
+      void this.#respond(req).then(({ status, body, raw }) => {
+        if (raw?.file) return sendFile(raw.file, raw.type, req.headers.range, res);
+        if (raw) return void res.writeHead(status, { 'Content-Type': raw.type }).end(raw.data);
         res.writeHead(status, body === undefined ? {} : { 'Content-Type': 'application/json' });
         res.end(body === undefined ? undefined : JSON.stringify(body));
       });
@@ -113,9 +137,9 @@ export class MockJellyfin {
       const handler = this.#routes[route];
       if (!handler) return problem(501, `${route} is not implemented by the mock`);
       const reply = handler({
-        params: matched.params, query: url.searchParams, body: (body ?? {}) as Record<string, unknown>,
+        tokenUser: token === MOCK_API_KEY ? undefined : USER_ID, params: matched.params, query: url.searchParams, body: (body ?? {}) as Record<string, unknown>,
       });
-      if (reply.status < 400) {
+      if (reply.status < 400 && !reply.raw) {
         const wrong = checkResponse(matched.op, reply.status, reply.body);
         if (wrong.length) return problem(500, wrong.map((w) => `mock reply breaks the spec: ${w}`));
       }
@@ -134,12 +158,45 @@ export class MockJellyfin {
   #dto(item: MockItem): Record<string, unknown> {
     const { libraryId: _, ...fields } = item;
     const d = this.#data(item.Id);
-    const pct = item.RunTimeTicks ? (100 * d.PlaybackPositionTicks) / item.RunTimeTicks : 0;
+    const ticks = this.#ticks(item);
+    const pct = ticks ? (100 * d.PlaybackPositionTicks) / ticks : 0;
+    const episodes = item.Type === 'Series' ? LIBRARY.filter((i) => i.SeriesId === item.Id) : [];
+    const unwatched = episodes.filter((e) => !this.#data(e.Id).Played).length;
+    const played = item.Type === 'Series' ? { Played: unwatched === 0, UnplayedItemCount: unwatched } : {};
     return {
       ...fields,
+      ...(ticks ? { RunTimeTicks: ticks } : {}),
+      ...art(item.Id),
+      ...(item.SeriesId ? { SeriesPrimaryImageTag: 'art' } : { People: PEOPLE, Studios: [{ Name: 'Invented Pictures' }] }),
+      ...(this.#media && item.Type !== 'Series' ? { MediaSources: [this.#source(item, this.#media)] } : {}),
       MediaType: item.Type === 'Series' ? 'Unknown' : 'Video',
-      UserData: { ...d, Key: item.Id, ItemId: item.Id, ...(pct > 0 ? { PlayedPercentage: pct } : {}) },
+      UserData: { ...d, ...played, Key: item.Id, ItemId: item.Id, ...(pct > 0 ? { PlayedPercentage: pct } : {}) },
     };
+  }
+
+  #ticks(item: MockItem): number | undefined {
+    return item.RunTimeTicks && this.#media ? this.#media.seconds * TICKS_PER_SECOND : item.RunTimeTicks;
+  }
+
+  #source(item: MockItem, media: MockMedia) {
+    return {
+      Id: item.Id, Name: item.Name, Protocol: 'File', Path: `/media/${item.Id}.${media.container}`, IsRemote: false,
+      VideoType: 'VideoFile', Container: media.container, RunTimeTicks: media.seconds * TICKS_PER_SECOND,
+      MediaStreams: media.streams,
+    };
+  }
+
+  #list(l: MockList): Record<string, unknown> {
+    return {
+      Id: l.Id, Name: l.Name, Type: l.Type, ChildCount: l.items.length, ...art(l.Id),
+      UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false, Key: l.Id, ItemId: l.Id },
+    };
+  }
+  #lists(lists: MockList[]): Reply {
+    return { status: 200, body: { Items: lists.map((l) => this.#list(l)), TotalRecordCount: lists.length, StartIndex: 0 } };
+  }
+  #members(l: MockList): MockItem[] {
+    return l.items.flatMap((i) => this.#item(i) ?? []);
   }
 
   #page(items: MockItem[], query: URLSearchParams): Reply {
@@ -166,6 +223,7 @@ export class MockJellyfin {
         (!ids.length || ids.includes(i.Id)) &&
         (!types.length || types.includes(i.Type)) &&
         (!genres.length || genres.some((g) => i.Genres?.includes(g))) &&
+        (!query.has('isFavorite') || String(this.#data(i.Id).IsFavorite) === query.get('isFavorite')) &&
         (!parent || i.libraryId === parent || i.SeriesId === parent),
     );
   }
@@ -186,12 +244,13 @@ export class MockJellyfin {
   /** Apply a playback position the way Jellyfin's resume rules do. */
   #position(body: Record<string, unknown>, stopped: boolean): Reply {
     const item = this.#item(body['ItemId']);
-    if (!item?.RunTimeTicks) return { status: 204 };
+    const total = item && this.#ticks(item);
+    if (!item || !total) return { status: 204 };
     const d = this.#data(item.Id);
     const ticks = Number(body['PositionTicks'] ?? 0);
-    const pct = (100 * ticks) / item.RunTimeTicks;
+    const pct = (100 * ticks) / total;
     d.LastPlayedDate = new Date().toISOString();
-    if (pct < RESUME.minPct || item.RunTimeTicks < RESUME.minDurationSeconds * TICKS_PER_SECOND) {
+    if (pct < RESUME.minPct || total < RESUME.minDurationSeconds * TICKS_PER_SECOND) {
       d.PlaybackPositionTicks = 0;
     } else if (pct > RESUME.maxPct) {
       d.PlaybackPositionTicks = stopped ? 0 : ticks;
@@ -202,11 +261,13 @@ export class MockJellyfin {
     return { status: 204 };
   }
 
-  #change(params: Record<string, string>, apply: (d: UserData) => void): Reply {
+  #change(params: Record<string, string>, apply: (d: UserData) => void, cascade = false): Reply {
     const item = this.#item(params['itemId']);
     if (!item) return { status: 404 };
     const d = this.#data(item.Id);
     apply(d);
+    // As on the real server, marking a series marks its episodes. Favourites stay on the series.
+    if (cascade) for (const e of LIBRARY.filter((i) => i.SeriesId === item.Id)) apply(this.#data(e.Id));
     return { status: 200, body: { ...d, Key: item.Id, ItemId: item.Id } };
   }
 
@@ -219,15 +280,55 @@ export class MockJellyfin {
       },
     }),
     'GET /Users': () => ({ status: 200, body: [this.#user()] }),
-    'GET /Users/Me': () => ({ status: 200, body: this.#user() }),
+    'GET /Users/Me': ({ tokenUser }) => (tokenUser ? { status: 200, body: this.#user() } : { status: 400 }),
     'GET /Library/VirtualFolders': () => ({
       status: 200,
       body: [
         { Name: 'Movies', ItemId: MOVIES_LIBRARY, CollectionType: 'movies', Locations: [] },
         { Name: 'Shows', ItemId: SHOWS_LIBRARY, CollectionType: 'tvshows', Locations: [] },
+        { Name: 'Collections', ItemId: COLLECTIONS_LIBRARY, CollectionType: 'boxsets', Locations: [] },
       ],
     }),
-    'GET /Items': ({ query }) => this.#page(this.#filter(query), query),
+    'GET /Items': ({ query, tokenUser }) => {
+      const parent = plain(query.get('parentId'));
+      // The real server turns these into queries that can write. Nothing may send them.
+      if (/boxset|playlist/i.test(query.get('includeItemTypes') ?? '')) return { status: 418 };
+      if (parent === PLAYLISTS_FOLDER) {
+        return query.has('userId') || tokenUser ? { status: 418 } : this.#lists(LISTS.filter((l) => l.Type === 'Playlist'));
+      }
+      if (parent === COLLECTIONS_LIBRARY) return this.#lists(LISTS.filter((l) => l.Type === 'BoxSet'));
+      const collection = LISTS.find((l) => l.Id === parent && l.Type === 'BoxSet');
+      if (collection) return this.#page(this.#members(collection), query);
+      if (!parent && !query.has('ids')) return { status: 200, body: this.#views() };
+      return this.#page(this.#filter(query), query);
+    },
+    'GET /Library/MediaFolders': () => {
+      const views = this.#views();
+      views.Items.push({ Id: PLAYLISTS_FOLDER, Name: 'Playlists', Type: 'ManualPlaylistsFolder', CollectionType: 'playlists' });
+      return { status: 200, body: views };
+    },
+    'GET /Playlists/{playlistId}/Items': ({ params, query, tokenUser }) => {
+      const list = LISTS.find((l) => l.Id === plain(params['playlistId']) && l.Type === 'Playlist');
+      if (!list) return { status: 404 };
+      if (list.owner !== (tokenUser ?? plain(query.get('userId')))) return { status: 403 };
+      return this.#page(this.#members(list), query);
+    },
+    'GET /MediaSegments/{itemId}': ({ params }) => ({
+      status: 200,
+      body: {
+        Items: this.#media
+          ? [{ Id: params['itemId'], ItemId: params['itemId'], Type: 'Intro', StartTicks: 2 * TICKS_PER_SECOND, EndTicks: 8 * TICKS_PER_SECOND }]
+          : [],
+        TotalRecordCount: this.#media ? 1 : 0,
+        StartIndex: 0,
+      },
+    }),
+    'GET /Items/{itemId}/Images/{imageType}': ({ params }) => ({
+      status: 200,
+      raw: { type: 'image/svg+xml', data: artwork(plain(params['itemId']), params['imageType'] ?? '') },
+    }),
+    'GET /Videos/{itemId}/stream': () =>
+      this.#media ? { status: 200, raw: { type: 'video/x-matroska', file: this.#media.file } } : { status: 404 },
     'GET /UserItems/Resume': ({ query }) =>
       this.#page(
         this.#filter(query)
@@ -295,12 +396,26 @@ export class MockJellyfin {
         d.PlayCount ||= 1;
         d.PlaybackPositionTicks = 0;
         d.LastPlayedDate = new Date().toISOString();
-      }),
+      }, true),
     'DELETE /UserPlayedItems/{itemId}': ({ params }) =>
-      this.#change(params, (d) => Object.assign(d, { Played: false, PlayCount: 0, PlaybackPositionTicks: 0 })),
+      this.#change(params, (d) => Object.assign(d, { Played: false, PlayCount: 0, PlaybackPositionTicks: 0 }), true),
     'POST /UserFavoriteItems/{itemId}': ({ params }) => this.#change(params, (d) => void (d.IsFavorite = true)),
     'DELETE /UserFavoriteItems/{itemId}': ({ params }) => this.#change(params, (d) => void (d.IsFavorite = false)),
   };
+
+  #views() {
+    const folder = (Id: string, Name: string, CollectionType: string): Record<string, unknown> => ({
+      Id, Name, CollectionType, Type: 'CollectionFolder',
+    });
+    return {
+      Items: [
+        folder(MOVIES_LIBRARY, 'Movies', 'movies'), folder(SHOWS_LIBRARY, 'Shows', 'tvshows'),
+        folder(COLLECTIONS_LIBRARY, 'Collections', 'boxsets'),
+      ],
+      TotalRecordCount: 3,
+      StartIndex: 0,
+    };
+  }
 
   #quickConnectState(secret: string) {
     const q = this.#quickConnect.get(secret);
@@ -309,6 +424,30 @@ export class MockJellyfin {
       DeviceName: 'mock', AppName: 'JellyMind', AppVersion: '0', DateAdded: new Date().toISOString(),
     };
   }
+}
+
+/** Image fields as the server fills them in once artwork is stored locally. */
+const art = (_id: string) => ({
+  ImageTags: { Primary: 'art' }, BackdropImageTags: ['art'],
+  ImageBlurHashes: { Primary: { art: 'L00000fQfQfQfQfQfQfQfQfQfQfQ' }, Backdrop: { art: 'L00000fQfQfQfQfQfQfQfQfQfQfQ' } },
+});
+const PEOPLE = ['Maren Lindqvist:Director', 'Tomas Halvorsen:Henrik', 'Nadia Kouri:Clara', 'Jonas Berg:Writer'].map((p, i) => {
+  const [Name = '', Role = ''] = p.split(':');
+  const Type = Role === 'Director' || Role === 'Writer' ? Role : 'Actor';
+  return { Name, Role, Type, Id: (0x7000 + i).toString(16).padStart(32, '0') };
+});
+
+function sendFile(file: string, type: string, range: string | undefined, res: ServerResponse): void {
+  const { size } = statSync(file);
+  const [, a, b] = /^bytes=(\d+)-(\d*)$/.exec(range ?? '') ?? [];
+  const start = Number(a ?? 0);
+  const end = b ? Math.min(Number(b), size - 1) : size - 1;
+  if (start >= size) return void res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
+  res.writeHead(a ? 206 : 200, {
+    'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1,
+    ...(a ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+  });
+  createReadStream(file, { start, end }).pipe(res);
 }
 
 /**

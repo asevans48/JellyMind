@@ -1,0 +1,169 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ago, episodeCode, facts, left, progress, runtime, type Card, type ListCard, type Row } from '@jellymind/app-logic';
+import { Icon, type IconName } from './icons.tsx';
+import { sized, useStore } from './store.tsx';
+
+export function Art({ src, width, label }: { src: string | undefined; width: number; label: string }) {
+  const [failed, setFailed] = useState(false);
+  return src && !failed ? (
+    <img src={sized(src, width)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+  ) : (
+    <span className="no-art">{label}</span>
+  );
+}
+
+export const IconButton = ({ icon, label, onClick, on, fill }: { icon: IconName; label: string; onClick(): void; on?: boolean; fill?: boolean }) => (
+  <button type="button" className={`icon-button${on ? ' on' : ''}`} aria-label={label} title={label} aria-pressed={on} onClick={onClick}>
+    <Icon name={icon} fill={fill ?? false} />
+  </button>
+);
+export const SaveButton = ({ card }: { card: Card }) => {
+  const { save } = useStore();
+  return <IconButton icon="heart" fill={card.favourite} on={card.favourite} label={card.favourite ? 'Remove from list' : 'Add to list'} onClick={() => save(card)} />;
+};
+
+export const Bar = ({ value }: { value: number }) =>
+  value > 0 ? <span className="bar"><span style={{ width: `${Math.round(value * 100)}%` }} /></span> : null;
+
+export const stars = (c: Card) => (c.rating ? `★ ${c.rating.toFixed(1)}` : '');
+function caption(c: Card, wide: boolean): string {
+  if (c.type === 'Episode') return facts(c.seriesTitle, episodeCode(c), c.position ? `${runtime(left(c))} left` : wide && 'Next up');
+  if (c.position) return facts(`${runtime(left(c))} left`, wide && ago(c.lastPlayed, Date.now()));
+  return facts(c.year, c.type === 'Movie' && runtime(c.duration), c.type === 'Series' && c.unwatched ? `${c.unwatched} unwatched` : '');
+}
+
+/** The larger panel shown after resting on a card. */
+function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }) {
+  const { open, playCard } = useStore();
+  const width = 340;
+  const x = Math.max(16, Math.min(at.left + at.width / 2 - width / 2, innerWidth - width - 16));
+  const y = Math.max(72, Math.min(at.top - 20, innerHeight - 430));
+  return (
+    <div className="preview" style={{ left: x, top: y, width }} onMouseLeave={close}>
+      <button type="button" className="preview-art" tabIndex={-1} aria-label={`Open ${card.title}`} onClick={() => open(card)}>
+        <Art src={card.wide ?? card.poster} width={500} label={card.title} />
+        <Bar value={progress(card)} />
+      </button>
+      <div className="preview-body">
+        <h3>{card.title}</h3>
+        <p className="meta">{facts(card.year, runtime(card.duration), stars(card))}</p>
+        <p className="clamp2">{card.overview}</p>
+        <p className="meta">{card.genres.slice(0, 3).join(', ')}</p>
+        <div className="actions">
+          <button type="button" className="round-play" aria-label={card.position ? 'Resume' : 'Play'} onClick={() => playCard(card)}><Icon name="play" fill /></button>
+          <SaveButton card={card} />
+          <span className="spacer" />
+          <IconButton icon="right" label="Details" onClick={() => open(card)} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function TitleCard({ card, wide = false, onClick }: { card: Card; wide?: boolean; onClick?: () => void }) {
+  const { open, playCard, setPlayed, clearPosition, play } = useStore();
+  const [rect, setRect] = useState<DOMRect>();
+  const [menu, setMenu] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const box = useRef<HTMLDivElement>(null);
+  const stop = () => {
+    clearTimeout(timer.current);
+    setRect(undefined);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!rect) return;
+    addEventListener('scroll', stop, true);
+    return () => removeEventListener('scroll', stop, true);
+  }, [rect]);
+  const act = (f: () => void) => () => {
+    setMenu(false);
+    f();
+  };
+  const mainLabel = wide ? `${card.position ? 'Resume' : 'Play'} ${card.seriesTitle ? `${card.seriesTitle}, ` : ''}${card.title}` : card.title;
+  return (
+    <div
+      ref={box} className={`card ${wide ? 'wide' : 'poster'}`}
+      onMouseEnter={() => {
+        if (!wide) timer.current = setTimeout(() => setRect(box.current?.getBoundingClientRect()), 550);
+      }}
+      onMouseLeave={() => {
+        clearTimeout(timer.current);
+        setMenu(false);
+      }}
+    >
+      <button type="button" className="card-main" aria-label={mainLabel} onClick={onClick ?? (() => (wide ? playCard(card) : open(card)))}>
+        <span className="card-art">
+          <Art src={wide ? (card.wide ?? card.poster) : (card.poster ?? card.wide)} width={wide ? 500 : 300} label={card.title} />
+          {wide && card.type === 'Movie' && left(card) > 0 && left(card) <= 900 && <span className="badge">Almost done</span>}
+          {!wide && card.played && <span className="seen" title="Watched"><Icon name="check" size={14} /></span>}
+          <Bar value={progress(card)} />
+        </span>
+        <span className="card-text"><strong>{card.title}</strong><span className="meta">{caption(card, wide)}</span></span>
+      </button>
+      {wide && (
+        <div className="card-menu">
+          <IconButton icon="more" label={`More for ${card.title}`} onClick={() => setMenu(!menu)} />
+          {menu && (
+            <div className="menu" role="menu">
+              <button type="button" role="menuitem" onClick={act(() => play({ id: card.id, fromStart: true }))}>Start over</button>
+              <button type="button" role="menuitem" onClick={act(() => open(card))}>Details</button>
+              <button type="button" role="menuitem" onClick={act(() => void setPlayed(card, true))}>Mark as watched</button>
+              {card.position > 0 && <button type="button" role="menuitem" onClick={act(() => clearPosition(card))}>Remove from row</button>}
+            </div>
+          )}
+        </div>
+      )}
+      {rect && <Preview card={card} at={rect} close={stop} />}
+    </div>
+  );
+}
+
+export const Collage = ({ art }: { art: string[] }) => (
+  <span className={`collage n${Math.min(4, art.length)}`}>{art.slice(0, 4).map((a) => <img key={a} src={sized(a, 300)} alt="" loading="lazy" />)}</span>
+);
+export function ListTile({ list }: { list: ListCard }) {
+  const { go } = useStore();
+  return (
+    <button type="button" className="tile" onClick={() => go({ name: 'list', id: list.id })}>
+      <Collage art={list.art} />
+      {list.smart && <span className="pill tag">Smart</span>}
+      <span className="tile-text"><strong>{list.title}</strong><span className="meta">{list.items.length} titles</span></span>
+    </button>
+  );
+}
+
+export function Shelf({ title, reason, onAll, wide = false, children }: { title: string; reason?: string | undefined; onAll?: (() => void) | undefined; wide?: boolean; children: ReactNode }) {
+  const track = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  const move = (by: number) => track.current?.scrollBy({ left: by * track.current.clientWidth * 0.85, behavior: 'smooth' });
+  return (
+    <section
+      className={`shelf${wide ? ' is-wide' : ''}`} aria-label={title}
+      onMouseEnter={() => setScrolls(!!track.current && track.current.scrollWidth > track.current.clientWidth + 4)}
+    >
+      <header>
+        <div><h2>{title}</h2>{reason && <p className="meta">{reason}</p>}</div>
+        {onAll && <button type="button" className="text-button" onClick={onAll}>See all</button>}
+      </header>
+      <div className="track" ref={track}>{children}</div>
+      {scrolls && <>
+      <button type="button" className="shelf-arrow prev" aria-label={`Scroll ${title} back`} tabIndex={-1} onClick={() => move(-1)}><Icon name="left" /></button>
+      <button type="button" className="shelf-arrow next" aria-label={`Scroll ${title} forward`} tabIndex={-1} onClick={() => move(1)}><Icon name="right" /></button>
+      </>}
+    </section>
+  );
+}
+export function RowShelf({ row }: { row: Row }) {
+  const { go } = useStore();
+  const all = row.id.startsWith('genre:')
+    ? () => go({ name: 'genre', genres: [row.id.slice(6)] })
+    : row.cards.length > 6 ? () => go({ name: 'row', id: row.id }) : undefined;
+  return (
+    <Shelf title={row.title} reason={row.reason} onAll={all} wide={row.shape === 'wide'}>
+      {row.cards.map((c) => <TitleCard key={c.id} card={c} wide={row.shape === 'wide'} />)}
+    </Shelf>
+  );
+}
+export const Grid = ({ cards, empty }: { cards: Card[]; empty: string }) =>
+  cards.length ? <div className="grid">{cards.map((c) => <TitleCard key={c.id} card={c} />)}</div> : <p className="empty">{empty}</p>;

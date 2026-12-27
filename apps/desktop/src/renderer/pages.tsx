@@ -1,0 +1,391 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  episodeCode, facts, filterCards, genreList, homeRows, left, progress, related, runtime,
+  type Card, type Filters, type Sort,
+} from '@jellymind/app-logic';
+import type { Details } from '../api.ts';
+import { api, message } from './bridge.ts';
+import { Art, Bar, Collage, Grid, IconButton, ListTile, RowShelf, SaveButton, Shelf, stars, TitleCard } from './cards.tsx';
+import { Icon } from './icons.tsx';
+import { sized, useStore } from './store.tsx';
+
+const useHome = () => {
+  const { library } = useStore();
+  return useMemo(() => homeRows(library, Date.now()), [library]);
+};
+
+export function Home() {
+  const { library, playCard, open, go } = useStore();
+  const { hero, rows } = useHome();
+  const lists = (kind: string) => library.lists.filter((l) => l.kind === kind);
+  if (!library.titles.length) return <main className="page"><p className="empty">There are no movies or shows in this library yet.</p></main>;
+  return (
+    <main className="home">
+      {hero && (
+        <section className="hero" aria-label={hero.title}>
+          <img className="hero-art" src={sized(hero.wide, 1920)} alt="" />
+          <div className="hero-text">
+            <p className="hero-why">Not watched yet</p>
+            <h1>{hero.title}</h1>
+            <p className="meta strong">{facts(hero.year, runtime(hero.duration), hero.genres.slice(0, 2).join(', '), stars(hero))}</p>
+            <p className="clamp3">{hero.overview}</p>
+            <div className="actions">
+              <button type="button" className="primary" onClick={() => playCard(hero)}><Icon name="play" fill size={18} />Play</button>
+              <SaveButton card={hero} />
+              <IconButton icon="info" label="Details" onClick={() => open(hero)} />
+            </div>
+          </div>
+        </section>
+      )}
+      {rows.map((r, i) => (
+        <div key={r.id}>
+          <RowShelf row={r} />
+          {i === Math.min(3, rows.length - 1) && lists('playlist').length > 0 && (
+            <Shelf title="Your playlists" wide onAll={() => go({ name: 'mylist' })}>{lists('playlist').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
+          )}
+          {i === Math.min(5, rows.length - 1) && lists('collection').length > 0 && (
+            <Shelf title="Collections" reason="From your server" wide onAll={() => go({ name: 'genres' })}>{lists('collection').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
+          )}
+        </div>
+      ))}
+    </main>
+  );
+}
+
+export function RowPage({ id }: { id: string }) {
+  const { back } = useStore();
+  const row = useHome().rows.find((r) => r.id === id);
+  return (
+    <main className="page">
+      <Heading title={row?.title ?? 'Nothing here now'} sub={row?.reason} back={back} />
+      {row && (row.shape === 'wide' ? <div className="grid wide-grid">{row.cards.map((c) => <TitleCard key={c.id} card={c} wide />)}</div> : <Grid cards={row.cards} empty="" />)}
+    </main>
+  );
+}
+
+const Heading = ({ title, sub, back, children }: { title: string; sub?: string | undefined; back?: () => void; children?: React.ReactNode }) => (
+  <header className="heading">
+    {back && <IconButton icon="back" label="Back" onClick={back} />}
+    <div><h1>{title}</h1>{sub && <p className="meta">{sub}</p>}</div>
+    <span className="spacer" />
+    {children}
+  </header>
+);
+
+export function Segmented<T extends string>({ options, value, onChange, label }: { options: [T, string][]; value: T; onChange(v: T): void; label: string }) {
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map(([v, text]) => <button type="button" key={v} role="radio" aria-checked={v === value} onClick={() => onChange(v)}>{text}</button>)}
+    </div>
+  );
+}
+type Kind = 'all' | 'Movie' | 'Series';
+const KINDS: [Kind, string][] = [['all', 'All'], ['Movie', 'Movies'], ['Series', 'Shows']];
+
+function Choice({ label, value, options, onChange }: { label: string; value: number | undefined; options: [number, string][]; onChange(v: number | undefined): void }) {
+  return (
+    <select aria-label={label} className={value === undefined ? 'pill' : 'pill on'} value={value ?? ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : undefined)}>
+      <option value="">{label}: any</option>
+      {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+    </select>
+  );
+}
+const SORTS: [Sort, string][] = [['title', 'Title'], ['newest', 'Recently added'], ['rating', 'Rating'], ['year', 'Newest release'], ['shortest', 'Shortest']];
+
+function Browse({ cards, fixed, kinds }: { cards: Card[]; fixed: Filters; kinds: boolean }) {
+  const [f, setF] = useState<Filters>({ sort: fixed.genres ? 'rating' : 'title' });
+  const [kind, setKind] = useState<Kind>('all');
+  const set = (change: Filters) => setF({ ...f, ...change });
+  const decades = [...new Set(cards.flatMap((c) => (c.year ? [Math.floor(c.year / 10) * 10] : [])))].toSorted((a, b) => b - a);
+  const shown = filterCards(cards, { ...f, ...(kind === 'all' ? {} : { type: kind }), ...fixed });
+  return (
+    <>
+      <div className="filters">
+        {kinds && <Segmented<Kind> label="Type" options={KINDS} value={kind} onChange={setKind} />}
+        <button type="button" className={f.unwatched ? 'pill on' : 'pill'} aria-pressed={!!f.unwatched} onClick={() => set({ unwatched: !f.unwatched })}>
+          {f.unwatched && <Icon name="check" size={14} />}Unwatched
+        </button>
+        <Choice label="Decade" value={f.decade} options={decades.map((d) => [d, `${d}s`])} onChange={(decade) => set({ decade })} />
+        <Choice label="Runtime" value={f.maxMinutes} options={[[95, 'Under 95 min'], [120, 'Under 2 hours'], [150, 'Under 2½ hours']]} onChange={(maxMinutes) => set({ maxMinutes })} />
+        <Choice label="Rating" value={f.minRating} options={[[8, '8 and up'], [7, '7 and up'], [6, '6 and up']]} onChange={(minRating) => set({ minRating })} />
+        <span className="spacer" />
+        <select aria-label="Sort" className="pill" value={f.sort} onChange={(e) => set({ sort: e.target.value as Sort })}>
+          {SORTS.map(([v, text]) => <option key={v} value={v}>Sort: {text}</option>)}
+        </select>
+      </div>
+      <p className="meta count" aria-live="polite">{shown.length} {shown.length === 1 ? 'title' : 'titles'}</p>
+      <Grid cards={shown} empty="No titles match these filters. Try removing one." />
+    </>
+  );
+}
+
+export function TypePage({ type }: { type: 'Movie' | 'Series' }) {
+  const { library } = useStore();
+  return <main className="page"><Heading title={type === 'Movie' ? 'Movies' : 'Shows'} /><Browse cards={library.titles} fixed={{ type }} kinds={false} /></main>;
+}
+
+export function Genres() {
+  const { library, go } = useStore();
+  const [kind, setKind] = useState<Kind>('all');
+  const [picked, setPicked] = useState<string[]>([]);
+  const titles = kind === 'all' ? library.titles : library.titles.filter((c) => c.type === kind);
+  const collections = library.lists.filter((l) => l.kind === 'collection');
+  const count = filterCards(titles, { genres: picked }).length;
+  return (
+    <main className="page">
+      <Heading title="Genres" sub="Pick one or combine several"><Segmented<Kind> label="Type" options={KINDS} value={kind} onChange={setKind} /></Heading>
+      <div className="tiles">
+        {genreList(titles).map((g) => {
+          const on = picked.includes(g.name);
+          return (
+            <div key={g.name} className={on ? 'tile-wrap on' : 'tile-wrap'}>
+              <button type="button" className="tile" onClick={() => (picked.length ? setPicked(on ? picked.filter((p) => p !== g.name) : [...picked, g.name]) : go({ name: 'genre', genres: [g.name] }))}>
+                <Collage art={g.art} />
+                <span className="tile-text"><strong>{g.name}</strong><span className="meta">{g.count} {g.count === 1 ? 'title' : 'titles'}</span></span>
+              </button>
+              <button type="button" className="pick" aria-pressed={on} aria-label={`Combine ${g.name}`} onClick={() => setPicked(on ? picked.filter((p) => p !== g.name) : [...picked, g.name])}>
+                <Icon name={on ? 'check' : 'plus'} size={15} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {collections.length > 0 && (
+        <section className="band"><h2>Collections</h2><p className="meta">From your server</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
+      )}
+      {picked.length > 0 && (
+        <div className="floating" role="status">
+          <span>{picked.join(' + ')} · {count} {count === 1 ? 'title' : 'titles'}</span>
+          <button type="button" className="text-button" onClick={() => setPicked([])}>Clear</button>
+          <button type="button" className="primary" disabled={!count} onClick={() => go({ name: 'genre', genres: picked })}>Show titles</button>
+        </div>
+      )}
+    </main>
+  );
+}
+
+export function GenrePage({ genres }: { genres: string[] }) {
+  const { library, back } = useStore();
+  const cards = filterCards(library.titles, { genres });
+  return (
+    <main className="page">
+      <Heading title={genres.join(' + ')} sub={`${cards.length} titles · ${cards.filter((c) => !c.played).length} unwatched`} back={back} />
+      <Browse cards={cards} fixed={{ genres }} kinds />
+    </main>
+  );
+}
+
+type Tab = 'saved' | 'progress' | 'playlists' | 'finished';
+export function MyList() {
+  const { library } = useStore();
+  const [tab, setTab] = useState<Tab>('saved');
+  const saved = library.titles.filter((c) => c.favourite);
+  const finished = library.titles.filter((c) => c.played);
+  const playlists = library.lists.filter((l) => l.kind === 'playlist');
+  return (
+    <main className="page">
+      <Heading title="My list" sub={`${saved.length} saved · ${saved.filter((c) => !c.played).length} unwatched`} />
+      <div className="filters">
+        <Segmented<Tab>
+          label="Section" value={tab} onChange={setTab}
+          options={[['saved', `Saved ${saved.length}`], ['progress', `In progress ${library.finish.length + library.next.length}`], ['playlists', `Playlists ${playlists.length}`], ['finished', `Finished ${finished.length}`]]}
+        />
+      </div>
+      {tab === 'saved' && <Grid cards={saved} empty="Nothing saved yet. Use the heart on any title to keep it here." />}
+      {tab === 'finished' && <Grid cards={finished} empty="Titles you finish will show up here." />}
+      {tab === 'progress' && (
+        <>
+          {!library.finish.length && !library.next.length && <p className="empty">Nothing in progress.</p>}
+          {library.finish.length > 0 && <section className="band"><h2>Movies to finish</h2><div className="grid wide-grid">{library.finish.map((c) => <TitleCard key={c.id} card={c} wide />)}</div></section>}
+          {library.next.length > 0 && <section className="band"><h2>Shows in progress</h2><div className="grid wide-grid">{library.next.map((c) => <TitleCard key={c.id} card={c} wide />)}</div></section>}
+        </>
+      )}
+      {tab === 'playlists' &&
+        (playlists.length ? <div className="tiles">{playlists.map((l) => <ListTile key={l.id} list={l} />)}</div>
+          : <p className="empty">{library.playlistsAvailable ? 'You have no playlists with movies or shows on this server.' : 'Playlists can only be read when JellyMind connects with an API key.'}</p>)}
+    </main>
+  );
+}
+
+const shuffled = (ids: string[]) => ids.map((id) => ({ id, r: Math.random() })).toSorted((a, b) => a.r - b.r).map((x) => x.id);
+
+export function ListPage({ id }: { id: string }) {
+  const { list, back, play, open, toast, library } = useStore();
+  const found = list(id);
+  const [cards, setCards] = useState<Card[]>();
+  useEffect(() => {
+    api.listItems(id).then(setCards, (e: unknown) => toast(message(e)));
+  }, [id, library]);
+  if (!found) return <main className="page"><Heading title="This list is gone" back={back} /></main>;
+  const playable = (cards ?? []).filter((c) => c.type !== 'Series');
+  const start = (order: Card[]) => {
+    const first = Math.max(0, order.findIndex((c) => !c.played));
+    const ids = order.map((c) => c.id);
+    const [head, ...queue] = ids.slice(first);
+    if (head) play({ id: head, queue });
+  };
+  const upNext = playable.find((c) => !c.played);
+  return (
+    <main className="page">
+      <Heading title="" back={back} />
+      <header className="list-head">
+        <Collage art={found.art} />
+        <div>
+          <p className="meta">{found.kind === 'playlist' ? 'Playlist' : 'Collection'}</p>
+          <h1>{found.title}{found.smart && <span className="pill tag inline">Smart</span>}</h1>
+          <p className="meta">{facts(`${found.items.length} titles`, runtime(playable.reduce((s, c) => s + (c.duration ?? 0), 0)))}</p>
+          <div className="actions">
+            <button type="button" className="primary" disabled={!playable.length} onClick={() => start(playable)}><Icon name="play" fill size={18} />Play all</button>
+            <button type="button" className="secondary" disabled={!playable.length} onClick={() => {
+              const [head, ...queue] = shuffled(playable.map((c) => c.id));
+              if (head) play({ id: head, queue });
+            }}><Icon name="shuffle" size={18} />Shuffle</button>
+          </div>
+          <p className="meta">Managed on your Jellyfin server</p>
+        </div>
+      </header>
+      {found.kind === 'collection' ? <Grid cards={cards ?? []} empty="" /> : (
+        <ol className="episodes">
+          {cards?.map((c, i) => (
+            <EpisodeRow key={`${c.id}-${i}`} card={c} number={i + 1} next={c.id === upNext?.id}
+              onPlay={() => (c.type === 'Series' ? open(c) : play({ id: c.id, queue: cards.slice(i + 1).filter((x) => x.type !== 'Series').map((x) => x.id) }))}
+              line={c.type === 'Episode' ? facts(c.seriesTitle, episodeCode(c), runtime(c.duration)) : facts(c.year, runtime(c.duration), c.genres[0])} />
+          ))}
+        </ol>
+      )}
+    </main>
+  );
+}
+
+function EpisodeRow({ card, number, line, next, onPlay }: { card: Card; number: number; line: string; next: boolean; onPlay(): void }) {
+  const { setPlayed } = useStore();
+  return (
+    <li className={`episode${card.played ? ' done' : ''}${next ? ' current' : ''}`}>
+      <button type="button" className="episode-main" aria-label={`Play ${card.title}`} onClick={onPlay}>
+        <span className="episode-art"><Art src={card.wide} width={300} label={String(number)} /><Bar value={progress(card)} /></span>
+        <span className="episode-text"><strong><span className="num">{number}</span>{card.title}</strong><span className="meta">{line}</span><span className="clamp2 dim">{card.overview}</span></span>
+      </button>
+      {next && <span className="pill on">Up next</span>}
+      <SaveButton card={card} />
+      <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
+    </li>
+  );
+}
+
+export function TitlePage({ id }: { id: string }) {
+  const { library, back, play, setPlayed, go, toast } = useStore();
+  const [details, setDetails] = useState<Details>();
+  const [season, setSeason] = useState<number>();
+  useEffect(() => {
+    let current = true;
+    api.details(id).then((d) => current && setDetails(d), (e: unknown) => {
+      toast(message(e));
+      back();
+    });
+    return () => {
+      current = false;
+    };
+  }, [id, library]);
+  // What is already known shows at once; the rest fills in.
+  const card = details?.card.id === id ? details.card : library.titles.find((c) => c.id === id);
+  if (!card) return <main className="page"><p className="empty">Loading…</p></main>;
+  const d = details?.card.id === id ? details : undefined;
+  const episodes = d?.episodes ?? [];
+  const next = library.next.find((c) => c.seriesId === id) ?? episodes.find((e) => !e.played) ?? episodes[0];
+  const seasons = [...new Set(episodes.map((e) => e.season ?? 0))];
+  const shown = season ?? next?.season ?? seasons[0];
+  const inSeason = episodes.filter((e) => (e.season ?? 0) === (shown ?? 0));
+  const crew = (role: string) => d?.people.filter((p) => p.role === role).map((p) => p.name).join(', ');
+  return (
+    <main className="title-page">
+      <section className="hero detail">
+        {card.wide && <img className="hero-art" src={sized(card.wide, 1920)} alt="" />}
+        <div className="back"><IconButton icon="back" label="Back" onClick={back} /></div>
+        <div className="hero-text">
+          <h1>{card.title}</h1>
+          <p className="meta strong">{facts(card.year, card.type === 'Series' ? seasons.filter(Boolean).length > 0 && `${seasons.filter(Boolean).length} ${seasons.filter(Boolean).length === 1 ? 'season' : 'seasons'}` : runtime(card.duration), stars(card), d?.quality.split(' · ')[0])}</p>
+          <p className="chips">{card.genres.map((g) => <button type="button" className="pill" key={g} onClick={() => go({ name: 'genre', genres: [g] })}>{g}</button>)}</p>
+          <p className="overview">{card.overview}</p>
+          {card.position > 0 && <p className="resume-line"><Bar value={progress(card)} /><span className="meta">{runtime(left(card))} left</span></p>}
+          {card.type === 'Series' && next && <p className="meta strong">{next.position ? 'Continue' : 'Next up'}: {facts(episodeCode(next), next.title, runtime(next.position ? left(next) : next.duration))}</p>}
+          <div className="actions">
+            {card.type === 'Series'
+              ? <button type="button" className="primary" disabled={!next} onClick={() => next && play({ id: next.id })}><Icon name="play" fill size={18} />{next ? `${next.position ? 'Resume' : 'Play'} ${episodeCode(next)}` : 'Play'}</button>
+              : <button type="button" className="primary" onClick={() => play({ id })}><Icon name="play" fill size={18} />{card.position ? 'Resume' : 'Play'}</button>}
+            {card.position > 0 && <button type="button" className="secondary" onClick={() => play({ id, fromStart: true })}>Start over</button>}
+            <SaveButton card={card} />
+            <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
+          </div>
+          {d?.collections.map((l) => <button key={l.id} type="button" className="text-button" onClick={() => go({ name: 'list', id: l.id })}>Part of {l.title}</button>)}
+        </div>
+      </section>
+      {episodes.length > 0 && (
+        <section className="band inset">
+          <div className="tabs" role="tablist">
+            {seasons.map((s) => <button type="button" role="tab" key={s} aria-selected={s === shown} onClick={() => setSeason(s)}>{s ? `Season ${s}` : 'Specials'}</button>)}
+            <span className="spacer" />
+            <span className="meta">{inSeason.filter((e) => e.played).length} of {inSeason.length} watched</span>
+          </div>
+          <ol className="episodes">{inSeason.map((e) => <EpisodeRow key={e.id} card={e} number={e.episode ?? 0} next={e.id === next?.id} line={runtime(e.duration)} onPlay={() => play({ id: e.id })} />)}</ol>
+        </section>
+      )}
+      {!!d?.people.length && (
+        <Shelf title="Cast and crew">
+          {d.people.map((p, i) => (
+            <div className="person" key={`${p.name}-${i}`}>
+              <span className="face"><Art src={p.photo} width={300} label={p.name.split(' ').map((w) => w[0]).slice(0, 2).join('')} /></span>
+              <strong>{p.name}</strong><span className="meta">{p.role}</span>
+            </div>
+          ))}
+        </Shelf>
+      )}
+      <RowShelf row={{ id: 'related', title: 'In the same genres', shape: 'poster', cards: related(library.titles, card, 6) }} />
+      {d && (
+        <section className="band inset">
+          <h2>Details</h2>
+          <dl className="facts">
+            {([['Director', crew('Director')], ['Writers', crew('Writer')], ['Studio', d.studios.join(', ')], ['Audio tracks', d.audio.join(', ')], ['Subtitles', d.subtitles.join(', ')], ['File', d.quality]] as const)
+              .filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+          </dl>
+        </section>
+      )}
+    </main>
+  );
+}
+
+export function Settings() {
+  const { status, toast, refresh } = useStore();
+  const [changes, setChanges] = useState(status.localChanges);
+  useEffect(() => {
+    void api.status().then((s) => s.phase === 'ready' && setChanges(s.localChanges));
+  }, []);
+  return (
+    <main className="page narrow">
+      <Heading title="Settings" />
+      <section className="panel">
+        <h2>Server</h2>
+        <dl className="facts">
+          <div><dt>Connected to</dt><dd>{status.server} · Jellyfin {status.version}</dd></div>
+          <div><dt>Watching as</dt><dd>{status.user}</dd></div>
+        </dl>
+        {status.warnings.map((w) => <p className="warning" key={w}>{w}</p>)}
+        {status.fromEnvironment ? <p className="meta">This connection comes from your settings files.</p>
+          : <button type="button" className="secondary" onClick={() => void api.signOut()}>Disconnect</button>}
+      </section>
+      <section className="panel">
+        <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
+        <p>{status.readOnly
+          ? 'JellyMind only reads from this server. Saved titles, watched marks and playback positions stay on this device and other Jellyfin apps do not see them.'
+          : 'Saved titles, watched marks and playback positions are sent to your server. JellyMind never changes your files or their details.'}</p>
+        {status.readOnly && (
+          <button type="button" className="secondary" disabled={!changes} onClick={() => {
+            void api.clearLocalChanges().then(refresh).then(() => {
+              setChanges(0);
+              toast('Changes on this device cleared');
+            });
+          }}>Clear {changes} {changes === 1 ? 'change' : 'changes'} on this device</button>
+        )}
+      </section>
+    </main>
+  );
+}

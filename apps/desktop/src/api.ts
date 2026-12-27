@@ -1,0 +1,68 @@
+import type { Card, Cue, Library, ListCard } from '@jellymind/app-logic';
+
+/** Everything the window may ask the main process for. The window has no other way out. */
+export type Status =
+  | { phase: 'connect'; url: string; problem?: string }
+  | { phase: 'loading' }
+  | { phase: 'ready'; user: string; server: string; version: string; readOnly: boolean; fromEnvironment: boolean; warnings: string[]; localChanges: number }
+  | { phase: 'error'; message: string };
+
+export type ConnectRequest =
+  | { url: string; readOnly: true; username: string; apiKey: string }
+  | { url: string; readOnly: false; username: string; password: string };
+
+export interface Person { name: string; role: string; photo?: string }
+export interface Details {
+  card: Card;
+  people: Person[];
+  studios: string[];
+  audio: string[];
+  subtitles: string[];
+  quality: string;
+  /** For a series, in order. */
+  episodes: Card[];
+  collections: ListCard[];
+}
+
+export interface Track { index: number; label: string }
+export interface Playback {
+  key: string;
+  base: string;
+  itemId: string;
+  title: string;
+  subtitle: string;
+  duration: number;
+  startAt: number;
+  /** The window can play the file as it is, so nothing needs converting. */
+  direct: boolean;
+  audio: Track[];
+  subtitles: Track[];
+  intro?: { start: number; end: number };
+  creditsAt?: number;
+  next?: Card;
+}
+
+export interface Api {
+  status(): Promise<Status>;
+  /** Tries the configured or saved connection again. */
+  retry(): Promise<void>;
+  connect(request: ConnectRequest): Promise<void>;
+  quickConnect(url: string): Promise<{ code: string }>;
+  signOut(): Promise<void>;
+  library(): Promise<Library>;
+  details(id: string): Promise<Details>;
+  listItems(id: string): Promise<Card[]>;
+  setFavourite(id: string, on: boolean): Promise<void>;
+  setPlayed(id: string, on: boolean): Promise<void>;
+  clearPosition(id: string): Promise<void>;
+  clearLocalChanges(): Promise<void>;
+  play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
+  progress(key: string, position: number, event: 'start' | 'tick' | 'stop'): Promise<void>;
+  onStatus(f: (status: Status) => void): () => void;
+  onLibraryChanged(f: () => void): () => void;
+  onCues(f: (key: string, run: number, cues: Cue[]) => void): () => void;
+}
+export const CALLS = [
+  'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
+  'clearPosition', 'clearLocalChanges', 'play', 'progress',
+] as const satisfies readonly (keyof Api)[];

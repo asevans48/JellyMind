@@ -20,6 +20,10 @@ export interface PolicyMode {
 export interface Approvals {
   directPlay(itemId: string, mediaSourceId: string): boolean;
   image(itemId: string, imageType: string, tag: string): boolean;
+  /** The id is a library, series, season or collection, so scoping a query to it holds. */
+  scope(id: string): boolean;
+  /** The id is the hidden playlists folder, and the client signs in with an API key. */
+  playlistsFolder(id: string): boolean;
 }
 
 export interface PolicyRequest {
@@ -50,7 +54,7 @@ interface Rule {
 const ID = '[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 /** Parameters match narrow shapes, so `/Items/{itemId}` can never swallow `/Items/Counts`. */
 const SHAPES: Record<string, string> = {
-  itemId: ID, userId: ID, seriesId: ID, routeItemId: ID, mediaSourceId: ID, routeMediaSourceId: ID,
+  itemId: ID, userId: ID, seriesId: ID, routeItemId: ID, mediaSourceId: ID, routeMediaSourceId: ID, playlistId: ID,
   imageType: '[a-z]+', index: '\\d+', imageIndex: '\\d+', routeIndex: '\\d+', width: '\\d+',
   routeFormat: 'vtt|srt|ass|ssa|js',
 };
@@ -80,22 +84,47 @@ class Query {
 const isId = (v: string | undefined) => v !== undefined && new RegExp(`^(?:${ID})$`, 'i').test(v);
 
 /**
- * A recursive user query with no parent makes the server build the user's views, which can
- * create and refresh view items (LibraryManager.AddUserToQuery). Scoping to a library avoids it.
+ * A user query that loses its parent makes the server build the user's views, which can create
+ * and refresh view items (LibraryManager.AddUserToQuery). A parentId only prevents that when it is
+ * a library, series, season or collection: the hidden playlists folder drops it. So the parent
+ * has to be one already seen in server data, not just any id.
  */
-const scoped: Check = ({ query }) =>
-  isId(query.one('parentId')) ? undefined : 'needs a single parentId, or the server may create view items';
+const scoped: Check = ({ query, approvals }) => {
+  const parent = query.one('parentId');
+  if (!parent || !isId(parent)) return 'needs a single parentId, or the server may create view items';
+  return approvals?.scope(parent) ? undefined : 'the parentId is not a library, series or collection seen in server data';
+};
 
-const items: Check = ({ query, ...rest }) => {
-  // Filtering by studio or artist name creates that studio or artist if it does not exist.
-  for (const name of ['studios', 'artists']) {
-    if (query.has(name)) return `the ${name} filter can create items on the server`;
+/** Reviewed for 12.4. `searchTerm`, `studios`, `artists` and the rest stay out until they are. */
+const ITEM_QUERY = new Set([
+  'userid', 'parentid', 'ids', 'recursive', 'includeitemtypes', 'startindex', 'limit', 'fields', 'genres', 'sortby',
+  'sortorder', 'mindatelastsaved', 'enableuserdata', 'isfavorite', 'isplayed', 'collapseboxsetitems',
+]);
+/** Asking for only BoxSet or only Playlist makes the server drop the parentId. */
+const ITEM_TYPES = new Set(['movie', 'series', 'season', 'episode']);
+
+const items: Check = (ctx) => {
+  const { query, approvals } = ctx;
+  const unknown = query.keys().find((k) => !ITEM_QUERY.has(k));
+  if (unknown) return `the ${unknown} parameter has not been reviewed`;
+  if (query.has('includeItemTypes')) {
+    const types = query.one('includeItemTypes')?.toLowerCase().split(',') ?? [];
+    if (!types.length || !types.every((t) => ITEM_TYPES.has(t))) return 'includeItemTypes has a type that has not been reviewed';
   }
   if (query.has('ids')) {
     const ids = query.one('ids')?.split(',') ?? [];
-    return ids.length > 0 && ids.every(isId) ? undefined : 'ids must be one comma-separated list of item ids';
+    return ids.length > 0 && ids.every(isId) && !query.has('parentId')
+      ? undefined
+      : 'ids must be one comma-separated list of item ids, without a parentId';
   }
-  return scoped({ query, ...rest });
+  // With nothing but a user, the server lists that user's libraries straight from the database.
+  if (isId(query.one('userId')) && query.keys().length === 1) return undefined;
+  // Listing playlists is safe only when the server has no user for the query: an API key and no userId.
+  const parent = query.one('parentId');
+  if (parent && approvals?.playlistsFolder(parent)) {
+    return query.has('userId') ? 'listing playlists for a user can create view items' : undefined;
+  }
+  return scoped(ctx);
 };
 
 const nextUp: Check = (ctx) => (isId(ctx.query.one('seriesId')) ? undefined : scoped(ctx));
@@ -149,6 +178,11 @@ export const RULES: readonly Rule[] = [
   read('/Library/VirtualFolders'),
   // Item details come from /Items?ids=. /Items/{itemId} refreshes people on demand.
   read('/Items', items),
+  // Administrators only. The one way to find the hidden playlists folder.
+  read('/Library/MediaFolders', ({ query }) => (query.keys().length ? 'takes no parameters' : undefined)),
+  // Checks that the user may see the playlist, and reads it without building views.
+  read('/Playlists/{playlistId}/Items', ({ query }) =>
+    isId(query.one('userId')) ? undefined : 'needs the userId the playlist is read for'),
   read('/UserItems/Resume', scoped),
   read('/Shows/NextUp', nextUp),
   // The list only. /Genres/{genreName} creates the genre when the name is unknown.
