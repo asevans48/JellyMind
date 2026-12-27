@@ -66,8 +66,8 @@ too much between DuckDB and Postgres for an abstraction layer to help.
 apps/
   desktop/          Electron + React
   mobile/           Expo (Phase 8)
-  tv/               react-native-tvos, Fire OS (Phase 9)
-  vega/             Vega SDK, Vega OS (Phase 9, behind a decision gate)
+  tv/               react-native-tvos, Fire OS (after Vega, if wanted)
+  vega/             Vega SDK, Vega OS (Phase 9, first)
   server/           standalone Core entry point + Dockerfile
 packages/
   contracts/        zod schemas: Core API, QueryPlan, config
@@ -732,6 +732,35 @@ each other and of Phase 3.
 
 Mobile and Fire TV both require Phase 3, since they only work against a remote Core.
 
+### Fire TV: what the Vega test app showed
+
+`spikes/vega` ran on Amazon's virtual device (SDK 2.0.15159) against the mock server on
+2026-12-27. A real stick has different video hardware, so the table must be repeated on one.
+
+| Clip | Plays | Jumps |
+| --- | --- | --- |
+| MP4, H.264 + AAC | Yes | Yes |
+| MP4, HEVC + AAC | Yes | Yes |
+| HLS, H.264 + AAC | Yes | Yes |
+| MKV, H.264 + AAC | Yes | No: carries on from where it was, wherever the file's index sits |
+| MPEG-2 converted to MP4 while sent | Yes | Not tried; the desktop app starts a new conversion at the new time |
+| H.264 + AC-3, in MKV or MP4 | No: never starts, and gives no error | |
+| MKV, MPEG-2 + AC-3 | No: error 3 | |
+
+What follows for the real app:
+
+- The computer running Core must convert video and sound, as the desktop app does locally today.
+  MKV needs at least repackaging so that jumps work. This is the largest missing piece.
+- The player refuses `http://` addresses without telling the app, unless the manifest lists them under
+  `[network-traffic-policy.cleartext] allowed-domains`. `fetch` is not affected. The app cannot
+  know a home server's address in advance, so it needs `"*"` or HTTPS on Core; whether the
+  Appstore accepts `"*"` is unknown.
+- Failures can be silent, so the app needs its own time limit on starting.
+- Arrows, select, back, menu, play, and both skip keys arrive, and focus moves by itself.
+- The JavaScript engine lacks `TextDecoder`, `structuredClone`, `toSorted` and `Map.groupBy`.
+  Shared packages need replacements for the ones they use.
+- Not answered: microphone access.
+
 **Testing throughout**
 
 - Store conformance suite: the same tests run against DuckDB and Postgres.
@@ -880,7 +909,7 @@ it is used with read-only mode off.
 
 | Risk | Mitigation |
 |---|---|
-| Fire TV is splitting into Vega OS (new sticks, React Native only, Appstore only) and Fire OS (existing sticks, Android) | React Native stack chosen for this reason. Decision gate at the start of Phase 9 on which OS ships first. Thin clients keep a second TV app affordable. |
+| Fire TV is splitting into Vega OS (new sticks, React Native only, Appstore only) and Fire OS (existing sticks, Android) | React Native stack chosen for this reason. Vega ships first (decision 5). Thin clients keep a second TV app affordable. |
 | Fire TV apps do not get the remote's microphone; Amazon routes it to Alexa | Spike in Phase 9. Candidates: voice dictation through the system keyboard, the phone app acting as microphone for the TV session, or Alexa Video Skills integration. Typed prompts always work. |
 | Chromium cannot play most of this library | The desktop app converts locally with ffmpeg (section 5). Mobile and Fire TV need their own check in Phases 8 and 9: a device that cannot decode MPEG-2 would need server transcoding, or conversion on the machine running Core. |
 | Jellyfin API changes between versions | Use the official SDK, pin a minimum server version, run read-only tests against the live server, and re-pin the mock's OpenAPI spec when the server is upgraded. |
@@ -904,7 +933,7 @@ it is used with read-only mode off.
 | 2 | Does "same box" mean the desktop machine, the Jellyfin server, or both? | Both: embedded in the desktop app, or Core beside Jellyfin with a DuckDB file |
 | 3 | Is an LLM allowed for prompt understanding, and which one? | Yes, optional. Default: a chat model on the owner's AI server, so prompts stay on the local network. Still open: which of its model names to use. Claude through the Anthropic API is an opt-in alternative |
 | 4 | Which speech-to-text endpoint? | Built in (Moonshine base), with the owner's AI server first when `JELLYMIND_STT_MODEL` is set |
-| 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | Fire OS first, Vega second |
+| 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | **Decided:** Vega first. Fire OS later, if wanted |
 | 6 | Electron or Tauri for desktop? | Electron |
 | 7 | Minimum Jellyfin version? | 12.x only |
 | 8 | In read-only mode, may the live server be asked to transcode? | No. The desktop app reads the original file and converts it locally |
