@@ -10,7 +10,7 @@ const IDLE_MS = 60_000;
 export class RemoteCore implements Index {
   readonly #url: string;
   readonly #headers: Record<string, string>;
-  readonly #changed: (view: IndexView) => void;
+  readonly #changed: ((view: IndexView) => void) | undefined;
   readonly #closed = new AbortController();
   #status: IndexStatus | undefined;
   #phase: Phase = 'starting';
@@ -18,11 +18,12 @@ export class RemoteCore implements Index {
   #timer: NodeJS.Timeout | undefined;
   #thinking = new AbortController();
 
-  constructor(url: string, who: { token: string; userId: string }, changed: (view: IndexView) => void) {
+  /** Without `changed` it only answers `check`, and says nothing by itself. */
+  constructor(url: string, who: { token: string; userId: string }, changed?: (view: IndexView) => void) {
     this.#url = url;
     this.#headers = { Authorization: `Bearer ${who.token}`, 'X-JellyMind-User': who.userId, 'Content-Type': 'application/json' };
     this.#changed = changed;
-    void this.#watch();
+    if (changed) void this.#watch();
   }
 
   async #ask<T>(method: 'GET' | 'POST', route: string, body?: unknown, signal?: AbortSignal, wait = 15_000): Promise<T> {
@@ -50,7 +51,7 @@ export class RemoteCore implements Index {
     }
     if (this.#closed.signal.aborted) return;
     const view = this.view();
-    this.#changed(view);
+    this.#changed?.(view);
     this.#timer = setTimeout(() => void this.#watch(), view.state === 'ready' ? IDLE_MS : BUSY_MS);
   }
 

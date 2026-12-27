@@ -3,7 +3,7 @@ import {
   episodeCode, facts, filterCards, genreList, homeRows, left, progress, related, runtime,
   type Card, type Filters, type Sort,
 } from '@jellymind/app-logic';
-import type { Details, IndexView } from '../api.ts';
+import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { Art, Bar, Collage, Grid, IconButton, ListTile, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
@@ -427,6 +427,81 @@ function IndexPanel() {
   );
 }
 
+/** What each kind of model is for, and what happens without one. */
+const JOBS = [
+  ['llm', 'Understanding longer requests', 'Not used'], ['stt', 'Speech', 'Built in'], ['embeddings', 'Search by meaning', 'Built in'],
+] as const;
+function AiPanel() {
+  const [now, setNow] = useState<AiServer>();
+  const [form, setForm] = useState<AiChoice>();
+  const [models, setModels] = useState<string[]>();
+  const [problem, setProblem] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const read = () => void api.aiServer().then(setNow, () => {});
+  useEffect(read, []);
+  const run = (work: () => Promise<void>) => {
+    setBusy(true);
+    setProblem(undefined);
+    work().catch((e: unknown) => setProblem(message(e))).finally(() => setBusy(false));
+  };
+  const close = () => {
+    setForm(undefined);
+    setModels(undefined);
+    read();
+  };
+  const change = (part: Partial<AiChoice>) => setForm((f) => f && { ...f, ...part });
+  return (
+    <section className="panel">
+      <h2>AI server</h2>
+      {now ? (
+        <>
+          <p>{now.url}</p>
+          <dl className="facts">{JOBS.map(([job, label, without]) => <div key={job}><dt>{label}</dt><dd>{now[job] ?? without}</dd></div>)}</dl>
+        </>
+      ) : <p>Search, recommendations and speech run on this computer. An AI server of your own can also work out longer requests.</p>}
+      {now?.fromEnvironment ? <p className="meta">This server comes from your settings files.</p> : form ? (
+        <form className="server" onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            if (models) {
+              await api.useAiServer(form);
+              return close();
+            }
+            const found = await api.aiModels(form.url, form.key);
+            if (!found.length) throw new Error('That server offers no models');
+            setModels(found);
+          });
+        }}>
+          <label>AI server address<input value={form.url} disabled={!!models} onChange={(e) => change({ url: e.target.value })} placeholder="http://ai-box:4000" spellCheck={false} autoFocus /></label>
+          <label>AI server key<input type="password" value={form.key ?? ''} disabled={!!models} onChange={(e) => change({ key: e.target.value })} placeholder={now?.hasKey ? 'Unchanged' : 'If it needs one'} /></label>
+          {models && JOBS.map(([job, label, without]) => (
+            <label key={job}>{label}
+              <select value={form[job] ?? ''} onChange={(e) => change({ [job]: e.target.value })}>
+                <option value="">{without}</option>
+                {models.map((m) => <option key={m}>{m}</option>)}
+              </select>
+            </label>
+          ))}
+          <p className="meta">Your requests, and titles with their descriptions, are sent to the models chosen here. Speech is too, if you choose a model for it.</p>
+          <p className="buttons">
+            <button type="submit" className="secondary" disabled={busy || !form.url.trim()}>{busy ? 'Checking' : models ? 'Use these' : 'Choose models'}</button>
+            <button type="button" className="secondary" onClick={close}>Cancel</button>
+          </p>
+        </form>
+      ) : (
+        <p className="buttons">
+          <button type="button" className="secondary" onClick={() => setForm({ url: now?.url ?? '', ...(now?.llm ? { llm: now.llm } : {}), ...(now?.stt ? { stt: now.stt } : {}), ...(now?.embeddings ? { embeddings: now.embeddings } : {}) })}>{now ? 'Change' : 'Use an AI server'}</button>
+          {now && <button type="button" className="secondary" disabled={busy} onClick={() => run(async () => {
+            await api.useAiServer(undefined);
+            close();
+          })}>Stop using it</button>}
+        </p>
+      )}
+      {problem && <p className="warning" role="alert">{problem}</p>}
+    </section>
+  );
+}
+
 export function Settings() {
   const { status, toast, refresh } = useStore();
   const [changes, setChanges] = useState(status.localChanges);
@@ -447,6 +522,7 @@ export function Settings() {
           : <button type="button" className="secondary" onClick={() => void api.signOut()}>Disconnect</button>}
       </section>
       <IndexPanel />
+      <AiPanel />
       <section className="panel">
         <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
         <p>{status.readOnly

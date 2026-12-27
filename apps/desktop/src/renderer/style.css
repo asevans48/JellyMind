@@ -88,6 +88,9 @@ kbd { font: inherit; font-size: 12px; padding: 0 7px; border: 1px solid var(--li
 .server { display: grid; gap: 12px; justify-items: start; width: min(480px, 100%); }
 .server label { display: grid; gap: 6px; width: 100%; font-size: 13px; color: var(--dim); }
 .server input { height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg, #0a0c10); color: var(--text); font-size: 14px; outline: 0; user-select: text; }
+.server select { height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg, #0a0c10); color: var(--text); font-size: 14px; }
+.server input:disabled { color: var(--dim); }
+.buttons { display: flex; gap: 12px; }
 .server input:focus { border-color: var(--teal); }
 .page.narrow .panel { margin-bottom: 20px; display: grid; gap: 14px; justify-items: start; }
 .heading { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }

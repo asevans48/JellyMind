@@ -77,6 +77,19 @@ export interface IndexView {
   problem?: string;
 }
 
+/** The AI server chosen in Settings, or named by the settings files. */
+export interface AiServer {
+  url: string;
+  /** The key itself never reaches the window. */
+  hasKey: boolean;
+  fromEnvironment: boolean;
+  llm?: string;
+  embeddings?: string;
+  stt?: string;
+}
+/** Without a key, one already saved for the same address is used. */
+export type AiChoice = Pick<AiServer, 'url' | 'llm' | 'embeddings' | 'stt'> & { key?: string };
+
 export interface Api {
   status(): Promise<Status>;
   /** Tries the configured or saved connection again. */
@@ -109,6 +122,11 @@ export interface Api {
   index(): Promise<IndexView>;
   /** Moves to the index on a JellyMind server, or back to this computer's without an address. */
   useServer(url: string | undefined): Promise<void>;
+  aiServer(): Promise<AiServer | undefined>;
+  /** What the server offers. Nothing is saved. */
+  aiModels(url: string, key?: string): Promise<string[]>;
+  /** Undefined runs everything on this computer. */
+  useAiServer(choice: AiChoice | undefined): Promise<void>;
   /** A similar movie, or an episode of a similar show, to start when this one is over. */
   after(id: string): Promise<Card | undefined>;
   play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
@@ -122,5 +140,5 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];

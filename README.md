@@ -24,6 +24,16 @@ your AI server.
 The built-in search model is EmbeddingGemma, and the speech model is Moonshine (MIT). Gemma is provided under and subject to the Gemma Terms of Use
 found at gemma.ai/resources/terms.
 
+## Package it
+
+```sh
+pnpm package         # a disk image in out/, for Macs with Apple's processors
+pnpm package:check   # runs the app tests against the packaged app
+```
+
+It builds its own ffmpeg first, which takes a minute or two, once. The app is not signed with a developer
+account yet, so macOS warns before opening a copy that was downloaded.
+
 ## Check it
 
 ```sh

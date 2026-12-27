@@ -648,8 +648,8 @@ Finish watching row for movies.
   most 8 MB, so a paused film does not hold a connection the server would drop.
 - Direct play of an MP4 started in 1.4 seconds in Phase 1. The 10-second start sampled in Phase 0 has
   not come back.
-- Before release (Phase 7): bundle an ffmpeg build with a suitable licence. Until then the app uses
-  the ffmpeg installed on the machine. The Windows and Linux encoders have not been tried.
+- The packaged app carries its own ffmpeg (section 6.8). While developing, the machine's is used when
+  `scripts/build-ffmpeg.sh` has not been run. The Windows and Linux encoders have not been tried.
 - hls.js and server transcoding are used only when `allowTranscode` is on.
 - Text subtitles inside the file are drawn by the app. Most subtitles here are DVD images, which ffmpeg
   draws into the picture locally. Subtitles in separate files are not supported yet.
@@ -789,6 +789,23 @@ living room. `pnpm eval:voice` repeats it. The second set was not used while tun
 - The app test speaks into a stand-in microphone: it starts a movie, finds titles by description, and skips
   forward in the player.
 - Not tested: real voices, accents, a noisy room, and a speech model on the owner's AI server, which has none.
+
+### 6.8 Phase 7 results so far
+
+| Item | Result |
+|---|---|
+| Built | `pnpm package` makes a disk image for Macs with Apple's processors: 333 MB, 671 MB installed. Icon, menu, licences, and AI server settings in the app |
+| Checked | `pnpm package:check` runs all the app tests against the packaged app, with no settings, no PATH and nothing else installed. All pass |
+| ffmpeg | Built from source by `scripts/build-ffmpeg.sh`, LGPL, 20 MB. It can only talk to the app: file access is compiled out |
+| Hardened | The packaged app cannot be started as a plain Node program or with a debugger, and does not run if its code was changed |
+
+Still to do before a public release:
+
+- **Signing and notarisation** need an Apple developer account. Until then macOS warns about a downloaded copy, and
+  it has to be allowed in System Settings, under Privacy & Security. Auto-update on macOS needs signing too.
+- **A licence for JellyMind itself.** The owner's choice. It must pass on the Gemma use restrictions (section 4.9).
+- Intel Macs, Windows and Linux: not built. There is no built-in search model for Intel Macs.
+- An accessibility review with a screen reader. Keyboard use is covered by the app tests.
 
 ## 7. Risks
 

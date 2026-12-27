@@ -5,7 +5,9 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { MockJellyfin } from '@jellymind/jellyfin-mock';
 import { launch, moving } from './app.ts';
@@ -399,6 +401,55 @@ try {
         await button('Use this computer instead').click();
         await button('Use a JellyMind server').waitFor();
         await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
+      });
+      await step('an AI server is chosen in Settings, and its key stays out of sight', async () => {
+        const asked: { route: string; key: string }[] = [];
+        const ai = createServer((req, res) => {
+          asked.push({ route: req.url ?? '', key: req.headers.authorization ?? '' });
+          const ok = req.headers.authorization === 'Bearer mock-ai-key';
+          res.writeHead(!ok ? 401 : req.url === '/v1/models' ? 200 : 500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(ok ? { data: [{ id: 'talker' }, { id: 'listener' }] } : {}));
+        }).listen(0, '127.0.0.1');
+        await new Promise((done) => ai.once('listening', done));
+        const address = `http://127.0.0.1:${(ai.address() as AddressInfo).port}`;
+        await button('Use an AI server').click();
+        await page.getByLabel('AI server address').fill(address);
+        await page.getByLabel('AI server key').fill('wrong');
+        await button('Choose models').click();
+        await page.getByRole('alert').filter({ hasText: 'did not accept that key' }).waitFor();
+        await page.getByLabel('AI server key').fill('mock-ai-key');
+        await button('Choose models').click();
+        await page.getByLabel('Understanding longer requests').selectOption('talker');
+        await shot('ai-server');
+        await button('Use these').click();
+        await page.locator('.facts dd', { hasText: 'talker' }).waitFor();
+        const known = await page.evaluate(() => (globalThis as unknown as { jellymind: { aiServer(): Promise<unknown> } }).jellymind.aiServer());
+        assert.deepEqual(known, { ok: { url: address, hasKey: true, fromEnvironment: false, llm: 'talker' } });
+        assert(!readFileSync(join(data, 'ai-server')).includes('mock-ai-key'), 'the key was saved in the clear');
+        await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
+        // The saved key goes to its own address only.
+        const elsewhere: string[] = [];
+        const other = createServer((req, res) => {
+          elsewhere.push(req.headers.authorization ?? '');
+          res.writeHead(401).end();
+        }).listen(0, '127.0.0.1');
+        await new Promise((done) => other.once('listening', done));
+        await button('Change').click();
+        await page.getByLabel('AI server address').fill(`http://127.0.0.1:${(other.address() as AddressInfo).port}`);
+        await button('Choose models').click();
+        await page.getByRole('alert').filter({ hasText: 'did not accept that key' }).waitFor();
+        assert.deepEqual(elsewhere, ['']);
+        await button('Cancel').click();
+        const before = asked.length;
+        await page.getByLabel('Search', { exact: true }).fill('people who slowly stop trusting each other somewhere cold');
+        await page.keyboard.press('Enter');
+        for (let i = 0; i < 100 && asked.length === before; i++) await page.waitForTimeout(100);
+        assert(asked.slice(before).some((a) => a.route === '/v1/chat/completions' && a.key === 'Bearer mock-ai-key'), 'the chosen model was not asked');
+        await button('Settings').click();
+        await button('Stop using it').click();
+        await button('Use an AI server').waitFor();
+        ai.close();
+        other.close();
       });
       assert(!said.includes('mock-api-key'), 'the server printed its key');
     } finally {

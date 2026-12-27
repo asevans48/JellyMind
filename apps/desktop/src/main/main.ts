@@ -3,12 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, systemPreferences, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { tasteOf } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
-import type { Api, IndexView, Status } from '../api.ts';
+import { OpenAiCompatibleProvider } from '@jellymind/ai';
+import type { AiChoice, AiServer, Api, IndexView, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
 import { ask, think } from './ask.ts';
 import { CoreHost, type Index } from './core-host.ts';
@@ -52,6 +53,25 @@ const saved = {
   forget: () => rmSync(data('connection'), { force: true }),
 };
 
+type SavedAi = Omit<AiServer, 'hasKey' | 'fromEnvironment'> & { key?: string };
+/** The AI server chosen in Settings, kept like the connection. */
+const savedAi = {
+  now: undefined as SavedAi | undefined,
+  read(): SavedAi | undefined {
+    try {
+      this.now ??= JSON.parse(safeStorage.decryptString(readFileSync(data('ai-server')))) as SavedAi;
+    } catch {
+      // None was saved.
+    }
+    return this.now;
+  },
+  write(s: SavedAi | undefined): void {
+    this.now = s;
+    if (!s) rmSync(data('ai-server'), { force: true });
+    else if (safeStorage.isEncryptionAvailable()) writeFileSync(data('ai-server'), safeStorage.encryptString(JSON.stringify(s)), { mode: 0o600 });
+  },
+};
+
 /** The JellyMind server chosen in Settings. Not a secret: the sign-in it gets is the one saved above. */
 const chosen = {
   read(): string | undefined {
@@ -75,9 +95,9 @@ function deviceId(): string {
   }
 }
 
-/** Apps opened from the Finder do not get the shell's PATH, so the usual places are tried too. */
+/** The app's own, or else the machine's. Apps opened from the Finder do not get the shell's PATH, so the usual places are tried too. */
 function findFfmpeg(): string {
-  const places = [process.env['JELLYMIND_FFMPEG'], join(process.resourcesPath, 'ffmpeg'), '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'];
+  const places = [process.env['JELLYMIND_FFMPEG'], shipped(`vendor/ffmpeg-${process.platform}-${process.arch}/ffmpeg`), '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'];
   const found = places.find((p) => p && existsSync(p));
   if (found) return found;
   try {
@@ -100,6 +120,7 @@ interface Connected {
   core: Index;
   /** Opens the index on a JellyMind server, or on this computer. */
   openIndex(server: string | undefined): Index;
+  tryServer(server: string): Promise<void>;
   playing: Map<string, { itemId: string; duration: number }>;
   stop(): void;
 }
@@ -121,14 +142,24 @@ const makeClient = (config: JellyfinConfig) =>
 
 /** Files that are in the packaged app, and in the repository while developing. */
 const shipped = (name: string) => join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), '../..'), name);
-/** The AI server comes from the settings files. Without them everything runs on this machine. */
+/** The settings files win, then the AI server chosen in Settings. Without either everything runs on this machine. */
 function aiSettings(): Pick<AppConfig, 'ai' | 'embeddingsSource' | 'databaseUrl' | 'serverUrl'> {
   try {
-    return loadConfig({ JELLYMIND_JELLYFIN_URL: 'http://unused', ...process.env });
+    const config = loadConfig({ JELLYMIND_JELLYFIN_URL: 'http://unused', ...process.env });
+    return config.ai ? config : { ...config, ai: chosenAi() };
   } catch {
-    return { embeddingsSource: 'auto' };
+    return { embeddingsSource: 'auto', ai: chosenAi() };
   }
 }
+function chosenAi(): AppConfig['ai'] {
+  const s = savedAi.read();
+  return s && {
+    baseUrl: s.url, ...(s.key ? { apiKey: s.key } : {}), ...(s.llm ? { llm: { model: s.llm } } : {}),
+    ...(s.embeddings ? { embeddings: { model: s.embeddings } } : {}), ...(s.stt ? { stt: { model: s.stt } } : {}),
+  };
+}
+/** A key is only ever sent to the address it was given for. */
+const keyFor = (url: string, key: string | undefined) => key ?? (savedAi.read()?.url === url ? savedAi.read()?.key : undefined);
 
 async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[]): Promise<void> {
   setStatus({ phase: 'loading' });
@@ -154,20 +185,22 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   };
   const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(false) });
   connected?.stop();
-  const { ai, embeddingsSource, databaseUrl, serverUrl } = aiSettings();
+  const { databaseUrl, serverUrl } = aiSettings();
   const changed = (view: IndexView) => send('index', view);
   // Jellyfin itself is only ever asked through the client that checks each request.
   const other = (server: string) => {
     if (new URL(server).host === new URL(client.baseUrl).host) throw new Friendly('That is the Jellyfin server. A JellyMind server has an address of its own.');
     return server;
   };
-  const openIndex = (server: string | undefined): Index => server ? new RemoteCore(other(server), { token: client.accessToken, userId }, changed) : new CoreHost(join(import.meta.dirname, 'worker.js'), {
+  const signedIn = { token: client.accessToken, userId };
+  const tryServer = (server: string) => new RemoteCore(other(server), signedIn).check();
+  const openIndex = (server: string | undefined): Index => server ? new RemoteCore(other(server), signedIn, changed) : new CoreHost(join(import.meta.dirname, 'worker.js'), {
     // One index per server and viewer, so it never holds a title this viewer may not see.
-    path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai, embeddingsSource,
+    path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai: aiSettings().ai, embeddingsSource: aiSettings().embeddingsSource,
     ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
   }, () => library.indexItems(), changed, () => send('home-changed'));
   connected = {
-    client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, playing: new Map(),
+    client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(),
     stop: () => {
       clearTimeout(timer);
       unwatch();
@@ -206,6 +239,22 @@ async function startup(): Promise<void> {
 }
 
 const Url = z.url({ protocol: /^https?$/ }).transform((u) => u.replace(/\/+$/, ''));
+const Key = z.string().trim().max(500).optional().transform((k) => k || undefined);
+const Model = z.string().max(200).optional().transform((m) => m || undefined);
+const AiChosen = z.object({ url: z.string(), key: Key, llm: Model, embeddings: Model, stt: Model }) satisfies z.ZodType<AiChoice, unknown>;
+const aiAddress = (address: unknown): string => {
+  const url = Url.safeParse(address);
+  // A password in the address would be shown in Settings.
+  if (!url.success || new URL(url.data).username) throw new Friendly('That is not a web address');
+  return url.data;
+};
+/** Closes the index in use and opens the one that the settings now ask for. */
+function moveIndex(c: Connected, server: string | undefined): void {
+  const old = c.core;
+  c.core = c.openIndex(server);
+  void old.close();
+  send('index', c.core.view());
+}
 const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
 const Text = z.string().trim().min(1).max(500);
 const Connect = z.discriminatedUnion('readOnly', [
@@ -321,20 +370,41 @@ const handlers: Handlers = {
     if (!url.success) throw new Friendly('That is not a web address');
     const c = live();
     if (url.data) {
-      const trial = c.openIndex(url.data) as RemoteCore;
       try {
-        await trial.check();
+        await c.tryServer(url.data);
       } catch (e) {
-        throw new Friendly((e as Error).name === 'Error' ? (e as Error).message : 'That server could not be reached');
-      } finally {
-        await trial.close();
+        throw e instanceof Friendly ? e : new Friendly((e as Error).name === 'Error' ? (e as Error).message : 'That server could not be reached');
       }
     }
     chosen.write(url.data);
-    const old = c.core;
-    c.core = c.openIndex(url.data);
-    void old.close();
-    send('index', c.core.view());
+    moveIndex(c, url.data);
+  },
+  aiServer: async () => {
+    const { ai } = aiSettings();
+    return ai && {
+      url: ai.baseUrl, hasKey: !!ai.apiKey, fromEnvironment: !!process.env['JELLYMIND_AI_BASE_URL'],
+      ...(ai.llm ? { llm: ai.llm.model } : {}), ...(ai.embeddings ? { embeddings: ai.embeddings.model } : {}), ...(ai.stt ? { stt: ai.stt.model } : {}),
+    };
+  },
+  aiModels: async (address, key) => {
+    const url = aiAddress(address);
+    const apiKey = keyFor(url, Key.parse(key));
+    try {
+      return (await new OpenAiCompatibleProvider({ baseUrl: url, ...(apiKey ? { apiKey } : {}) }, { timeoutMs: 10_000 }).listModels()).toSorted();
+    } catch (e) {
+      const code = (e as { status?: number }).status;
+      throw new Friendly(code === 401 || code === 403 ? 'The AI server did not accept that key' : code ? 'That address does not offer a list of models' : 'The AI server could not be reached');
+    }
+  },
+  useAiServer: async (choice) => {
+    if (process.env['JELLYMIND_AI_BASE_URL']) throw new Friendly('The AI server comes from your settings files');
+    if (choice) {
+      const { key, ...rest } = AiChosen.parse(choice);
+      const url = aiAddress(rest.url);
+      const kept = keyFor(url, key);
+      savedAi.write({ ...rest, url, ...(kept ? { key: kept } : {}) });
+    } else savedAi.write(undefined);
+    moveIndex(live(), aiSettings().serverUrl ?? chosen.read());
   },
   after: (id) => {
     const { core, library } = live();
@@ -399,6 +469,16 @@ async function serve(request: Request): Promise<Response> {
   return new Response(image.body, { headers: { 'Content-Type': image.type, 'Cache-Control': 'max-age=86400' } });
 }
 
+function createMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+    { role: 'editMenu' },
+    { role: 'viewMenu', submenu: [...(app.isPackaged ? [] : [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }]), { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
+    { role: 'windowMenu' },
+    { role: 'help', submenu: app.isPackaged ? [{ label: 'Licences', click: () => void shell.openPath(shipped('licences/licences.txt')) }] : [] },
+  ]));
+}
+
 function createWindow(): void {
   window = new BrowserWindow({
     width: 1360, height: 860, minWidth: 900, minHeight: 600, backgroundColor: '#0A0C10', title: 'JellyMind',
@@ -437,6 +517,7 @@ else {
         }
       });
     }
+    createMenu();
     createWindow();
     void startup();
   });
