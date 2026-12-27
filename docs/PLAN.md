@@ -1,0 +1,692 @@
+# JellyMind — build plan
+
+Status: Phase 0 built, except the embeddings spike (section 6.1) · 2026-12-26
+
+JellyMind is a Jellyfin client where the prompt is the main way in. You type or say what you want
+("that heist movie with the twist ending", "something short and funny we haven't seen", "next
+episode of Severance") and the app finds it, explains why it matched, and plays it. Desktop ships
+first; mobile and Fire TV follow.
+
+## 1. The one decision everything else hangs on
+
+The search index, embeddings and prompt handling live in a headless service, **JellyMind Core**,
+not in the UI. Every client talks to Core over the same HTTP API.
+
+- On desktop, Core runs inside the app (no setup, DuckDB file on disk). This is "same box".
+- For remote use, the same Core runs as a container next to Jellyfin or anywhere else, backed by
+  DuckDB or Postgres.
+- Mobile and Fire TV are thin clients of a remote Core. A Fire TV stick cannot sensibly run an
+  indexer, hold a Postgres password, or keep an embeddings API key.
+
+This is what makes the later platforms cheap: they need a prompt box, result rendering and a
+player. Everything hard is already built and tested on desktop.
+
+```
+ Desktop (Electron)        Mobile (React Native)      Fire TV (RN tvos / Vega)
+ ┌──────────────────┐      ┌──────────────────┐       ┌──────────────────┐
+ │ UI + player      │      │ UI + player      │       │ UI + player      │
+ │ ┌──────────────┐ │      └────────┬─────────┘       └────────┬─────────┘
+ │ │ Core         │ │               │   Core API (HTTP + SSE)  │
+ │ │ (embedded)   │ │               ▼                          ▼
+ │ └──────┬───────┘ │      ┌──────────────────────────────────────────┐
+ └────────┼─────────┘      │ JellyMind Core (remote, Docker)          │
+          │                │ sync · embed · hybrid search · planner   │
+          ▼                │ · STT proxy                              │
+   DuckDB file             └───┬───────────┬───────────┬──────────────┘
+                               ▼           ▼           ▼
+                        DuckDB/Postgres  Embeddings  LLM / STT
+                                           API       (optional)
+
+ Every client also talks to Jellyfin directly for browsing, playback and progress reporting.
+```
+
+## 2. Stack
+
+| Piece | Choice | Why |
+|---|---|---|
+| Language | TypeScript everywhere | One language across Core and four client targets. Jellyfin's official SDK is TypeScript. |
+| Repo | pnpm workspaces | Shared packages between Core and all apps. Node runs the TypeScript directly, so there is no build step to cache; Turborepo is added only if one appears. |
+| Checks | `tsc`, oxlint, vitest | typescript-eslint does not support TypeScript 7 yet. |
+| Dependencies | Releases must be at least 3 days old | Enforced by pnpm, to avoid freshly published bad releases. |
+| Desktop shell | Electron + React + Vite | Core runs in-process in Node (no sidecar, no second language). Bundled Chromium gives the same media behaviour on macOS, Windows and Linux; system webviews differ by OS, and the Linux one is weak for video. Cost: a larger download than Tauri. |
+| Mobile | React Native (Expo) | Shares every non-UI package with desktop. |
+| Fire TV | React Native: `react-native-tvos` for Fire OS, Vega SDK for Vega OS | Amazon states all future Fire TV Sticks run Vega OS, whose apps are React Native and which cannot run Android APKs. Existing sticks run Fire OS (Android). React Native is the only UI stack that reaches both. This is the main reason not to pick Flutter. |
+| Core HTTP | Node LTS + Hono (or Fastify) | Small, runs the same embedded and standalone. |
+| DuckDB | `@duckdb/node-api`, `fts` extension | Embedded store, zero setup. |
+| Postgres | `pg`, built-in full text search, `pgvector`, `pg_trgm` | Remote store. |
+| Jellyfin | `@jellyfin/sdk` 1.0.x | Targets Jellyfin 12.x, generated from the OpenAPI spec. |
+| Contracts | zod schemas in a shared package | One definition for API payloads and the query plan, used by Core and clients. |
+
+Stores get hand-written SQL behind one interface, not an ORM: the full text and vector SQL differ
+too much between DuckDB and Postgres for an abstraction layer to help.
+
+### Repo layout
+
+```
+apps/
+  desktop/          Electron + React
+  mobile/           Expo (Phase 8)
+  tv/               react-native-tvos, Fire OS (Phase 9)
+  vega/             Vega SDK, Vega OS (Phase 9, behind a decision gate)
+  server/           standalone Core entry point + Dockerfile
+packages/
+  contracts/        zod schemas: Core API, QueryPlan, config
+  core/             sync, embedding pipeline, hybrid search, planner, STT proxy, HTTP routes
+  store/            SearchStore interface + conformance test suite
+  store-duckdb/
+  store-postgres/
+  jellyfin/         thin wrapper over @jellyfin/sdk: auth, items, playback, reporting
+  ai/               AI server client and the fake provider for tests
+  jellyfin-mock/    mock Jellyfin server for everything that writes (section 3.3)
+  client/           typed client for the Core API
+  app-logic/        shared state: prompt session, result model, player state machine
+spikes/             Phase 0 experiments, rerunnable
+eval/               golden queries and relevance/intent harness
+docs/
+  PLAN.md           this file
+  design/           design plan, DESIGN.md design system, Stitch prompts and Stitch results
+```
+
+## 3. Jellyfin integration
+
+Checked against the stable OpenAPI spec, which is at 12.4.0
+(`https://api.jellyfin.org/openapi/jellyfin-openapi-stable.json`).
+
+| Need | Endpoint |
+|---|---|
+| Find and identify server | `GET /System/Info/Public` |
+| Password login | `POST /Users/AuthenticateByName` (`Username`, `Pw`) returns `AccessToken` |
+| Quick Connect (best for TV) | `POST /QuickConnect/Initiate`, poll `GET /QuickConnect/Connect?secret=`, then `POST /Users/AuthenticateWithQuickConnect` |
+| Validate a token | `GET /Users/Me` |
+| Library sync and hydration | `GET /Items` with `recursive`, `includeItemTypes`, `fields`, `startIndex`, `limit`, `ids`, `minDateLastSaved`, `userId`, `enableUserData`, plus native filters (`genres`, `years`, `isPlayed`, `isFavorite`, `person`, `sortBy`) |
+| Home shelves | `GET /UserItems/Resume`, `GET /Shows/NextUp`, `GET /Items` sorted by date added, `GET /Library/VirtualFolders` for the list of libraries. Not `/UserViews` or `/Items/Latest`, which can write (section 3.2) |
+| Favourites | Read: `GET /Items` with `isFavorite=true`, one library at a time. Save and remove: `POST` and `DELETE /UserFavoriteItems/{itemId}` |
+| Collections and playlists | Read only. The exact requests are still to be reviewed (section 3.4) |
+| Playback negotiation | None needed for direct play: `GET /Items` with `MediaSources` has the codecs. `POST /Items/{itemId}/PlaybackInfo` only when `allowTranscode` is on (section 3.2) |
+| Direct play | `GET /Videos/{itemId}/stream` with `static=true` and `mediaSourceId` |
+| Transcoding | Use `TranscodingUrl` from the PlaybackInfo response |
+| Progress reporting | `POST /Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped` |
+| Subtitles | `/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}` |
+| Skip intro/credits | `GET /MediaSegments/{itemId}` (types Intro, Outro, Recap, Preview, Commercial) |
+| Scrub thumbnails | `/Videos/{itemId}/Trickplay/{width}/tiles.m3u8` |
+| Images | `/Items/{itemId}/Images/{imageType}` |
+| Service identity for Core | API key from Dashboard (`/Auth/Keys`) |
+
+Three things in the 12.x spec shape the design:
+
+- The only auth scheme is the `Authorization` header. The legacy `X-Emby-Token` header and
+  `api_key` query parameter do not appear. Always go through the SDK for auth.
+- The HLS playlist routes (`master.m3u8`, `main.m3u8`) are not in the spec. Never build transcode
+  URLs by hand; take `TranscodingUrl` from PlaybackInfo.
+- `LibraryChangedMessage` carries `ItemsAdded`, `ItemsUpdated` and `ItemsRemoved`, which gives
+  push-based incremental sync.
+
+Confirmed in Phase 0 against the real server: the WebSocket is at `/socket?ApiKey=<token>` and
+needs no start message for library changes. The header is `Authorization: MediaBrowser Client="..",
+Device="..", DeviceId="..", Version="..", Token=".."`. Images load without a token.
+
+### 3.1 Which server
+
+JellyMind is built against two instances that are already running on the local network:
+
+| Instance | Set by | Used for | Rule |
+|---|---|---|---|
+| The owner's Jellyfin server (12.4.0) | `JELLYMIND_JELLYFIN_URL` | Library, watch history, images, playback | Read only (section 3.2) |
+| The owner's AI server, an OpenAI-compatible LiteLLM proxy | `JELLYMIND_AI_BASE_URL` | Embeddings, prompt understanding, speech-to-text | Inference routes only (section 4.8) |
+
+Anything that would write to Jellyfin goes to a mock instead (section 3.3).
+
+JellyMind works against an existing Jellyfin server with nothing installed on it. Development,
+testing and everyday use all point at the server that is already running. Which server is
+configuration, never code:
+
+| Setting | Meaning |
+|---|---|
+| `jellyfin.url` | Server address |
+| `jellyfin.apiKey` or `jellyfin.accessToken` | Credential, created by hand in the Jellyfin dashboard or taken from an existing session. JellyMind never creates keys itself |
+| `jellyfin.username` or `jellyfin.userId` | Whose view to read when using an API key, which is not tied to a user. Given a username, the id is looked up with a read request |
+| `jellyfin.allowSignIn` | Whether a password may be used to sign in. Off by default, because signing in creates a session on the server |
+| `jellyfin.readOnly` | Read-only mode, see 3.2. On by default |
+| `jellyfin.allowTranscode` | Whether read-only mode may ask the server to transcode. Off by default |
+
+Order of precedence: environment variables (`JELLYMIND_JELLYFIN_URL` and so on), then a local
+config file, then what was entered in the app's Connect screen. In the packaged app, credentials
+live in the operating system keychain.
+
+During development, settings and credentials are kept apart, and all of it is git-ignored:
+
+| File | Holds |
+|---|---|
+| `.env.local` | Settings only: server addresses, the read-only switches, model names |
+| `secrets/jellyfin.env` | Jellyfin username, user id, API key or token, and optionally a password |
+| `secrets/ai-server.env` | The AI server's API key |
+
+`scripts/secrets-init.sh` creates the two secrets files with blank values, and the owner fills
+them in by hand. `scripts/with-env.sh <command>` loads all three into a command's environment;
+`scripts/env-check.sh` reports which values are filled in without printing any. Credentials are
+never committed, never written into docs or test fixtures, never pasted into chat, and never read
+by the coding assistant: `.claude/settings.json` denies it access to `secrets/`, so it can only
+use them through scripts that pass the values to a local process.
+
+A password in `secrets/jellyfin.env` is used only when `JELLYMIND_JELLYFIN_ALLOW_SIGN_IN=true`,
+because signing in creates a session and device record on the server (section 3.2). With the
+flag off, the API key or token is used and the password is ignored.
+
+### 3.2 Read-only mode
+
+**Rule for building and testing: nothing on the live server changes.** JellyMind may read from it
+and nothing else. In the owner's words:
+
+- Do not change metadata on the Jellyfin server.
+- Do not add, update or delete content on the Jellyfin server.
+- Where a feature or a test needs to write, use a mock instead.
+
+No route that alters metadata, content, user data or server state, and no route that makes the
+server perform an operation, is called. This applies to the app, to Core, to tests, to scripts,
+and to any manual request made while developing.
+
+**Some of Jellyfin's GET routes write.** Reading the 12.4 server source turned up reads that
+change the library as a side effect, so "GET only" is not enough by itself:
+
+| Route | What it can do |
+|---|---|
+| `/Items/{itemId}/PlaybackInfo` (GET and POST), subtitle and attachment extraction | Full metadata refresh of an item that is a `.strm` link or has no known video stream |
+| `GET /Items/{itemId}` | Refreshes a person's metadata |
+| `GET /Items/{itemId}/Images`, and an image that is still a remote link | Saves image changes to the item |
+| `/UserViews`, and recursive queries with no parent | Creates or refreshes library view items |
+| `/Items` asking for only collections or only playlists | The server drops the `parentId` and runs the unscoped query in the row above |
+| `/Genres/{name}`, `/Studios/{name}`, `/Artists/{name}`, `/Years/{year}`, and `/Items` filtered by studio or artist name | Creates the item if it does not exist |
+| Static stream of a disc image or folder | Starts ffmpeg |
+
+| Kind of request | In read-only mode |
+|---|---|
+| `GET /Items` with a `parentId` or `ids`, `/UserItems/Resume`, `/Shows/NextUp`, `/Genres`, `/Users`, `/Library/VirtualFolders`, `/System/Info/Public` | Allowed, with reviewed parameters only |
+| Images | Allowed once item data shows the image is stored on the server |
+| Direct play, `GET /Videos/{itemId}/stream` with `static=true` | Allowed once item data shows an ordinary local file with a known video stream |
+| WebSocket: receive library changes, send keep-alives | Allowed |
+| Every request that is not a GET | Blocked: sign-in, playback reporting, played, favourite, rating |
+| Transcoding, remuxing and `PlaybackInfo` | Blocked unless `allowTranscode` is set. The app converts on the viewer's own machine instead (section 5) |
+| Metadata, library and admin routes | Blocked in every mode |
+| Anything else | Blocked until someone reviews it |
+
+How it is enforced, so it does not depend on anyone remembering:
+
+1. **One guarded client.** Every Jellyfin request goes through `packages/jellyfin`. In read-only
+   mode an interceptor passes only requests on an allowlist of method, path and parameters, and throws
+   `ReadOnlyViolation` for anything else before it leaves the process. Default is deny, so a
+   route nobody has reviewed is blocked.
+2. **No side doors.** A lint rule forbids importing the Jellyfin SDK or calling the server's
+   address anywhere outside that package. Media URLs for the player are built there too.
+3. **Network-level block on desktop.** Electron's request filter applies the same allowlist to
+   everything the window loads from the server's origin, which covers `<video>` and HLS requests
+   that never pass through the interceptor.
+4. **Checked against the spec.** A test walks every operation in the Jellyfin OpenAPI spec and
+   fails if any non-GET operation outside the reviewed list would be let through.
+5. **Pinned to the reviewed version.** The review covers Jellyfin 12.4. The client refuses to
+   connect to any other minor version until its source has been checked for new side effects.
+6. **Writes go to a mock, never to a Jellyfin server.** Tests and development work that must
+   write (sign-in, progress reporting, mark watched) run only against the mock in section 3.3.
+   The harness refuses to run them against any other address.
+
+So that features which normally write can still be built and seen working, read-only mode keeps a
+**local overlay**: marking watched, removing from Finish watching, favourites and playback
+progress are recorded on the device and merged into what the UI shows, and are never sent. The
+app shows a "Read-only" badge and the overlay can be cleared at any time.
+
+Limits worth knowing:
+
+- Jellyfin has no read-only API key. An API key has administrator rights and a user token can
+  change that user's data, so the guarantee comes from JellyMind's guard, not from the server.
+- Jellyfin does its own bookkeeping for authenticated requests (device last-seen, activity
+  entries) and fills its own caches when asked for resized images or extracted subtitles. No
+  client can avoid that. It does not touch the library, metadata or anyone's watch state.
+
+Read-only mode is lifted only by setting `jellyfin.readOnly: false` deliberately. In normal use
+with it off, the only writes JellyMind makes are sign-in, playback reporting, and the viewer's
+own played, favourite and rating state. It never edits metadata and never adds, updates or
+deletes library content in any mode: those routes are not on the allowlist with read-only on or
+off.
+
+### 3.3 Mock Jellyfin for anything that writes
+
+`packages/jellyfin-mock` is a small HTTP server that stands in for Jellyfin wherever JellyMind
+would write. No real Jellyfin server, the owner's or a throwaway one, is written to.
+
+- **What it implements.** The write routes JellyMind uses (sign-in, Quick Connect, playback
+  start, progress and stop, played, favourite and rating) and the reads needed to see their
+  effect (resume list, next up, item user data), over an in-memory library.
+- **Synthetic library.** A small set of invented movies and series with made-up titles. Nothing
+  is copied from the owner's library into the repo.
+- **Checked against the real API.** Every request the mock receives and every response it sends
+  is validated against the Jellyfin OpenAPI spec pinned to the server's version, so a request
+  the real server would reject fails in the mock too.
+- **Records everything.** Tests assert on the exact requests sent: route, body and order.
+- **Where it is used.** Unit and integration tests, CI (which cannot reach the local network),
+  and a mock mode in the app for building the sign-in screens and the features that write.
+- **Cannot be confused with a real server.** It listens on loopback only and identifies itself
+  in `/System/Info/Public`. The write-test harness checks for that before sending anything.
+
+What a mock cannot prove is that the real server behaves the way the spec says. Writes meet a
+real Jellyfin server for the first time only when the owner turns read-only mode off.
+
+To add in Phase 1: the favourites filter on item reads, and a few invented collections and
+playlists, one of them named the way SmartLists names its lists (section 3.4).
+
+### 3.4 Favourites, collections and playlists
+
+**Favourites.** A viewer can save any movie, series or episode: a heart on every card and detail
+page, and a My list screen.
+
+- A saved title is Jellyfin's own favourite flag, not a JellyMind invention. Favourites made in
+  other Jellyfin apps show up here, and the other way round.
+- While read-only mode is on, saving is kept on this device only (the local overlay, section
+  3.2). With it off, the favourite is sent to Jellyfin. It is the viewer's own user data, one of
+  the three kinds of write this plan already allows, and it is built and tested against the mock.
+- Favourites feed the home page (section 4.9).
+
+**Collections and playlists: pick up what the server already has.** This is the preferred
+route. JellyMind reads them and creates none.
+
+| | On Jellyfin | Who sees it | What JellyMind does with it |
+|---|---|---|---|
+| Collection | A box set: a named group of titles, the same for everyone | Every user who may see its titles | A page per collection, a band on the Genres screen, home rows, "Part of" on detail pages, "next in this collection", a prompt filter |
+| Playlist | An ordered list owned by one user, private, shared or public | Its owner and whoever it is shared with | A Playlists tab in My list, a page per playlist that plays in order or shuffled, a home row, prompts such as "play my Friday night playlist" |
+
+**SmartLists.** The SmartLists plugin (jyourstone) builds playlists and collections from rules
+and keeps them up to date. It needs Jellyfin 12, which matches this server.
+
+- Everything it makes is an ordinary Jellyfin playlist or collection. Reading playlists and
+  collections therefore picks up all of it, with no code specific to the plugin.
+- That includes lists it fills from outside sources (Trakt, IMDb, TMDB, MDBList, Letterboxd) and
+  its "TV channel" template, which interleaves shows like a channel. A channel is a playlist, so
+  it needs only what playlists need: play in order and go on to the next item.
+- Lists it manages carry a `[Smart]` suffix. JellyMind hides the suffix and shows a small "Smart"
+  tag. Nothing depends on the suffix: if it changes, the list still shows as a normal list.
+- Per-user playlists are separate Jellyfin playlists, one per user, so each viewer sees their own.
+- The plugin has its own API (`/Plugins/SmartLists`), for administrators only, which can create,
+  replace and delete lists. JellyMind never calls it. Rules are written in the plugin's own
+  screen in the Jellyfin dashboard.
+- Jellyfin's own Channels and Live TV features are something else and stay out of scope.
+- Whether the plugin is installed has not been checked: the plugin list is an administrator
+  route that is not on the allowlist. JellyMind does not need to know.
+
+**Reading them without writing.** These reads have not been reviewed yet, and one trap is
+already known from the 12.4 source:
+
+- An `/Items` request that asks for only collections or only playlists makes the server drop the
+  `parentId` and search from the user's root. That is the unscoped query that can create view
+  items (section 3.2). The guard does not refuse that form today, and must before anything asks
+  for these types.
+- Candidates that look like plain reads in the controller code:
+
+  | Need | Candidate request |
+  |---|---|
+  | List collections | `GET /Items` with the collections library as `parentId` and no type filter |
+  | Titles in a collection | `GET /Items` with the collection as `parentId` |
+  | Find the playlists folder, which is hidden from the library list | `GET /Library/MediaFolders` |
+  | Titles in a playlist, in order | `GET /Playlists/{playlistId}/Items` |
+
+- Each one is traced through the server source down to the database before it goes on the
+  allowlist, the same way as section 3.2, and then checked against the live server with a script
+  that prints counts only.
+- If no safe way to list a user's playlists turns up, playlists wait until read-only mode is
+  off. Collections do not depend on that.
+- The live check on 2026-12-26 saw that the server has a collections library. Nothing inside it
+  has been read yet.
+
+**Creating lists in JellyMind.** Second choice, and not planned. If it is wanted later:
+
+| Option | Effect | Status |
+|---|---|---|
+| Lists kept by JellyMind Core | Nothing on Jellyfin changes. Other Jellyfin apps cannot see them | The fallback that fits the current rules |
+| Real Jellyfin playlists (`POST /Playlists` and its item routes) | Visible in every Jellyfin app. Adds content to the server, which this plan does in no mode today | Needs the owner's explicit decision, read-only mode off, and the mock first |
+| Real collections, or SmartLists rules through its API | Server-wide and needs administrator rights | Not planned |
+
+See decisions 13 to 15 in section 8.
+
+## 4. JellyMind Core
+
+### 4.1 Sync
+
+1. **Full sync.** Page through `GET /Items` (recursive; Movie, Series, Episode first) with the
+   fields needed for search: Overview, Genres, People, Tags, Studios, Taglines, OriginalTitle,
+   ProviderIds, MediaStreams, DateCreated, DateLastSaved, Etag.
+2. **Incremental.** `minDateLastSaved=<cursor>` on a timer, plus the `LibraryChanged` WebSocket
+   message for near-immediate updates.
+3. **Deletes.** `ItemsRemoved` from the socket, and a periodic id-only reconcile as the safety net.
+4. **Embedding queue.** Each item becomes a search document (title, year, type, genres, tagline,
+   overview, director, top cast, tags; episodes also carry series name and numbering). A content
+   hash decides whether it needs re-embedding. Batched, rate limited, resumable. A change of
+   embedding model or dimension triggers a full re-embed.
+
+5. **Collections.** Which titles belong to which collection is synced with the library and kept
+   in the index. Playlists and favourites are not: they belong to one viewer and a playlist can be
+   private, so Core reads them from Jellyfin for the calling viewer on demand and caches them for
+   a few minutes, the same way as watch history.
+
+In remote mode Core syncs with an admin API key and indexes everything. In embedded desktop mode
+it can sync with the signed-in user's token and index only what that user can see.
+
+### 4.2 Store
+
+One logical schema, two implementations, one conformance test suite that both must pass.
+
+| Table | Contents |
+|---|---|
+| `items` | One row per indexed item: ids, type, titles, series/season/episode fields, year, runtime, ratings, genres, tags, studios, people, overview, audio/subtitle languages, resolution, timestamps, content hash |
+| `chunks` | Text units to embed. `meta` chunks now; `subtitle` chunks with start/end times later |
+| `embeddings` | Chunk id, model id, vector |
+| `sync_state` | Cursor, last reconcile, embedding model fingerprint |
+| `clusters`, `item_clusters` | Library themes found by clustering: label, description, centroid, members |
+| `genre_aliases` | Maps inconsistent genre spellings onto one genre |
+| `collections`, `collection_items` | Collections read from Jellyfin and their members. Read only; JellyMind does not edit them |
+| `user_feedback` | "Not interested" marks per user; the only per-user state Core stores |
+| `query_log` | Optional, local only, feeds the eval harness |
+
+| Capability | DuckDB | Postgres |
+|---|---|---|
+| Lexical | `fts` extension, BM25 via `match_bm25` | weighted `tsvector` generated column + GIN, `websearch_to_tsquery`, `ts_rank_cd` |
+| Vector | `FLOAT[n]` column, exact `array_cosine_similarity` scan | `pgvector` column + HNSW index |
+| Fuzzy title | `jaro_winkler_similarity` | `pg_trgm` |
+| Deployment | One file, one writer process | Any reachable Postgres with `vector` and `pg_trgm` installed |
+
+DuckDB notes:
+
+- The FTS index is not maintained on writes. Core rebuilds it after each sync batch.
+- Start with exact vector scan. DuckDB's HNSW index (`vss`) is still labelled experimental, and
+  persisting it needs an opt-in flag with a documented corruption risk on crash. Phase 2 has a
+  benchmark gate that decides whether an index is needed at all at library scale.
+
+### 4.3 Hybrid search
+
+Run three retrievers in parallel under the same structured filter (type, genre, year range,
+runtime, rating, people, language): lexical, vector, and fuzzy title. Merge with reciprocal rank
+fusion, add small boosts (exact title, preferred type), over-fetch, then hydrate through Jellyfin.
+
+### 4.4 Permissions and per-user state
+
+The index is shared, but Jellyfin users can have different library access and parental limits.
+Core never returns index rows directly. It takes the candidate ids and calls
+`GET /Items?ids=...&userId=...&enableUserData=true` with the caller's token. Jellyfin returns only
+what that user may see, with fresh watched state, resume position and image tags.
+
+The same call applies per-user filters such as `isPlayed=false`, so Core does not mirror watched
+state. Purely structured requests ("unwatched comedies from the 90s by rating") skip the index and
+go straight to Jellyfin's native filters. For recommendations Core reads a user's watch history
+from Jellyfin on demand and caches it for a few minutes. Favourites and playlists are read the
+same way, so one viewer's playlist never reaches another viewer through the index.
+
+Clients authenticate to Core with their Jellyfin access token. Core validates it with
+`GET /Users/Me` and caches the result briefly. There is no separate account system. Embedded Core
+listens on loopback only, with a per-launch secret.
+
+### 4.5 Prompt handling
+
+Typed and spoken prompts enter the same pipeline once speech is text.
+
+1. **Fast path** (no model, a few milliseconds). A small grammar for commands: pause, resume, skip
+   intro, next episode, subtitles on, "play <title>" when the fuzzy title match is confident.
+2. **Planner** (optional LLM). Turns the prompt into a `QueryPlan`: intent (search, play, resume,
+   continue series, similar to, refine, control, question), semantic query, lexical query,
+   filters, sort, reference item, action. The model sees the library's real genre and tag names so
+   filters map onto values that exist. Filters also cover "in my list" (favourites) and a named
+   collection or playlist, and the model sees the viewer's list names for that. Follow-ups ("only the ones under two hours") refine the
+   previous plan.
+3. **No LLM configured.** Heuristics pull out years, known genres and words like "unwatched"; the
+   rest goes to hybrid search. The app is fully usable with only an embeddings API.
+4. **Execute.** Index search, Jellyfin-native queries, or a playback action.
+
+Results render progressively: hybrid results for the raw text appear immediately, then update when
+the plan arrives. The LLM never blocks the first paint.
+
+Planner implementation: the planner sits behind an interface with two providers.
+
+- **Default: the owner's AI server.** OpenAI-compatible chat completions with a JSON-schema
+  response format for the `QueryPlan`, validated with zod. In the Phase 0 spike `fast` gave a valid
+  plan 8 times out of 8, and the right one 8 out of 8 once the prompt defined each intent. It
+  takes about 4 seconds (slowest 7), so showing text results first matters. An invalid plan is retried once and
+  then dropped in favour of the heuristics in step 3. The model is named in config. Prompts stay
+  on the local network. 
+- **Optional: Claude through the Anthropic API.** Anthropic TypeScript SDK with structured
+  outputs, prompt caching on the stable instructions and vocabulary, and handling for refusal
+  and schema-failure stop reasons. Model `claude-opus-5-6` at low effort (it requires 30-day
+  data retention on the Anthropic account), or `claude-haiku-5-5` when latency matters more than
+  nuance. Off unless the owner turns it on, since it sends prompts off the network.
+
+### 4.6 Speech
+
+Core exposes `POST /v1/stt` and proxies to a configured provider, so clients never hold keys. First
+provider: any OpenAI-compatible `/v1/audio/transcriptions` endpoint, which covers self-hosted
+Whisper servers and hosted APIs. The default is the owner's AI server, once a speech-to-text
+model has been added to it. Mobile can use the platform's on-device recogniser instead.
+
+Titles and names are where speech recognition fails. Two mitigations: bias the recogniser with a
+short vocabulary hint drawn from the library, and correct the transcript against the fuzzy title
+index before planning.
+
+### 4.7 Core API
+
+| Route | Purpose |
+|---|---|
+| `GET /v1/capabilities` | Which of embeddings, LLM, STT are configured; index status |
+| `POST /v1/query` | Prompt in; SSE stream of `plan`, `results`, optional `action` |
+| `POST /v1/search` | Hybrid search with explicit filters, no planner |
+| `GET /v1/similar/{itemId}` | Similar titles: vector neighbours, re-ranked and diversified |
+| `GET /v1/home` | Ordered home rows for the calling user, each with a reason |
+| `GET /v1/rows/{rowId}` | One row in full, for "See all" and lazy loading |
+| `GET /v1/genres`, `GET /v1/themes` | Cleaned genre list; library themes from clustering |
+| `POST /v1/feedback` | Record or undo "Not interested" |
+| `POST /v1/stt` | Audio in, transcript out |
+| `GET /v1/index/status`, `POST /v1/index/sync` | Admin |
+
+### 4.8 Configuration
+
+```yaml
+jellyfin:   { url: http://jellyfin:8096, apiKey: ..., username: ..., readOnly: true, allowTranscode: false, allowSignIn: false }
+store:      { kind: duckdb, path: ./jellymind.duckdb }
+# store:    { kind: postgres, url: postgres://user:pass@host/db }
+ai:         { baseUrl: http://ai-host:4000/v1, apiKey: ... }   # one OpenAI-compatible server
+embeddings: { model: ..., dimensions: 1024, batchSize: 64 }
+llm:        { provider: openai-compatible, model: ... }        # optional
+# llm:      { provider: anthropic, model: claude-opus-5-6 }    # optional alternative
+stt:        { model: ... }                                     # optional
+```
+
+`embeddings`, `llm` and `stt` use the `ai` server unless one of them sets its own `baseUrl` and
+`apiKey`. During development these values come from `.env.local` and the files in `secrets/`
+(section 3.1).
+
+**The AI server.** One OpenAI-compatible endpoint serves all three AI jobs: the owner's LiteLLM
+proxy on the local network. JellyMind uses it like this:
+
+| Job | Route | Model setting |
+|---|---|---|
+| List what is available | `GET /v1/models` | — |
+| Embeddings | `POST /v1/embeddings` | `JELLYMIND_EMBEDDINGS_MODEL`, `JELLYMIND_EMBEDDINGS_DIMENSIONS` |
+| Prompt understanding | `POST /v1/chat/completions` | `JELLYMIND_LLM_MODEL` |
+| Speech-to-text | `POST /v1/audio/transcriptions` | `JELLYMIND_STT_MODEL` |
+
+- Only these inference routes are called. The proxy's administration routes (keys, models,
+  configuration) are never used, so JellyMind changes nothing on the AI server either.
+- Library text sent for embedding, prompts and audio go to this server and nowhere else, unless
+  the owner turns on a provider outside the network.
+- As of 2026-12-26 the server offers three model names (`coder`, `critic`, `fast`) that all
+  point at one chat model. It has no embeddings model and no speech-to-text model. The owner
+  needs to add an embeddings model before Phase 2 and a speech-to-text model before Phase 6.
+- `GET /v1/capabilities` reports which of the three jobs has a model configured, and the app
+  hides what is missing: without an embeddings model, search falls back to full-text only.
+- Tests and CI use a fake AI provider with deterministic embeddings and canned plans, since CI
+  cannot reach the local network. Evals run against the real AI server.
+
+### 4.9 Recommendations
+
+Built on the same embeddings as search. Full design in
+[design/design-plan.md](design/design-plan.md) section 5.
+
+- **Similar titles.** Nearest neighbours, re-ranked by shared people and genres, diversified.
+- **Taste profile.** A few interest points per user, computed from watch history, favourites and
+  "Not interested" marks.
+- **Library themes.** Spherical k-means over movie and series embeddings at two levels, named by
+  the LLM when one is configured and by distinctive genres and decade when not. Re-run weekly or
+  after a 5% library change, with clusters matched to the previous run so names stay stable.
+- **Favourites.** Used three ways. As taste: a favourite is the strongest positive signal and
+  does not fade. As intent: a title saved but not yet watched is something the viewer means to
+  watch, so it can be the hero and sits in a "From your list" row. As seeds: "Because you saved
+  *X*" rows, which give a new viewer a personal home page before there is any watch history.
+  Favourites kept on the device in read-only mode count too.
+- **Collections and playlists.** Rows for the viewer's playlists and for collections, and "Next
+  in *collection*" after finishing one of its titles. A title the viewer put in a playlist
+  themselves is a mild positive signal. Lists made by rules (SmartLists) are shown but not read
+  as taste, because the viewer did not pick their contents.
+- **Home composer.** Assembles and orders rows per user, attaches a reason to each, and enforces
+  limits on repeats across rows.
+
+## 5. Desktop app
+
+The full design is in [design/design-plan.md](design/design-plan.md), with the visual system in
+[design/DESIGN.md](design/DESIGN.md). In short: a familiar hero-and-rows streaming layout, with
+rows chosen and named for the viewer, genres as a first-class destination, and a dedicated
+Finish watching row for movies.
+
+**Prompt-first UI**
+
+- The prompt bar is home: always reachable (Cmd/Ctrl+K), hold a key to talk.
+- Below it is a canvas of shelves built from the plan. With an empty prompt: Continue Watching,
+  Next Up, Recently Added, and "because you watched X" from vector similarity.
+- The plan is visible as editable chips (genre, year range, unwatched). The model's reading of the
+  prompt can be seen and corrected without retyping.
+- Each result says why it matched (title, cast, overview, similar to X).
+- Commands act immediately, with an undo toast when the match was not certain.
+- The same prompt works inside the player: skip intro, change subtitles, what else is this actor in.
+- Every card and detail page has a save button; saved titles live in My list (section 3.4).
+- Collections and playlists from the server have their own pages. A playlist plays as a queue, in
+  order or shuffled, which is also how channel-style playlists play.
+- Classic library browsing stays available as a fallback.
+- Navigation is built on a focus model from day one, so the TV port is a restyle and not a rewrite.
+
+**Playback**
+
+- **The library is mostly DVD rips, which Chromium cannot play.** Counted on 2026-12-26:
+
+  | | Files | Play in Chromium as they are | Video is MPEG-2 |
+  |---|---|---|---|
+  | Movies | 358 | 0 | 348 |
+  | Episodes | 2,512 | 344, plus 113 HEVC where the machine supports it | 1,827 |
+
+- **So the app converts on the viewer's machine.** It reads the original file from Jellyfin (a
+  plain read) and runs ffmpeg locally, using the machine's hardware H.264 encoder and AAC audio.
+  The server converts nothing. Files Chromium can play go straight to `<video>`; when only the
+  audio is a problem, the video is copied untouched.
+- Proven on macOS (Apple silicon) in Phase 0 for MPEG-2, interlaced MPEG-2, VC-1, H.264 and
+  HEVC: under a second to first frame, from the start or midway, with at most one dropped frame.
+- ffmpeg reads through a loopback address inside the app, which checks the request against the
+  read-only guard and adds the credential, so the credential is never on a command line.
+- Seeking restarts ffmpeg at the new position. Still to do in Phase 1: a seek bar over the
+  converted stream, choice of audio track, a bundled ffmpeg build with a suitable licence, and
+  hardware encoders for Windows and Linux.
+- One sampled MP4 took 10 seconds to start when played directly. Phase 1 finds out why.
+- hls.js and server transcoding are used only when `allowTranscode` is on.
+- Text subtitles as tracks. Most subtitles here are DVD images, which ffmpeg draws into the
+  picture locally (not yet tested).
+- Trickplay thumbnails, media segment skip buttons, progress reporting.
+- An mpv backend for full direct play (HDR, passthrough audio, ASS subtitles) is an optional
+  Phase 7 item, for quality rather than to make files play.
+
+Core runs in an Electron utility process so indexing never stalls the UI.
+
+## 6. Phases
+
+Each phase ends in something usable. Phases 4, 5 and 6 need only Phase 2 and are independent of
+each other and of Phase 3.
+
+| # | Phase | Delivers | Done when |
+|---|---|---|---|
+| 0 | Foundations and spikes | Monorepo, CI, server configuration, the read-only guard and its spec test, the mock Jellyfin server with a small synthetic library for everything that writes, the fake AI provider for tests. Spikes (read-only against the live Jellyfin server, inference-only against the AI server): playback in Electron; DuckDB FTS + vectors in a packaged Electron build; WebSocket auth on 12.x; JSON-schema output from the AI server's chat model; the embeddings contract, once the AI server has an embeddings model | The spikes pass with zero non-allowlisted requests sent to the live server, and section 8 decisions are settled. The embeddings spike may carry over to the start of Phase 2 if the model is not there yet |
+| 1 | Desktop baseline | Login (password and Quick Connect), home with Finish watching, Continue watching and Recently added, genre hub and genre pages from Jellyfin data, favourites and My list, collection and playlist pages read from the server after the review in section 3.4, a play queue, detail pages, playback with subtitles, audio tracks, resume, progress reporting, the local overlay for read-only mode | Against the live server in read-only mode: a DVD-rip movie and an episode play end to end with seeking, converted locally where needed, and the request log shows reads only. Collections list and open with reads only, and so do playlists if a safe read exists. Against the mock: sign-in works, reported progress changes what Finish watching and Continue watching return, and saving a title changes My list |
+| 2 | Core with DuckDB | Contracts, store interface and conformance suite, DuckDB store, sync including collection membership, embedding pipeline, `/v1/search`, similar titles, embedded mode, eval harness with about 50 golden queries from a real library | Typed prompts return hybrid results in the app; More like this uses embeddings; benchmark gate on latency and relevance is met |
+| 3 | Postgres and remote mode | Postgres store, standalone server and Docker image, token auth, permission-filtered hydration, embedded/remote switch in settings | Both stores pass the conformance suite and score within tolerance on the eval set; a restricted user never sees a restricted item |
+| 4 | Recommendations and home | Taste profile, library clustering and naming, home row composer with reasons, rows built from favourites, collections and playlists, themes in the genre hub, Not interested | Held-out watch history and held-out favourites reappear in top picks at the target rate; every personalised row shows a reason; themes pass a human review |
+| 5 | Prompt intelligence | Fast-path grammar, QueryPlan, planner, refinement, plan chips, play/resume/next-up intents, favourites, collection and playlist filters, progressive results | Intent eval set passes its threshold; commands work without an LLM configured |
+| 6 | Voice | STT proxy, push to talk, vocabulary biasing, transcript correction, in-player voice commands | Spoken prompts for a test list of awkward titles resolve to the right items |
+| 7 | Desktop release | Packaging, signing, notarisation, auto-update, onboarding, settings, error and offline states, accessibility. Optional mpv backend | Signed installers for macOS, Windows and Linux |
+| 8 | Mobile | Expo app on shared packages, native player, platform speech, remote Core only | iOS and Android builds with search, voice and playback |
+| 9 | Fire TV | 10-foot UI with D-pad focus, Quick Connect login, native player, voice input approach, Appstore submission | Running on a real stick of each targeted OS |
+| 10 | Deeper AI (stretch) | Subtitle and scene search that jumps to the timestamp, model-generated mood tags per title, multiple servers | — |
+
+Mobile and Fire TV both require Phase 3, since they only work against a remote Core.
+
+**Testing throughout**
+
+- Store conformance suite: the same tests run against DuckDB and Postgres.
+- Tests that write run against the mock Jellyfin server (section 3.3), which validates every
+  request against the pinned Jellyfin OpenAPI spec. No real Jellyfin server is written to.
+- Read-only integration tests and the eval sets run locally against the configured live server.
+  CI cannot reach it, so CI runs everything against the mock and the fake AI provider.
+- `scripts/env-test.sh` checks the configured addresses and credentials with GET requests only.
+- The read-only guard has its own test against the full OpenAPI spec (section 3.2).
+- Relevance and intent eval sets, rerun on any change to ranking, prompts or embedding model.
+- Playwright end-to-end tests on the packaged desktop app.
+
+### 6.1 Phase 0 results
+
+| Item | Result |
+|---|---|
+| Read-only guard, spec test, mock server, fake AI provider, CI workflow | Built; all tests pass. The CI workflow has not run yet, as nothing is pushed |
+| Live read test (`pnpm live:smoke`) | Passes. Only GET requests sent. All posters and media files are safe to fetch |
+| WebSocket on 12.x | Connects with the API key |
+| Playback in Electron (`pnpm spike:playback`) | Works with local conversion, section 5. The window's own blocked requests never reached the mock |
+| DuckDB in a packaged Electron app (`pnpm spike:package`) | Works on macOS, in a utility process, with the full-text extension shipped in the app. On 10,000 items: text query 15 ms, exact scan of 1,024-dimension vectors 14 ms |
+| JSON-schema plans (`pnpm spike:planner`) | 8 of 8 valid, section 4.5. A small sample; Phase 5 has the real eval |
+| Embeddings contract | Waiting for an embeddings model on the AI server; needed by Phase 2 |
+
+## 7. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Fire TV is splitting into Vega OS (new sticks, React Native only, Appstore only) and Fire OS (existing sticks, Android) | React Native stack chosen for this reason. Decision gate at the start of Phase 9 on which OS ships first. Thin clients keep a second TV app affordable. |
+| Fire TV apps do not get the remote's microphone; Amazon routes it to Alexa | Spike in Phase 9. Candidates: voice dictation through the system keyboard, the phone app acting as microphone for the TV session, or Alexa Video Skills integration. Typed prompts always work. |
+| Chromium cannot play most of this library | The desktop app converts locally with ffmpeg (section 5). Mobile and Fire TV need their own check in Phases 8 and 9: a device that cannot decode MPEG-2 would need server transcoding, or conversion on the machine running Core. |
+| Jellyfin API changes between versions | Use the official SDK, pin a minimum server version, run read-only tests against the live server, and re-pin the mock's OpenAPI spec when the server is upgraded. |
+| The mock accepts a write the real server would handle differently | The mock validates against the real server's OpenAPI spec. Writes reach a real server only when the owner turns read-only mode off, and the first such run is watched. |
+| The AI server has no embeddings or speech-to-text model yet | Phases 0 and 1 need neither. Search falls back to full-text only until an embeddings model is added; voice waits for a speech-to-text model. |
+| Index leaks items a user should not see | Results always pass through Jellyfin with the caller's token. Explicit test with a restricted user. |
+| Reading collections or playlists makes the server write | No such request is sent until its path through the 12.4 source has been reviewed; the type-only query that is already known to be unsafe gets refused by the guard first (section 3.4) |
+| SmartLists is not installed, or changes how it names lists | Nothing depends on the plugin. Its lists are ordinary playlists and collections; only the "Smart" tag would be lost |
+| A private playlist reaches another viewer | Playlists and favourites stay out of the shared index and are read per viewer from Jellyfin |
+| DuckDB limits: FTS rebuilds, single writer, experimental vector index | Rebuild after sync batches, Core owns the file, exact scan first with a benchmark gate. |
+| Embedding model changes invalidate vectors | Model fingerprint stored; change triggers a resumable re-embed. |
+| LLM adds latency and could send prompts off the network | Optional, never blocks first results, fast path and heuristics cover the basics. The default LLM is the owner's AI server on the local network; an outside provider is opt-in. |
+| Development or a test writes to the live Jellyfin server | Read-only mode on by default, enforced by an allowlist in the single Jellyfin client, a network-level block in Electron, a spec-driven test, and everything that writes confined to the mock (sections 3.2 and 3.3). |
+| Native modules in Electron packaging; React Native in a pnpm monorepo | Both proven in Phase 0 and early Phase 8 before feature work depends on them. |
+
+## 8. Decisions
+
+| # | Question | Assumed until told otherwise |
+|---|---|---|
+| 1 | Which embeddings API, model and dimension? | API settled: the owner's AI server, `/v1/embeddings`. Still open: the server has no embeddings model yet. One must be added, and its name and dimension set in config, before Phase 2 |
+| 2 | Does "same box" mean the desktop machine, the Jellyfin server, or both? | Both: embedded in the desktop app, or Core beside Jellyfin with a DuckDB file |
+| 3 | Is an LLM allowed for prompt understanding, and which one? | Yes, optional. Default: a chat model on the owner's AI server, so prompts stay on the local network. Still open: which of its model names to use. Claude through the Anthropic API is an opt-in alternative |
+| 4 | Which speech-to-text endpoint? | The owner's AI server, `/v1/audio/transcriptions`. Still open: it has no speech-to-text model yet; needed before Phase 6 |
+| 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | Fire OS first, Vega second |
+| 6 | Electron or Tauri for desktop? | Electron |
+| 7 | Minimum Jellyfin version? | 12.x only |
+| 8 | In read-only mode, may the live server be asked to transcode? | No. The desktop app reads the original file and converts it locally |
+| 9 | In read-only mode, how does development authenticate? | Settled: an API key the owner created by hand, plus the username to read as. The sign-in routes are not called on the live server |
+| 10 | Should the packaged app start in read-only mode? | Yes, until you turn it off in settings |
+| 11 | How are features and tests that write exercised? | Settled: against the mock Jellyfin server (section 3.3). No real Jellyfin server is written to, and no throwaway Jellyfin container is used |
+| 12 | How does the desktop app play files Chromium cannot? | Local conversion with ffmpeg, proven in Phase 0. The alternative is an embedded mpv player: better quality and no conversion, but harder to place inside an Electron window |
+| 13 | Collections and playlists: use what the server has, or make them in JellyMind? | Use what the server has, including everything SmartLists produces. JellyMind creates none (section 3.4) |
+| 14 | If making lists in JellyMind is wanted later, where do they live? | Open, and nothing is built until it is answered. Real Jellyfin playlists are visible in every app but add content to the server; lists kept by JellyMind change nothing on the server but exist only in JellyMind |
+| 15 | Do titles saved in JellyMind become Jellyfin favourites? | Yes once read-only mode is off, so they appear in other Jellyfin apps. While it is on they stay on this device |
+
+## 9. References
+
+- Jellyfin docs: https://jellyfin.org/docs/
+- Jellyfin OpenAPI spec (stable, 12.4.0): https://api.jellyfin.org/openapi/jellyfin-openapi-stable.json
+- Jellyfin codec support: https://jellyfin.org/docs/general/clients/codec-support/
+- Jellyfin TypeScript SDK: https://github.com/jellyfin/jellyfin-sdk-typescript
+- SmartLists plugin: https://github.com/jyourstone/jellyfin-smartlists-plugin and https://jellyfin-smartplaylist-plugin.pages.dev/
+- Vega OS on all future Fire TV Sticks: https://www.aftvnews.com/amazon-confirms-all-future-fire-tv-sticks-will-run-vega-os-no-more-android-or-sideloading-on-new-models/
+- Amazon developer year in review (Vega OS 2.0): https://developer.amazon.com/apps-and-games/blogs/2026/12/2026-year-in-review
+- Fire TV search and voice: https://developer.amazon.com/docs/fire-tv/implementing-search.html
+- DuckDB vector search extension: https://duckdb.org/docs/2.0/core_extensions/vss

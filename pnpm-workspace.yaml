@@ -1,0 +1,9 @@
+packages:
+  - packages/*
+  - apps/*
+  - spikes
+  - spikes/desktop
+
+# Refuse releases younger than the minimum age instead of quietly exempting them.
+minimumReleaseAge: 4320
+minimumReleaseAgeStrict: true

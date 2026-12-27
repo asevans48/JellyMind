@@ -1,0 +1,8 @@
+{
+  "name": "@jellymind/jellyfin",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./policy": "./src/policy.ts", "./spec": "./src/spec.ts" },
+  "dependencies": { "@jellyfin/sdk": "1.0.2", "@jellymind/contracts": "workspace:*", "axios": "1.23.0" }
+}

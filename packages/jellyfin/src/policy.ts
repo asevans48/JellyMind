@@ -1,0 +1,247 @@
+/**
+ * The one place that decides whether a request may be sent to a Jellyfin server.
+ *
+ * Default deny. A GET is not automatically safe: the Jellyfin 12.4 source was read route by
+ * route, and several GETs write. Each exclusion below that matters says why. Re-review this
+ * file against the server source before raising REVIEWED_VERSION.
+ *
+ * Pure, with no imports, so the Electron request filter applies exactly the same rules.
+ */
+
+export const REVIEWED_VERSION = '12.4';
+
+export interface PolicyMode {
+  readOnly: boolean;
+  allowTranscode: boolean;
+  allowSignIn: boolean;
+}
+
+/** Media and images found safe to fetch, from item data already read. See approvals.ts. */
+export interface Approvals {
+  directPlay(itemId: string, mediaSourceId: string): boolean;
+  image(itemId: string, imageType: string, tag: string): boolean;
+}
+
+export interface PolicyRequest {
+  method: string;
+  /** Path relative to the server's base URL, with the query string. */
+  url: string;
+  body?: unknown;
+}
+
+export type Decision = { allowed: true; rule: string } | { allowed: false; reason: string };
+
+type Group = 'read' | 'sign-in' | 'playback-info' | 'transcode' | 'report' | 'user-data';
+type Params = Record<string, string>;
+type Check = (ctx: {
+  params: Params;
+  query: Query;
+  body: unknown;
+  approvals: Approvals | undefined;
+}) => string | undefined;
+
+interface Rule {
+  method: string;
+  template: string;
+  group: Group;
+  check?: Check;
+}
+
+const ID = '[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+/** Parameters match narrow shapes, so `/Items/{itemId}` can never swallow `/Items/Counts`. */
+const SHAPES: Record<string, string> = {
+  itemId: ID, userId: ID, seriesId: ID, routeItemId: ID, mediaSourceId: ID, routeMediaSourceId: ID,
+  imageType: '[a-z]+', index: '\\d+', imageIndex: '\\d+', routeIndex: '\\d+', width: '\\d+',
+  routeFormat: 'vtt|srt|ass|ssa|js',
+};
+
+class Query {
+  readonly #values = new Map<string, string[]>();
+  constructor(search: string) {
+    // ASP.NET treats query names case-insensitively, so the check has to as well.
+    for (const [k, v] of new URLSearchParams(search)) {
+      const key = k.toLowerCase();
+      this.#values.set(key, [...(this.#values.get(key) ?? []), v]);
+    }
+  }
+  /** The value, only when the parameter appears exactly once. */
+  one(name: string): string | undefined {
+    const v = this.#values.get(name.toLowerCase());
+    return v?.length === 1 && v[0] ? v[0] : undefined;
+  }
+  has(name: string): boolean {
+    return this.#values.has(name.toLowerCase());
+  }
+  keys(): string[] {
+    return [...this.#values.keys()];
+  }
+}
+
+const isId = (v: string | undefined) => v !== undefined && new RegExp(`^(?:${ID})$`, 'i').test(v);
+
+/**
+ * A recursive user query with no parent makes the server build the user's views, which can
+ * create and refresh view items (LibraryManager.AddUserToQuery). Scoping to a library avoids it.
+ */
+const scoped: Check = ({ query }) =>
+  isId(query.one('parentId')) ? undefined : 'needs a single parentId, or the server may create view items';
+
+const items: Check = ({ query, ...rest }) => {
+  // Filtering by studio or artist name creates that studio or artist if it does not exist.
+  for (const name of ['studios', 'artists']) {
+    if (query.has(name)) return `the ${name} filter can create items on the server`;
+  }
+  if (query.has('ids')) {
+    const ids = query.one('ids')?.split(',') ?? [];
+    return ids.length > 0 && ids.every(isId) ? undefined : 'ids must be one comma-separated list of item ids';
+  }
+  return scoped({ query, ...rest });
+};
+
+const nextUp: Check = (ctx) => (isId(ctx.query.one('seriesId')) ? undefined : scoped(ctx));
+
+/**
+ * `static=true` still starts ffmpeg for DVD and Blu-ray folders, so the item must be vetted too.
+ * Only known parameters pass, so nothing can switch the request into a conversion.
+ */
+const directPlay: Check = ({ params, query, approvals }) => {
+  if (query.one('static')?.toLowerCase() !== 'true') return 'only static=true streams are direct play';
+  const extra = query.keys().filter((k) => !['static', 'mediasourceid', 'tag'].includes(k));
+  if (extra.length) return `unexpected stream parameters: ${extra.join(', ')}`;
+  const source = query.one('mediaSourceId');
+  if (!source || !approvals?.directPlay(params['itemId'] ?? '', source)) {
+    return 'this media source has not been vetted for direct play';
+  }
+  return undefined;
+};
+
+/** Reading a subtitle probes, and refreshes, items with no known video stream. */
+const subtitle: Check = ({ params, approvals }) =>
+  approvals?.directPlay(params['routeItemId'] ?? '', params['routeMediaSourceId'] ?? '')
+    ? undefined
+    : 'this media source has not been vetted for direct play';
+
+/** Fetching an image that is still a remote URL downloads it and saves it to the item. */
+const image: Check = ({ params, query, approvals }) => {
+  const tag = query.one('tag');
+  return tag && approvals?.image(params['itemId'] ?? '', params['imageType'] ?? '', tag)
+    ? undefined
+    : 'this image has not been vetted as stored on the server';
+};
+
+const playbackInfo: Check = ({ query, body }) => {
+  const b = body as { AutoOpenLiveStream?: unknown } | null | undefined;
+  if (typeof b !== 'object' || b === null || b.AutoOpenLiveStream !== false) {
+    return 'AutoOpenLiveStream must be false';
+  }
+  return query.has('autoOpenLiveStream') ? 'autoOpenLiveStream must not be in the query' : undefined;
+};
+
+const read = (template: string, check?: Check): Rule => ({ method: 'GET', template, group: 'read', check });
+
+export const RULES: readonly Rule[] = [
+  read('/System/Info/Public'),
+  read('/Users'),
+  read('/Users/Me'),
+  read('/Users/{userId}'),
+  read('/QuickConnect/Enabled'),
+  // Library list. Used instead of /UserViews, which can create view items.
+  read('/Library/VirtualFolders'),
+  // Item details come from /Items?ids=. /Items/{itemId} refreshes people on demand.
+  read('/Items', items),
+  read('/UserItems/Resume', scoped),
+  read('/Shows/NextUp', nextUp),
+  // The list only. /Genres/{genreName} creates the genre when the name is unknown.
+  read('/Genres', scoped),
+  read('/MediaSegments/{itemId}'),
+  // Not /Items/{itemId}/Images, which rewrites the item's image records.
+  read('/Items/{itemId}/Images/{imageType}', image),
+  read('/Items/{itemId}/Images/{imageType}/{imageIndex}', image),
+  read('/Videos/{itemId}/Trickplay/{width}/{index}.jpg'),
+  read('/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/Stream.{routeFormat}', subtitle),
+  read('/Videos/{itemId}/stream', directPlay),
+
+  { method: 'POST', template: '/Users/AuthenticateByName', group: 'sign-in' },
+  { method: 'POST', template: '/QuickConnect/Initiate', group: 'sign-in' },
+  { method: 'GET', template: '/QuickConnect/Connect', group: 'sign-in' },
+  { method: 'POST', template: '/Users/AuthenticateWithQuickConnect', group: 'sign-in' },
+
+  // A query in intent, but it forces a metadata refresh on items with no probed video stream.
+  { method: 'POST', template: '/Items/{itemId}/PlaybackInfo', group: 'playback-info', check: playbackInfo },
+
+  { method: 'POST', template: '/Sessions/Playing', group: 'report' },
+  { method: 'POST', template: '/Sessions/Playing/Progress', group: 'report' },
+  { method: 'POST', template: '/Sessions/Playing/Stopped', group: 'report' },
+
+  { method: 'POST', template: '/UserPlayedItems/{itemId}', group: 'user-data' },
+  { method: 'DELETE', template: '/UserPlayedItems/{itemId}', group: 'user-data' },
+  { method: 'POST', template: '/UserFavoriteItems/{itemId}', group: 'user-data' },
+  { method: 'DELETE', template: '/UserFavoriteItems/{itemId}', group: 'user-data' },
+  { method: 'POST', template: '/UserItems/{itemId}/Rating', group: 'user-data' },
+  { method: 'DELETE', template: '/UserItems/{itemId}/Rating', group: 'user-data' },
+];
+
+const compiled = RULES.map((rule) => {
+  const names: string[] = [];
+  const source = rule.template
+    .split(/(\{\w+\})/)
+    .map((part) => {
+      const name = /^\{(\w+)\}$/.exec(part)?.[1];
+      if (!name) return part.replace(/[.]/g, '\\.');
+      const shape = SHAPES[name];
+      if (!shape) throw new Error(`No shape for path parameter ${name}`);
+      names.push(name);
+      return `(${shape})`;
+    })
+    .join('');
+  return { rule, names, pattern: new RegExp(`^${source}$`, 'i') };
+});
+
+function groupAllowed(group: Group, mode: PolicyMode): boolean {
+  switch (group) {
+    case 'read':
+      return true;
+    case 'sign-in':
+      return !mode.readOnly || mode.allowSignIn;
+    case 'playback-info':
+    case 'transcode':
+      return mode.allowTranscode;
+    case 'report':
+    case 'user-data':
+      return !mode.readOnly;
+  }
+}
+
+const HLS = /^\/(?:videos|audio)\/[0-9a-f-]{32,36}\/(?:master\.m3u8|main\.m3u8|live\.m3u8|stream(?:\.\w+)?|hls1\/[\w-]+\/[\w-]+\.\w+)$/i;
+
+export function decide(request: PolicyRequest, mode: PolicyMode, approvals?: Approvals): Decision {
+  const deny = (reason: string): Decision => ({ allowed: false, reason });
+  const method = request.method.toUpperCase();
+  const cut = request.url.indexOf('?');
+  const path = cut < 0 ? request.url : request.url.slice(0, cut);
+  const search = cut < 0 ? '' : request.url.slice(cut + 1);
+
+  // Refuse anything the server could read differently than this check does.
+  if (!path.startsWith('/') || /[%\\#;]|\/\/|\/\.{1,2}(?:\/|$)/.test(path)) return deny('ambiguous path');
+
+  const query = new Query(search);
+  let blocked: string | undefined;
+  for (const { rule, names, pattern } of compiled) {
+    if (rule.method !== method) continue;
+    const match = pattern.exec(path);
+    if (!match) continue;
+    if (!groupAllowed(rule.group, mode)) {
+      blocked = `${rule.group} requests are off in this mode`;
+      continue;
+    }
+    const params = Object.fromEntries(names.map((n, i) => [n, match[i + 1] ?? '']));
+    const problem = rule.check?.({ params, query, body: request.body, approvals });
+    if (problem === undefined) return { allowed: true, rule: `${method} ${rule.template}` };
+    blocked = problem;
+  }
+  // Playlist and segment routes are not in the spec; they come from the server's TranscodingUrl.
+  if (method === 'GET' && groupAllowed('transcode', mode) && HLS.test(path)) {
+    return { allowed: true, rule: 'GET transcode' };
+  }
+  return deny(blocked ?? 'not on the allowlist');
+}

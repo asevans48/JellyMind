@@ -1,0 +1,12 @@
+{
+  "name": "@jellymind/spikes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@jellymind/ai": "workspace:*",
+    "@jellymind/contracts": "workspace:*",
+    "@jellymind/jellyfin": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,111 @@
+import { z } from 'zod';
+
+const flag = (fallback: boolean) =>
+  z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? fallback : v === 'true'));
+
+const httpUrl = z
+  .url({ protocol: /^https?$/ })
+  .refine((u) => !new URL(u).username && !new URL(u).password, 'must not contain credentials')
+  .transform((u) => u.replace(/\/+$/, ''));
+
+const EnvSchema = z.object({
+  JELLYMIND_JELLYFIN_URL: httpUrl,
+  JELLYMIND_JELLYFIN_API_KEY: z.string().optional(),
+  JELLYMIND_JELLYFIN_USERNAME: z.string().optional(),
+  JELLYMIND_JELLYFIN_USER_ID: z.string().optional(),
+  JELLYMIND_JELLYFIN_PASSWORD: z.string().optional(),
+  // Anything other than a deliberate "false" keeps the server read-only.
+  JELLYMIND_JELLYFIN_READ_ONLY: flag(true),
+  JELLYMIND_JELLYFIN_ALLOW_TRANSCODE: flag(false),
+  JELLYMIND_JELLYFIN_ALLOW_SIGN_IN: flag(false),
+  JELLYMIND_AI_BASE_URL: httpUrl.optional(),
+  JELLYMIND_AI_API_KEY: z.string().optional(),
+  JELLYMIND_EMBEDDINGS_MODEL: z.string().optional(),
+  JELLYMIND_EMBEDDINGS_DIMENSIONS: z.coerce.number().int().positive().optional(),
+  JELLYMIND_LLM_MODEL: z.string().optional(),
+  JELLYMIND_STT_MODEL: z.string().optional(),
+});
+
+export interface JellyfinConfig {
+  url: string;
+  apiKey?: string;
+  username?: string;
+  userId?: string;
+  password?: string;
+  readOnly: boolean;
+  allowTranscode: boolean;
+  allowSignIn: boolean;
+}
+
+export interface AiConfig {
+  baseUrl: string;
+  apiKey?: string;
+  embeddings?: { model: string; dimensions?: number };
+  llm?: { model: string };
+  stt?: { model: string };
+}
+
+export interface AppConfig {
+  jellyfin: JellyfinConfig;
+  ai?: AiConfig;
+  /** Problems worth showing. Never contains a credential. */
+  warnings: string[];
+}
+
+export class ConfigError extends Error {
+  override name = 'ConfigError';
+}
+
+const JELLYFIN_ID = /^[0-9a-f]{32}$/i;
+
+/** Build the configuration from environment variables. Error text names keys, never values. */
+export function loadConfig(env: Record<string, string | undefined>): AppConfig {
+  const present = Object.fromEntries(
+    Object.keys(EnvSchema.shape).flatMap((k) => (env[k] ? [[k, env[k]]] : [])),
+  );
+  const parsed = EnvSchema.safeParse(present);
+  if (!parsed.success) {
+    const keys = [...new Set(parsed.error.issues.map((i) => String(i.path[0])))];
+    throw new ConfigError(`Missing or invalid settings: ${keys.join(', ')}`);
+  }
+  const e = parsed.data;
+  const warnings: string[] = [];
+
+  let userId = e.JELLYMIND_JELLYFIN_USER_ID?.replaceAll('-', '').toLowerCase();
+  if (userId && !JELLYFIN_ID.test(userId)) {
+    if (!e.JELLYMIND_JELLYFIN_USERNAME) {
+      throw new ConfigError('JELLYMIND_JELLYFIN_USER_ID is not a Jellyfin id, and no username is set');
+    }
+    warnings.push('JELLYMIND_JELLYFIN_USER_ID is not a Jellyfin id; using the username instead');
+    userId = undefined;
+  }
+
+  return {
+    jellyfin: {
+      url: e.JELLYMIND_JELLYFIN_URL,
+      apiKey: e.JELLYMIND_JELLYFIN_API_KEY,
+      username: e.JELLYMIND_JELLYFIN_USERNAME,
+      userId,
+      // The password is dropped unless sign-in was deliberately allowed.
+      password: e.JELLYMIND_JELLYFIN_ALLOW_SIGN_IN ? e.JELLYMIND_JELLYFIN_PASSWORD : undefined,
+      readOnly: e.JELLYMIND_JELLYFIN_READ_ONLY,
+      allowTranscode: e.JELLYMIND_JELLYFIN_ALLOW_TRANSCODE,
+      allowSignIn: e.JELLYMIND_JELLYFIN_ALLOW_SIGN_IN,
+    },
+    ai: e.JELLYMIND_AI_BASE_URL
+      ? {
+          baseUrl: e.JELLYMIND_AI_BASE_URL,
+          apiKey: e.JELLYMIND_AI_API_KEY,
+          embeddings: e.JELLYMIND_EMBEDDINGS_MODEL
+            ? { model: e.JELLYMIND_EMBEDDINGS_MODEL, dimensions: e.JELLYMIND_EMBEDDINGS_DIMENSIONS }
+            : undefined,
+          llm: e.JELLYMIND_LLM_MODEL ? { model: e.JELLYMIND_LLM_MODEL } : undefined,
+          stt: e.JELLYMIND_STT_MODEL ? { model: e.JELLYMIND_STT_MODEL } : undefined,
+        }
+      : undefined,
+    warnings,
+  };
+}

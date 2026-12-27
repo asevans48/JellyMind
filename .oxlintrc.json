@@ -1,0 +1,14 @@
+{
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "ignorePatterns": ["docs/**", "**/dist/**", "**/out/**"],
+  "rules": {
+    "unicorn/consistent-function-scoping": "off",
+    "no-restricted-imports": ["error", {
+      "paths": [{ "name": "axios", "message": "Jellyfin requests go through @jellymind/jellyfin (PLAN 3.2)." }],
+      "patterns": [{ "group": ["@jellyfin/sdk", "@jellyfin/sdk/*"], "message": "Only packages/jellyfin may use the Jellyfin SDK (PLAN 3.2)." }]
+    }]
+  },
+  "overrides": [
+    { "files": ["packages/jellyfin/**"], "rules": { "no-restricted-imports": "off" } }
+  ]
+}

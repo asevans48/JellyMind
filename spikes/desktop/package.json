@@ -1,0 +1,16 @@
+{
+  "name": "@jellymind/spike-desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@duckdb/node-api": "2.0.1-r.2",
+    "@jellymind/contracts": "workspace:*",
+    "@jellymind/jellyfin": "workspace:*",
+    "@jellymind/jellyfin-mock": "workspace:*"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.2"
+  }
+}
