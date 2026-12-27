@@ -46,8 +46,9 @@ const toTheEnd = async () => {
 const connectReadOnly = async () => {
   await page.getByLabel('Server address').fill(mock.url);
   await page.getByLabel('Username').fill('demo');
-  await page.getByLabel('API key').fill('mock-api-key');
-  await button('Connect').click();
+  await page.getByText('API key, for playlists').click();
+  await page.getByLabel('API key', { exact: true }).fill('mock-api-key');
+  await button('Sign in').click();
 };
 const writes = (route: string) => mock.writes.filter((r) => r.route === route);
 
@@ -56,8 +57,9 @@ try {
   await step('a wrong username is explained, and an address needs no http', async () => {
     await page.getByLabel('Server address').fill(mock.url.replace('http://', ''));
     await page.getByLabel('Username').fill('nobody');
-    await page.getByLabel('API key').fill('mock-api-key');
-    await button('Connect').click();
+    await page.getByText('API key, for playlists').click();
+    await page.getByLabel('API key', { exact: true }).fill('mock-api-key');
+    await button('Sign in').click();
     await page.getByRole('alert').filter({ hasText: 'not a user on this server' }).waitFor();
     assert.equal(await page.getByLabel('Username').inputValue(), 'nobody');
   });
@@ -69,6 +71,10 @@ try {
     await page.getByLabel('Password').fill('wrong');
     await button('Sign in').click();
     await page.getByRole('alert').filter({ hasText: 'did not accept' }).waitFor();
+    await page.getByLabel('API key', { exact: true }).fill('wrong-key');
+    await button('Sign in').click();
+    await page.getByRole('alert').filter({ hasText: 'did not accept that API key' }).waitFor();
+    await page.getByLabel('API key', { exact: true }).fill('');
   });
   await step('Quick Connect signs in', async () => {
     await button('Use Quick Connect').click();
@@ -78,7 +84,7 @@ try {
   });
   await step('disconnecting, then a password sign-in', async () => {
     await button('Settings').click();
-    await button('Disconnect').click();
+    await button('Sign out').click();
     await page.getByLabel('Server address').fill(mock.url);
     await page.getByLabel('Username').fill('demo');
     await page.getByRole('switch').click();
@@ -187,15 +193,44 @@ try {
     await shot('collection');
     await tab('My list');
     await page.getByRole('radio', { name: /Playlists/ }).click();
-    await page.getByText('Playlists can only be read when').waitFor();
+    await page.getByText('Add an API key in Settings').waitFor();
+  });
+  await step('an API key added in Settings lists the playlists', async () => {
+    await button('Settings').click();
+    await button('Add an API key').click();
+    await page.getByLabel('API key', { exact: true }).fill('wrong-key');
+    await button('Save key').click();
+    await page.getByRole('alert').filter({ hasText: 'did not accept that API key' }).waitFor();
+    await page.getByLabel('API key', { exact: true }).fill('mock-api-key');
+    await button('Save key').click();
+    await button('Change API key').waitFor();
+    await shot('server-settings');
+    await tab('My list');
+    await page.getByRole('radio', { name: /Playlists/ }).click();
+    await page.locator('.tiles .tile').first().waitFor();
   });
   all.push(...problems);
   await app.close();
   await step('reopening remembers the sign-in', async () => {
     ({ app, page, problems } = await launch({}, data));
     await page.locator('.hero h1').waitFor();
+    await tab('My list');
+    await page.getByRole('radio', { name: /Playlists/ }).click();
+    await page.locator('.tiles .tile').first().waitFor();
     await button('Settings').click();
-    await button('Disconnect').click();
+    await button('Sign out').click();
+  });
+  await step('without "Remember me", closing the app signs out', async () => {
+    await page.getByLabel('Server address').fill(mock.url);
+    await page.getByLabel('Username').fill('demo');
+    await page.getByLabel('Password').fill('demo');
+    await page.getByLabel('Remember me').click();
+    await button('Sign in').click();
+    await page.locator('.hero h1').waitFor();
+    all.push(...problems);
+    await app.close();
+    ({ app, page, problems } = await launch({}, data));
+    await page.getByLabel('Server address').waitFor();
   });
   }
   if (part === 'read-only' || part === 'all') {

@@ -3,14 +3,23 @@ import type { Card, Cue, HomeParts, Library, ListCard } from '@jellymind/app-log
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
-  | { phase: 'connect'; url: string; username?: string; problem?: string }
+  /** `again`: there is a saved connection that can be tried once more. */
+  | { phase: 'connect'; url: string; username?: string; problem?: string; again?: boolean }
   | { phase: 'loading' }
-  | { phase: 'ready'; user: string; server: string; version: string; readOnly: boolean; fromEnvironment: boolean; warnings: string[]; localChanges: number }
+  | { phase: 'ready'; user: string; server: string; version: string; readOnly: boolean; fromEnvironment: boolean; warnings: string[]; localChanges: number; remembered: boolean; hasApiKey: boolean }
   | { phase: 'error'; message: string };
 
-export type ConnectRequest =
-  | { url: string; readOnly: true; username: string; apiKey: string }
-  | { url: string; readOnly: false; username: string; password: string };
+export interface ConnectOptions {
+  url: string;
+  /** Nothing about the library is changed on the server. */
+  readOnly: boolean;
+  /** Kept in this device's keychain. Otherwise it lasts until the app closes. */
+  remember: boolean;
+  /** Lists the viewer's playlists, which a sign-in alone cannot. */
+  apiKey?: string;
+}
+/** Without a password but with an API key, a read-only connection uses the key alone and signs in to nothing. */
+export type ConnectRequest = ConnectOptions & { username: string; password: string };
 
 export interface Person { name: string; role: string; photo?: string }
 export interface Details {
@@ -95,8 +104,10 @@ export interface Api {
   /** Tries the configured or saved connection again. */
   retry(): Promise<void>;
   connect(request: ConnectRequest): Promise<void>;
-  quickConnect(url: string): Promise<{ code: string }>;
+  quickConnect(options: ConnectOptions): Promise<{ code: string }>;
   signOut(): Promise<void>;
+  /** Adds an API key to a sign-in, or takes it away. */
+  setApiKey(key: string | undefined): Promise<void>;
   library(): Promise<Library>;
   details(id: string): Promise<Details>;
   listItems(id: string): Promise<Card[]>;
@@ -139,6 +150,6 @@ export interface Api {
   onCues(f: (key: string, run: number, cues: Cue[]) => void): () => void;
 }
 export const CALLS = [
-  'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
+  'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
   'clearPosition', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];

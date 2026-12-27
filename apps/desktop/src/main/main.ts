@@ -39,7 +39,7 @@ function explain(e: unknown): string {
   return err.message ?? 'Something went wrong';
 }
 
-interface Saved { url: string; userId: string; username: string; token: string; readOnly: boolean }
+interface Saved { url: string; userId: string; username: string; token: string; readOnly: boolean; /** Beside a sign-in, to list playlists. */ apiKey?: string }
 const saved = {
   read(): Saved | undefined {
     try {
@@ -126,6 +126,8 @@ interface Connected {
   openIndex(server: string | undefined): Index;
   tryServer(server: string): Promise<void>;
   playing: Map<string, { itemId: string; duration: number }>;
+  /** Missing when the connection comes from the settings files. */
+  saved?: (Saved & { remembered: boolean }) | undefined;
   stop(): void;
 }
 let connected: Connected | undefined;
@@ -165,7 +167,7 @@ function chosenAi(): AppConfig['ai'] {
 /** A key is only ever sent to the address it was given for. */
 const keyFor = (url: string, key: string | undefined) => key ?? (savedAi.read()?.url === url ? savedAi.read()?.key : undefined);
 
-async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[]): Promise<void> {
+async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[], kept?: Connected['saved']): Promise<void> {
   // Details that are wrong are found out here, while the form is still on the screen.
   const { version, userId } = await client.connect();
   const info = await client.serverInfo();
@@ -205,7 +207,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
   }, () => library.indexItems(), changed, () => send('home-changed'));
   connected = {
-    client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(),
+    client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
     stop: () => {
       clearTimeout(timer);
       unwatch();
@@ -216,7 +218,9 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const ready = () =>
     setStatus({
       phase: 'ready', user: username, server: info.ServerName ?? 'Jellyfin', version, readOnly: client.mode.readOnly,
-      fromEnvironment, warnings, localChanges: library.localChanges,
+      fromEnvironment, warnings, localChanges: library.localChanges, remembered: kept?.remembered ?? false,
+      // A key that is the whole connection is not one that can be taken away.
+      hasApiKey: fromEnvironment || !!kept?.apiKey || client.usesApiKey,
     });
   ready();
 }
@@ -233,13 +237,15 @@ async function startup(): Promise<void> {
     const s = saved.read();
     if (s && (!url || s.url === url)) {
       url = s.url;
-      const { token, ...rest } = s;
-      return await begin(makeClient({ ...rest, apiKey: token, allowTranscode: false, allowSignIn: false }), s.username, false, []);
+      const client = makeClient({ url: s.url, userId: s.userId, username: s.username, readOnly: s.readOnly, apiKey: s.token, allowTranscode: false, allowSignIn: false });
+      // Without playlists is better than not at all, so a key that no longer works is not a reason to stop.
+      const warnings = s.apiKey ? (await client.useApiKey(s.apiKey).catch(() => false)) ? [] : ['The server did not accept the saved API key, so your playlists are missing. You can change it below.'] : [];
+      return await begin(client, s.username, false, warnings, { ...s, remembered: true });
     }
     setStatus({ phase: 'connect', url });
   } catch (e) {
     if (url && process.env['JELLYMIND_JELLYFIN_API_KEY']) setStatus({ phase: 'error', message: explain(e) });
-    else setStatus({ phase: 'connect', url, problem: explain(e) });
+    else setStatus({ phase: 'connect', url, ...(saved.read() ? { again: true, username: saved.read()?.username ?? '' } : {}), problem: explain(e) });
   }
 }
 
@@ -262,22 +268,34 @@ function moveIndex(c: Connected, server: string | undefined): void {
 }
 const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
 const Text = z.string().trim().min(1).max(500);
-const Connect = z.discriminatedUnion('readOnly', [
-  z.object({ readOnly: z.literal(true), url: Url, username: Text, apiKey: Text }),
-  z.object({ readOnly: z.literal(false), url: Url, username: Text, password: z.string().max(500) }),
-]);
-const signInConfig = (url: string): JellyfinConfig => {
+const ConnectOptionsSchema = z.object({ url: Url, readOnly: z.boolean(), remember: z.boolean(), apiKey: Key });
+const Connect = ConnectOptionsSchema.extend({ username: Text, password: z.string().max(500) });
+type Options = z.output<typeof ConnectOptionsSchema>;
+const signInConfig = ({ url, readOnly }: Options): JellyfinConfig => {
   // A server the environment marks read-only is never signed in to, whatever the window asks.
   const env = process.env['JELLYMIND_JELLYFIN_URL'] ? loadConfig(process.env).jellyfin : undefined;
   if (env?.readOnly && new URL(env.url).host === new URL(url).host) {
-    throw new Friendly('This server is set to read-only, so JellyMind will not sign in to it. Use an API key.');
+    throw new Friendly('This server is set to read-only in your settings files, so JellyMind will not sign in to it. Leave the password empty and use an API key.');
   }
-  return { url, readOnly: false, allowTranscode: false, allowSignIn: true };
+  return { url, readOnly, allowTranscode: false, allowSignIn: true };
 };
 
-async function finishSignIn(client: JellyfinClient, username: string): Promise<void> {
-  await begin(client, username, false, []);
-  saved.write({ url: client.baseUrl, userId: client.userId, username, token: client.accessToken, readOnly: false });
+async function listWith(client: JellyfinClient, key: string | undefined): Promise<void> {
+  if (!(await client.useApiKey(key))) throw new Friendly('The server did not accept that API key');
+}
+/** Opens the library and keeps the connection, if asked to. The password is never kept. */
+async function finish(client: JellyfinClient, username: string, o: Options, extra?: string): Promise<void> {
+  const now: Saved = { url: client.baseUrl, userId: client.userId, username, token: client.accessToken, readOnly: o.readOnly, ...(extra ? { apiKey: extra } : {}) };
+  await begin(client, username, false, [], { ...now, remembered: o.remember && safeStorage.isEncryptionAvailable() });
+  if (o.remember) saved.write(now);
+  else saved.forget();
+}
+/** A client for signing in, once the server and the API key are known to be good, so a mistake leaves no session behind. */
+async function readyToSignIn(o: Options): Promise<JellyfinClient> {
+  const client = makeClient(signInConfig(o));
+  await client.checkVersion();
+  await listWith(client, o.apiKey);
+  return client;
 }
 
 const Prompt = z.string().trim().max(500);
@@ -290,18 +308,17 @@ const handlers: Handlers = {
   retry: () => startup(),
   connect: async (input) => {
     const parsed = Connect.safeParse(input);
-    if (!parsed.success) throw new Friendly('Fill in the server address, username and the other field');
+    if (!parsed.success) throw new Friendly('Fill in the server address and your username');
     const r = parsed.data;
     try {
-      if (r.readOnly) {
+      if (r.readOnly && !r.password && r.apiKey) {
         const client = makeClient({ url: r.url, username: r.username, apiKey: r.apiKey, readOnly: true, allowTranscode: false, allowSignIn: false });
-        await begin(client, r.username, false, []);
-        saved.write({ url: r.url, userId: client.userId, username: r.username, token: r.apiKey, readOnly: true });
+        await client.connect();
+        await finish(client, r.username, r);
       } else {
-        const client = makeClient(signInConfig(r.url));
-        await client.checkVersion();
+        const client = await readyToSignIn(r);
         await client.signIn(r.username, r.password);
-        await finishSignIn(client, r.username);
+        await finish(client, client.username ?? r.username, r, r.apiKey);
       }
     } catch (e) {
       // The form was replaced by the loading screen, so what it said is given to the next one.
@@ -310,10 +327,10 @@ const handlers: Handlers = {
     }
   },
   quickConnect: async (input) => {
-    const url = Url.safeParse(input);
-    if (!url.success) throw new Friendly('Fill in the server address first');
-    const client = makeClient(signInConfig(url.data));
-    await client.checkVersion();
+    const parsed = ConnectOptionsSchema.safeParse(input);
+    if (!parsed.success) throw new Friendly('Fill in the server address first');
+    const o = parsed.data;
+    const client = await readyToSignIn(o);
     const { code, secret } = await client.quickConnectStart();
     const mine = ++quick;
     void (async () => {
@@ -322,10 +339,22 @@ const handlers: Handlers = {
         if (mine !== quick) return;
         if (!(await client.quickConnectApproved(secret))) continue;
         await client.quickConnectFinish(secret);
-        return finishSignIn(client, 'You');
+        return finish(client, client.username ?? 'You', o, o.apiKey);
       }
-    })().catch((e: unknown) => setStatus({ phase: 'connect', url: url.data, problem: explain(e) }));
+    })().catch((e: unknown) => setStatus({ phase: 'connect', url: o.url, problem: explain(e) }));
     return { code };
+  },
+  setApiKey: async (input) => {
+    const key = Key.parse(input);
+    const c = live();
+    if (!c.saved) throw new Friendly('This connection comes from your settings files');
+    await listWith(c.client, key);
+    const { remembered, apiKey: _, ...rest } = c.saved;
+    c.saved = { ...rest, remembered, ...(key ? { apiKey: key } : {}) };
+    if (remembered) saved.write({ ...rest, ...(key ? { apiKey: key } : {}) });
+    await c.library.load();
+    if (status.phase === 'ready') setStatus({ ...status, hasApiKey: !!key });
+    send('library-changed');
   },
   signOut: async () => {
     quick++;

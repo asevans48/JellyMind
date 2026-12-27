@@ -77,12 +77,16 @@ export class JellyfinClient {
   readonly mode: PolicyMode;
   readonly approvals = new ApprovalRegistry();
   readonly log: RequestLogEntry[] = [];
+  readonly #jellyfin: Jellyfin;
   readonly #api: Api;
   readonly #http: AxiosInstance;
   readonly #config: JellyfinConfig;
   #userId: string | undefined;
+  #name: string | undefined;
   /** An API key has no user behind it, which changes what is safe to ask for. */
   #usesApiKey = false;
+  /** Lists playlists for a user who signed in, since their own token has no safe way to. Used for nothing else. */
+  #listing: string | undefined;
 
   constructor(config: JellyfinConfig, identity: ClientIdentity) {
     this.#config = config;
@@ -99,14 +103,22 @@ export class JellyfinClient {
       this.assertAllowed(request.method ?? 'GET', url, request.data);
       return request;
     });
-    this.#api = new Jellyfin({
+    this.#jellyfin = new Jellyfin({
       clientInfo: { name: 'JellyMind', version: identity.version },
       deviceInfo: { name: identity.deviceName, id: identity.deviceId },
-    }).createApi(config.url, config.apiKey, this.#http);
+    });
+    this.#api = this.#jellyfin.createApi(config.url, config.apiKey, this.#http);
   }
 
   get baseUrl(): string {
     return this.#config.url;
+  }
+  get usesApiKey(): boolean {
+    return this.#usesApiKey;
+  }
+  /** As the server spells it, after signing in. */
+  get username(): string | undefined {
+    return this.#name;
   }
   get userId(): string {
     if (!this.#userId) throw new Error('Call connect() first');
@@ -146,7 +158,7 @@ export class JellyfinClient {
     }
   }
 
-  async #get<T>(route: string, params: Record<string, unknown> = {}): Promise<T> {
+  async #get<T>(route: string, params: Record<string, unknown> = {}, authorization = this.#api.authorizationHeader): Promise<T> {
     const search = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
       if (v === undefined) continue;
@@ -154,7 +166,7 @@ export class JellyfinClient {
     }
     const qs = search.toString();
     const response = await this.#http.get<T>(`${this.#config.url}${route}${qs ? `?${qs}` : ''}`, {
-      headers: { Authorization: this.#api.authorizationHeader },
+      headers: { Authorization: authorization },
     });
     return response.data;
   }
@@ -287,16 +299,37 @@ export class JellyfinClient {
   }
 
   /**
+   * An API key to list playlists with, beside the user's own sign-in. Answers whether it was taken:
+   * a user's token is refused like a wrong key, because with one the same request could write.
+   */
+  async useApiKey(key: string | undefined): Promise<boolean> {
+    if (!key) {
+      this.#listing = undefined;
+      return true;
+    }
+    const header = this.#jellyfin.createApi(this.#config.url, key, this.#http).authorizationHeader;
+    // The server answers 400 to a key, which belongs to no user.
+    const isKey = await this.#get('/Users/Me', {}, header).then(() => false, (e: unknown) => {
+      const code = axios.isAxiosError(e) ? e.response?.status : undefined;
+      if (code === 400 || code === 401) return code === 400;
+      throw e;
+    });
+    if (isKey) this.#listing = header;
+    return isKey;
+  }
+
+  /**
    * Playlists this user may open. Needs an API key: with a user's own token there is no way to
-   * list them that is known not to write, so the answer is undefined.
+   * list them that is known not to write, so without one the answer is undefined.
    */
   async playlists(): Promise<BaseItemDto[] | undefined> {
-    if (!this.#usesApiKey) return undefined;
-    const folders = await this.#get<{ Items?: BaseItemDto[] }>('/Library/MediaFolders');
+    const asKey = this.#usesApiKey ? this.#api.authorizationHeader : this.#listing;
+    if (!asKey) return undefined;
+    const folders = await this.#get<{ Items?: BaseItemDto[] }>('/Library/MediaFolders', {}, asKey);
     const folder = folders.Items?.find((f) => f.CollectionType === 'playlists')?.Id;
     if (!folder) return [];
     this.approvals.learnPlaylistsFolder(folder);
-    const all = this.#learn(await this.#get('/Items', { parentId: folder })).items;
+    const all = this.#learn(await this.#get('/Items', { parentId: folder }, asKey)).items;
     // That list has everyone's playlists. Keep only what the server lets this user open.
     const mine: BaseItemDto[] = [];
     for (const p of all) if (p.Id && (await this.playlistItems(p.Id))) mine.push(p);
@@ -394,10 +427,11 @@ export class JellyfinClient {
     this.#useSession(await this.#send('POST', '/Users/AuthenticateWithQuickConnect', { Secret: secret }));
   }
   #useSession(result: unknown): void {
-    const r = result as { AccessToken?: string | null; User?: { Id?: string } | null };
+    const r = result as { AccessToken?: string | null; User?: { Id?: string; Name?: string | null } | null };
     if (!r.AccessToken || !r.User?.Id) throw new Error('Sign-in returned no access token');
     this.#api.update({ accessToken: r.AccessToken });
     this.#userId = r.User.Id;
+    this.#name = r.User.Name ?? undefined;
     this.#usesApiKey = false;
   }
   /** What to keep so the next start can skip signing in. A secret: store it encrypted. */

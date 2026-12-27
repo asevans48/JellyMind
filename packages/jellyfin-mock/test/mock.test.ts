@@ -154,6 +154,19 @@ describe('collections and playlists', () => {
     expect(await c.playlists()).toBeUndefined();
     expect(mock.requests.length).toBe(before);
   });
+  it('lists playlists with an API key beside a sign-in, and uses the key for nothing else', async () => {
+    const c = client({ readOnly: false, apiKey: undefined });
+    await c.signIn(MOCK_USER.username, MOCK_USER.password);
+    expect(await c.useApiKey('wrong')).toBe(false);
+    expect(await c.useApiKey(c.accessToken)).toBe(false);
+    expect(await c.playlists()).toBeUndefined();
+    expect(await c.useApiKey(MOCK_API_KEY)).toBe(true);
+    expect((await c.playlists())?.map((p) => p.Name)).toEqual(['Friday Night [Smart]']);
+    expect(c.accessToken).not.toBe(MOCK_API_KEY);
+    expect(c.usesApiKey).toBe(false);
+    await c.useApiKey(undefined);
+    expect(await c.playlists()).toBeUndefined();
+  });
   it('does not let a user token through as if it were an API key', async () => {
     const signedIn = client({ readOnly: false, apiKey: undefined });
     await signedIn.signIn(MOCK_USER.username, MOCK_USER.password);

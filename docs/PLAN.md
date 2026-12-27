@@ -150,8 +150,14 @@ configuration, never code:
 | `jellyfin.allowTranscode` | Whether read-only mode may ask the server to transcode. Off by default |
 
 Order of precedence: environment variables (`JELLYMIND_JELLYFIN_URL` and so on), then a local
-config file, then what was entered in the app's Connect screen. In the packaged app, credentials
-live in the operating system keychain.
+config file, then what was entered on the app's sign-in screen.
+
+**Signing in from the app** takes a username and password, or Quick Connect. The options are "Remember
+me" (on), "Read-only" (on) and an API key for listing playlists (optional). The password is sent to
+the server once and never kept. With "Remember me" the access token and the API key are saved in a
+file encrypted with a key from the operating system keychain; without it they last until the app
+closes. An API key with no password still works in read-only mode, and then no session is created on
+the server.
 
 During development, settings and credentials are kept apart, and all of it is git-ignored:
 
@@ -326,8 +332,11 @@ and then tried on the live server:
 | The same with a `userId`, or any request for only collections or only playlists | | **Not safe**: the server drops the `parentId`. Blocked |
 | Titles in a playlist, in order | `GET /Playlists/{playlistId}/Items` | Safe, and the server checks that the user may see it |
 
-So collections work with any sign-in, and playlists only when JellyMind connects with an API key.
-Someone who signs in with a password sees a note saying so in My list. Finding another way is open.
+So collections work with any sign-in, and playlists need an API key. Someone who signs in with a
+password can add one, on the sign-in screen or later in Settings. It is used for the two listing
+requests above and nothing else: everything else, including the check of which playlists the viewer
+may open, goes with their own sign-in. A user's token given in its place is refused. Without a key,
+My list says how to add one.
 
 **Creating lists in JellyMind.** Second choice, and not planned. If it is wanted later:
 

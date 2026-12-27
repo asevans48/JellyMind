@@ -209,6 +209,11 @@ select.pill { appearance: none; }
 /* Connecting */
 .connect { min-height: 100vh; display: grid; place-items: center; padding: 32px; }
 .connect-card { width: 440px; padding: 36px; display: grid; gap: 18px; }
+.check { display: flex !important; gap: 10px !important; align-items: center; color: var(--text) !important; cursor: pointer; }
+.check input { width: 18px; height: 18px !important; accent-color: var(--teal); }
+.connect-card summary { cursor: pointer; color: var(--dim); font-size: 14px; }
+.connect-card details[open] { display: grid; }
+.connect-card details label { margin: 12px 0; }
 .connect-card label:not(.switch) { display: grid; gap: 6px; font-size: 13px; color: var(--dim); }
 .connect-card label:not(.switch) input { height: 46px; padding: 0 14px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); color: var(--text); font-size: 15px; user-select: text; }
 .connect-card label input:focus-visible { outline-offset: 0; }

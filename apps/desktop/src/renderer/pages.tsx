@@ -217,7 +217,7 @@ export function MyList() {
       )}
       {tab === 'playlists' &&
         (playlists.length ? <div className="tiles">{playlists.map((l) => <ListTile key={l.id} list={l} />)}</div>
-          : <p className="empty">{library.playlistsAvailable ? 'You have no playlists with movies or shows on this server.' : 'Playlists can only be read when JellyMind connects with an API key.'}</p>)}
+          : <p className="empty">{library.playlistsAvailable ? 'You have no playlists with movies or shows on this server.' : 'Add an API key in Settings to see your playlists here.'}</p>)}
     </main>
   );
 }
@@ -427,6 +427,48 @@ function IndexPanel() {
   );
 }
 
+/** Beside a sign-in, for listing playlists. */
+function ApiKey() {
+  const { status, toast } = useStore();
+  const [open, setOpen] = useState(false);
+  const [key, setKey] = useState('');
+  const [problem, setProblem] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const set = (to: string | undefined) => {
+    setBusy(true);
+    setProblem(undefined);
+    api.setApiKey(to).then(() => {
+      setOpen(false);
+      setKey('');
+      toast(to ? 'API key saved' : 'API key removed');
+    }, (e: unknown) => setProblem(message(e))).finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <p>{status.hasApiKey ? 'Your playlists are listed with an API key.' : 'Without an API key, Jellyfin has no safe way to list your playlists.'}</p>
+      {open ? (
+        <form className="server" onSubmit={(e) => {
+          e.preventDefault();
+          set(key);
+        }}>
+          <label>API key<input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoFocus /></label>
+          <p className="meta">An administrator makes one in the Jellyfin Dashboard, under API Keys. It is used only to list playlists.</p>
+          <p className="buttons">
+            <button type="submit" className="secondary" disabled={busy || !key.trim()}>{busy ? 'Checking' : 'Save key'}</button>
+            <button type="button" className="secondary" onClick={() => setOpen(false)}>Cancel</button>
+          </p>
+        </form>
+      ) : (
+        <p className="buttons">
+          <button type="button" className="secondary" onClick={() => setOpen(true)}>{status.hasApiKey ? 'Change API key' : 'Add an API key'}</button>
+          {status.hasApiKey && <button type="button" className="secondary" disabled={busy} onClick={() => set(undefined)}>Remove it</button>}
+        </p>
+      )}
+      {problem && <p className="warning" role="alert">{problem}</p>}
+    </>
+  );
+}
+
 /** What each kind of model is for, and what happens without one. */
 const JOBS = [
   ['llm', 'Understanding longer requests', 'Not used'], ['stt', 'Speech', 'Built in'], ['embeddings', 'Search by meaning', 'Built in'],
@@ -519,7 +561,13 @@ export function Settings() {
         </dl>
         {status.warnings.map((w) => <p className="warning" key={w}>{w}</p>)}
         {status.fromEnvironment ? <p className="meta">This connection comes from your settings files.</p>
-          : <button type="button" className="secondary" onClick={() => void api.signOut()}>Disconnect</button>}
+          : (
+            <>
+              <p className="meta">{status.remembered ? "You stay signed in on this device. The sign-in is encrypted with a key in its keychain." : 'You will be signed out when JellyMind closes.'}</p>
+              <ApiKey />
+              <button type="button" className="secondary" onClick={() => void api.signOut()}>Sign out</button>
+            </>
+          )}
       </section>
       <IndexPanel />
       <AiPanel />
