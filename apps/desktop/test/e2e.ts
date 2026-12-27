@@ -53,6 +53,14 @@ const writes = (route: string) => mock.writes.filter((r) => r.route === route);
 
 try {
   if (part === 'signed-in' || part === 'all') {
+  await step('a wrong username is explained, and an address needs no http', async () => {
+    await page.getByLabel('Server address').fill(mock.url.replace('http://', ''));
+    await page.getByLabel('Username').fill('nobody');
+    await page.getByLabel('API key').fill('mock-api-key');
+    await button('Connect').click();
+    await page.getByRole('alert').filter({ hasText: 'not a user on this server' }).waitFor();
+    assert.equal(await page.getByLabel('Username').inputValue(), 'nobody');
+  });
   await step('a wrong password is explained', async () => {
     await page.getByLabel('Server address').fill(mock.url);
     await page.getByLabel('Username').fill('demo');

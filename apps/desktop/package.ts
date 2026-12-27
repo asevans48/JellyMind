@@ -7,6 +7,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
@@ -107,6 +108,12 @@ try {
     [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
     [FuseV1Options.OnlyLoadAppFromAsar]: true,
   });
+  // macOS keeps the Local Network permission by the id inside each program. Electron's is the same in every app
+  // made with it, so without one of its own this app can be refused without the viewer ever being asked.
+  const frameworks = join(bundle, 'Contents/Frameworks');
+  for (const program of [bundle, ...readdirSync(frameworks).filter((f) => f.endsWith('.app')).map((f) => join(frameworks, f))]) {
+    ownId(join(program, 'Contents/MacOS', basename(program, '.app')));
+  }
   // Apple's processors run nothing without at least this signature, which names no one.
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'pipe' });
   execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'pipe' });
@@ -129,4 +136,19 @@ try {
   }
 } finally {
   rmSync(work, { recursive: true, force: true });
+}
+
+/** Gives a Mach-O program an id made from its name and version. */
+function ownId(file: string): void {
+  const program = readFileSync(file);
+  if (program.readUInt32LE(0) !== 0xfeedfacf) throw new Error(`${file} is not a 64-bit program`);
+  for (let at = 32, left = program.readUInt32LE(16); left > 0; left--, at += program.readUInt32LE(at + 4)) {
+    if (program.readUInt32LE(at) !== 0x1b) continue;
+    const id = createHash('sha256').update(`app.jellymind.desktop ${own.version} ${target} ${basename(file)}`).digest().subarray(0, 16);
+    id[6] = ((id[6] ?? 0) & 0x0f) | 0x50;
+    id[8] = ((id[8] ?? 0) & 0x3f) | 0x80;
+    id.copy(program, at + 8);
+    return writeFileSync(file, program);
+  }
+  throw new Error(`${file} has no id`);
 }

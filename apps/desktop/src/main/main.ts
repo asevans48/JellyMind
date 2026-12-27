@@ -31,6 +31,10 @@ function explain(e: unknown): string {
   if (err.name === 'ReadOnlyViolation') return 'Read-only mode stopped that request';
   if (err.response?.status === 401 || err.response?.status === 403) return 'The server did not accept those details';
   if (err.response?.status) return `The server answered with an error (${err.response.status})`;
+  // macOS answers this way, at once, when it has not been told to allow the app.
+  if (err.code === 'EHOSTUNREACH' && process.platform === 'darwin') {
+    return 'The server could not be reached. If it is running, allow JellyMind in System Settings, under Privacy & Security, Local Network. Then quit and reopen JellyMind';
+  }
   if (err.code) return 'The server could not be reached';
   return err.message ?? 'Something went wrong';
 }
@@ -162,9 +166,10 @@ function chosenAi(): AppConfig['ai'] {
 const keyFor = (url: string, key: string | undefined) => key ?? (savedAi.read()?.url === url ? savedAi.read()?.key : undefined);
 
 async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[]): Promise<void> {
-  setStatus({ phase: 'loading' });
+  // Details that are wrong are found out here, while the form is still on the screen.
   const { version, userId } = await client.connect();
   const info = await client.serverInfo();
+  setStatus({ phase: 'loading' });
   const who = createHash('sha256').update(`${client.baseUrl} ${userId}`).digest('hex').slice(0, 16);
   const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)));
   await library.load();
@@ -238,7 +243,7 @@ async function startup(): Promise<void> {
   }
 }
 
-const Url = z.url({ protocol: /^https?$/ }).transform((u) => u.replace(/\/+$/, ''));
+const Url = z.string().trim().transform((u) => (u.includes('://') ? u : `http://${u}`)).pipe(z.url({ protocol: /^https?$/ })).transform((u) => u.replace(/\/+$/, ''));
 const Key = z.string().trim().max(500).optional().transform((k) => k || undefined);
 const Model = z.string().max(200).optional().transform((m) => m || undefined);
 const AiChosen = z.object({ url: z.string(), key: Key, llm: Model, embeddings: Model, stt: Model }) satisfies z.ZodType<AiChoice, unknown>;
@@ -287,7 +292,6 @@ const handlers: Handlers = {
     const parsed = Connect.safeParse(input);
     if (!parsed.success) throw new Friendly('Fill in the server address, username and the other field');
     const r = parsed.data;
-    const previous = status;
     try {
       if (r.readOnly) {
         const client = makeClient({ url: r.url, username: r.username, apiKey: r.apiKey, readOnly: true, allowTranscode: false, allowSignIn: false });
@@ -300,7 +304,8 @@ const handlers: Handlers = {
         await finishSignIn(client, r.username);
       }
     } catch (e) {
-      setStatus(previous);
+      // The form was replaced by the loading screen, so what it said is given to the next one.
+      if (status.phase !== 'connect') setStatus({ phase: 'connect', url: r.url, username: r.username, problem: explain(e) });
       throw e;
     }
   },

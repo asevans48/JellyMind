@@ -5,7 +5,7 @@ import { api, message } from './bridge.ts';
 export function Connect({ status }: { status: Extract<Status, { phase: 'connect' }> }) {
   const [readOnly, setReadOnly] = useState(true);
   const [url, setUrl] = useState(status.url);
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(status.username ?? '');
   const [secret, setSecret] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -52,7 +52,7 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
               setCode((await api.quickConnect(url)).code);
               setBusy(false);
             })}>Use Quick Connect</button>)}
-        {status.problem && <button type="button" className="text-button" onClick={() => void api.retry()}>Try the last connection again</button>}
+        {status.problem && !status.username && <button type="button" className="text-button" onClick={() => void api.retry()}>Try the last connection again</button>}
       </form>
     </main>
   );

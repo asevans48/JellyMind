@@ -3,7 +3,7 @@ import type { Card, Cue, HomeParts, Library, ListCard } from '@jellymind/app-log
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
-  | { phase: 'connect'; url: string; problem?: string }
+  | { phase: 'connect'; url: string; username?: string; problem?: string }
   | { phase: 'loading' }
   | { phase: 'ready'; user: string; server: string; version: string; readOnly: boolean; fromEnvironment: boolean; warnings: string[]; localChanges: number }
   | { phase: 'error'; message: string };

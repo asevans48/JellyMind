@@ -799,6 +799,11 @@ living room. `pnpm eval:voice` repeats it. The second set was not used while tun
 | ffmpeg | Built from source by `scripts/build-ffmpeg.sh`, LGPL, 20 MB. It can only talk to the app: file access is compiled out |
 | Hardened | The packaged app cannot be started as a plain Node program or with a debugger, and does not run if its code was changed |
 
+- macOS asks for Local Network access before the app can reach a home server. It keeps the answer by an id inside the
+  program, which is the same in every Electron app, so the first package was refused without the question ever
+  being asked. `package.ts` now gives the app its own id. App tests cannot catch this: they connect to the same
+  machine, and programs started from a terminal use the terminal's permission. Check it by opening the app from Finder.
+
 Still to do before a public release:
 
 - **Signing and notarisation** need an Apple developer account. Until then macOS warns about a downloaded copy, and
