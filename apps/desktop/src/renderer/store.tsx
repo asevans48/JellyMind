@@ -24,6 +24,8 @@ export interface Store {
   play(request: PlayRequest): void;
   /** Plays a movie or episode, or the right episode of a series. */
   playCard(card: Card): void;
+  /** From its first unwatched title. */
+  playList(id: string): void;
   save(card: Card): void;
   hide(card: Card): void;
   theme(id: string): ThemeCard | undefined;

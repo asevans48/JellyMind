@@ -13,8 +13,19 @@ export const QueryPlanSchema = z.object({
     yearFrom: z.number().int().nullable(),
     yearTo: z.number().int().nullable(),
     maxRuntimeMinutes: z.number().int().nullable(),
+    minRating: z.number().nullable().describe('Out of 10'),
     unwatchedOnly: z.boolean(),
+    savedOnly: z.boolean().describe('Only titles in the list of saved titles'),
+    list: z.string().nullable().describe('Name of a known collection or playlist'),
   }),
   sort: z.enum(['relevance', 'newest', 'rating', 'runtime']),
 });
 export type QueryPlan = z.infer<typeof QueryPlanSchema>;
+
+export const EMPTY_PLAN: QueryPlan = {
+  intent: 'search', semanticQuery: null, lexicalQuery: null, referenceTitle: null, sort: 'relevance',
+  filters: {
+    types: [], genres: [], people: [], yearFrom: null, yearTo: null, maxRuntimeMinutes: null, minRating: null, unwatchedOnly: false,
+    savedOnly: false, list: null,
+  },
+};

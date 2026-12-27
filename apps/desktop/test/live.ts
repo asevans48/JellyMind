@@ -78,13 +78,26 @@ try {
     let last = 0;
     for (const words of ['a crew stranded far from home', 'an unlikely friendship', 'someone wrongly accused tries to clear their name']) {
       const t = Date.now();
-      const found = await ask<{ titles: unknown[]; meaning: boolean }>('search', words);
+      const found = await ask<{ titles: unknown[]; meaning: boolean }>('ask', words);
       times.push(Date.now() - t);
       if (!found.meaning || !found.titles.length) throw new Error('at 0');
       last = found.titles.length;
     }
     const alike = await ask<unknown[]>('similar', library.titles[0]?.id);
     return `${last} titles in ${times.join(', ')} ms while still learning, ${alike.length} similar`;
+  });
+  await step('prompts with conditions', async () => {
+    type Found = { titles: { card: { type: string; played: boolean; runtime?: number } }[]; sure: boolean };
+    const words = 'unwatched movies under 2 hours';
+    const from = Date.now();
+    const { titles } = await ask<Found>('ask', words);
+    const ms = Date.now() - from;
+    if (!titles.length || titles.some(({ card: c }) => c.type !== 'Movie' || c.played || (c.runtime ?? 0) > 7200)) throw new Error('at 0');
+    const vague = 'something gentle for a rainy evening';
+    const first = await ask<Found>('ask', vague);
+    const asked = Date.now();
+    const better = first.sure ? undefined : await ask<Found | undefined>('think', vague);
+    return `${titles.length} titles in ${ms} ms. ${first.sure ? 'No language model' : `The language model took ${Date.now() - asked} ms and ${better ? 'changed' : 'kept'} the results`}`;
   });
   const movies = library.titles.filter((t) => t.type === 'Movie' && !t.position);
   let film: Details | undefined;

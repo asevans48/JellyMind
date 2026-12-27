@@ -26,6 +26,7 @@
     "model": "node scripts/fetch-model.ts && node packages/store-duckdb/scripts/fetch-fts.ts",
     "eval:prepare": "scripts/with-env.sh node spikes/embeddings.ts prepare .eval",
     "eval": "node evals/search.ts",
+    "eval:prompts": "scripts/with-env.sh node evals/prompts.ts",
     "eval:taste": "scripts/with-env.sh node evals/taste.ts",
     "spike:model": "pnpm model && node spikes/desktop/model-package.ts"
   },

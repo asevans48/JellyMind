@@ -1,3 +1,4 @@
+import type { QueryPlan } from '@jellymind/contracts';
 import type { Card, Cue, HomeParts, Library, ListCard } from '@jellymind/app-logic';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
@@ -50,6 +51,14 @@ export interface SearchResult {
   /** False when only words were matched, because no embeddings model is ready. */
   meaning: boolean;
 }
+/** What came of a prompt. */
+export interface Answer extends SearchResult {
+  plan: QueryPlan;
+  /** Nothing is left for the language model to work out, or there is none. */
+  sure: boolean;
+  /** Something to start, once the viewer presses Enter. */
+  start?: { card: Card; certain: boolean } | { list: string; title: string };
+}
 export interface IndexView {
   state: 'starting' | 'reading' | 'learning' | 'ready' | 'failed';
   items: number;
@@ -76,7 +85,13 @@ export interface Api {
   setPlayed(id: string, on: boolean): Promise<void>;
   clearPosition(id: string): Promise<void>;
   clearLocalChanges(): Promise<void>;
-  search(text: string): Promise<SearchResult>;
+  /**
+   * Answers at once, without the language model. `before` is what a follow-up narrows down;
+   * `plan` is a plan the viewer has changed by hand.
+   */
+  ask(text: string, options?: { before?: QueryPlan; plan?: QueryPlan }): Promise<Answer>;
+  /** The language model's reading, which takes seconds. Undefined when it adds nothing. A newer question cancels it. */
+  think(text: string, options?: { before?: QueryPlan }): Promise<Answer | undefined>;
   similar(id: string): Promise<Card[]>;
   /** Undefined until the library has been learned. */
   home(): Promise<HomeParts | undefined>;
@@ -95,5 +110,5 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'search', 'similar', 'home', 'setHidden', 'index', 'after', 'play', 'progress',
+  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'similar', 'home', 'setHidden', 'index', 'after', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];

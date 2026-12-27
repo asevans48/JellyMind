@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { clock, episodeCode, facts, related, runtime, type Card, type Cue } from '@jellymind/app-logic';
+import { clock, episodeCode, facts, readControl, related, runtime, type Card, type Cue } from '@jellymind/app-logic';
 import type { Playback, Track } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { Art, IconButton, Spark, TitleCard } from './cards.tsx';
@@ -48,6 +48,8 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
   const [idle, setIdle] = useState(false);
   const [menu, setMenu] = useState(false);
   const [line, setLine] = useState('');
+  const [say, setSay] = useState<string>();
+  const [heard, setHeard] = useState('');
   const cues = useRef<Cue[]>([]);
   const position = useRef(p.startAt);
   const current = useRef(run);
@@ -135,12 +137,12 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
     const keys: Record<string, () => void> = {
       ' ': toggle, k: toggle, ArrowLeft: () => nudge(-10), ArrowRight: () => nudge(10), f: full, m: () => setMuted((m) => !m),
       ArrowUp: () => setVolume((v) => Math.min(1, v + 0.1)), ArrowDown: () => setVolume((v) => Math.max(0, v - 0.1)),
-      Escape: () => (menu ? setMenu(false) : close()),
+      '/': () => setSay(''), Escape: () => (menu ? setMenu(false) : close()),
     };
     const onKey = (e: KeyboardEvent) => {
       const action = keys[e.key];
       const onButton = e.target instanceof HTMLButtonElement && e.key === ' ';
-      if (!action || e.metaKey || e.ctrlKey || onButton || ended) return;
+      if (!action || e.metaKey || e.ctrlKey || onButton || ended || (e.target instanceof HTMLInputElement && e.target.type === 'text')) return;
       e.preventDefault();
       wake();
       action();
@@ -156,6 +158,49 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
     setMenu(false);
     // Only the first audio track without subtitles can be played from the file as it is.
     start({ audio, subtitle, direct: p.direct && audio === 0 && subtitle === undefined });
+  };
+  /** Carries out a typed command, and says what happened. */
+  const obey = (text: string): string => {
+    const c = readControl(text);
+    const find = (tracks: Track[], language: string) => tracks.find((t) => t.label.toLowerCase().includes(language))?.index;
+    const v = video.current;
+    switch (c?.do) {
+      case undefined: return 'Try “back 30 seconds”, “subtitles on” or “next episode”';
+      case 'pause': v?.pause(); return 'Paused';
+      case 'play': void v?.play().catch(() => {}); return 'Playing';
+      case 'restart': seek(0); return 'From the start';
+      case 'move': seek(position.current + c.by); return `${Math.abs(c.by)} seconds ${c.by < 0 ? 'back' : 'forward'}`;
+      case 'mute': setMuted(true); return 'Muted';
+      case 'unmute': setMuted(false); return 'Sound on';
+      case 'louder': setVolume((n) => Math.min(1, n + 0.2)); return 'Louder';
+      case 'quieter': setVolume((n) => Math.max(0, n - 0.2)); return 'Quieter';
+      case 'fullscreen': full(); return 'Full screen';
+      case 'next': if (!playNext) return 'Nothing is next'; playNext(); return 'Next';
+      case 'skip': {
+        if (p.intro && at < p.intro.end) { seek(p.intro.end); return 'Intro skipped'; }
+        if (playNext && p.creditsAt !== undefined && at >= p.creditsAt) { playNext(); return 'Next'; }
+        return 'This file has no marked intro here';
+      }
+      case 'audio': {
+        const track = find(p.audio, c.language);
+        if (track === undefined) return `There is no ${c.language} audio in this file`;
+        choose(track, run.subtitle);
+        return p.audio[track]?.label ?? '';
+      }
+      case 'subtitles': {
+        if (!c.on) { choose(run.audio, undefined); return 'Subtitles off'; }
+        const track = c.language ? find(p.subtitles, c.language) : (find(p.subtitles, 'english') ?? p.subtitles[0]?.index);
+        if (track === undefined) return `There are no ${c.language ? `${c.language} ` : ''}subtitles in this file`;
+        choose(run.audio, track);
+        return p.subtitles.find((t) => t.index === track)?.label ?? '';
+      }
+    }
+  };
+  const answered = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const tell = (text: string) => {
+    setHeard(obey(text));
+    clearTimeout(answered.current);
+    answered.current = setTimeout(() => setHeard(''), 3000);
   };
   const shown = drag ?? at;
   const inIntro = p.intro && at >= p.intro.start && at < p.intro.end - 1;
@@ -190,6 +235,22 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
         <IconButton icon="back" label="Back" onClick={close} />
         <div><strong>{p.title}</strong><span className="meta">{p.subtitle}</span></div>
       </div>
+      {say !== undefined && (
+        <form className="say" onSubmit={(e) => {
+          e.preventDefault();
+          tell(say);
+          setSay(undefined);
+        }}>
+          <Icon name="spark" fill size={16} />
+          <input type="text" autoFocus value={say} onChange={(e) => setSay(e.target.value)} onBlur={() => setSay(undefined)} aria-label="Tell the player what to do" placeholder="Back 30 seconds, subtitles on, next episode…" spellCheck={false}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return;
+              e.stopPropagation();
+              setSay(undefined);
+            }} />
+        </form>
+      )}
+      {heard && <p className="heard" role="status">{heard}</p>}
       <div className="player-side">
         {inIntro && <button type="button" className="secondary" onClick={() => p.intro && seek(p.intro.end)}>Skip intro</button>}
         {credits && <button type="button" className="primary" onClick={playNext}><Icon name="next" size={18} />Next</button>}

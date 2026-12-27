@@ -1,6 +1,7 @@
+import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  cleanGenres, clock, CueReader, filterCards, finishRow, homeRows, runtime, search, settle, tasteOf, withOverlay,
+  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, homeRows, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -149,4 +150,36 @@ describe('subtitles', () => {
 it('formats times', () => {
   expect([runtime(8040), runtime(2520), runtime(undefined)]).toEqual(['2h 14m', '42 min', '']);
   expect([clock(1304), clock(3725)]).toEqual(['21:44', '1:02:05']);
+});
+
+describe('commands to the player', () => {
+  it.each([
+    ['Pause', { do: 'pause' }], ['keep going', { do: 'play' }], ['play from the beginning', { do: 'restart' }],
+    ['next episode', { do: 'next' }], ['Skip the intro.', { do: 'skip' }], ['mute', { do: 'mute' }],
+    ['go back 30 seconds', { do: 'move', by: -30 }], ['forward two minutes', { do: 'move', by: 120 }], ['back', { do: 'move', by: -10 }],
+    ['rewind', { do: 'move', by: -10 }], ['please turn on the subtitles', { do: 'subtitles', on: true }], ['no captions', { do: 'subtitles', on: false }],
+    ['French subtitles', { do: 'subtitles', on: true, language: 'french' }], ['switch to English audio', { do: 'audio', language: 'english' }],
+  ])('reads "%s"', (text, want) => expect(readControl(text)).toEqual(want));
+  it.each(['play night ferry', 'back to the harbour', 'back some minutes', 'the pause', ''])('leaves "%s" alone', (text) => expect(readControl(text)).toBeUndefined());
+});
+
+describe('what the app understood', () => {
+  const plan = (filters: Partial<QueryPlan['filters']>, over: Partial<QueryPlan> = {}): QueryPlan => ({ ...EMPTY_PLAN, ...over, filters: { ...EMPTY_PLAN.filters, ...filters } });
+  const labels = (p: QueryPlan) => chipsOf(p).map((c) => c.label);
+  it('names each part', () => {
+    expect(labels(plan({ types: ['Movie'], genres: ['Comedy'], people: ['Mara Voss'], yearFrom: 1990, yearTo: 1999, maxRuntimeMinutes: 120, unwatchedOnly: true }, { semanticQuery: 'a heist', sort: 'rating' })))
+      .toEqual(['Movies', 'Comedy', 'With Mara Voss', '1990s', 'Under 2 hours', 'Unwatched', 'Best rated first', '“a heist”']);
+    expect(labels(plan({}, { intent: 'similar_to', referenceTitle: 'Low Tide' }))).toEqual(['Like Low Tide']);
+  });
+  it.each([[null, 1979, 'Before 1980'], [2010, null, '2010 or later'], [2004, 2004, '2004'], [1996, 1999, '1996–1999']])('years %s to %s', (yearFrom, yearTo, want) =>
+    expect(labels(plan({ yearFrom, yearTo }))).toEqual([want]));
+  it('says nothing about words on their own', () => expect(chipsOf(plan({}, { semanticQuery: 'a heist' }))).toEqual([]));
+  it('takes away one part and keeps the rest', () => {
+    const all = plan({ genres: ['Comedy', 'Crime'], unwatchedOnly: true });
+    expect(chipsOf(all).find((c) => c.label === 'Crime')?.without).toEqual(plan({ genres: ['Comedy'], unwatchedOnly: true }));
+  });
+  it('compares meaning, not wording', () => {
+    expect(differs(plan({}, { semanticQuery: 'a heist' }), plan({}, { semanticQuery: 'heists' }))).toBe(false);
+    expect(differs(plan({}), plan({ genres: ['Crime'] }))).toBe(true);
+  });
 });

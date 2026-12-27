@@ -1,0 +1,213 @@
+import type { AiProvider } from '@jellymind/ai';
+import { readControl } from '@jellymind/app-logic';
+import { EMPTY_PLAN, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
+import type { TitleIndex } from './text.ts';
+import { plain } from './text.ts';
+
+/** Names a prompt can refer to. */
+export interface Vocabulary {
+  genres: readonly string[];
+  /** Lower case to the spelling in the library. */
+  people: ReadonlyMap<string, string>;
+  /** The viewer's collections and playlists. */
+  lists: readonly string[];
+  titles: TitleIndex;
+}
+export interface Reading {
+  plan: QueryPlan;
+  /** Nothing is left for a language model to work out. */
+  sure: boolean;
+}
+
+/** Words people use for a genre, apart from its own name. */
+const GENRE_WORDS: Record<string, string[]> = {
+  'Sci-fi': ['sci fi', 'scifi', 'science fiction', 'sf'], Comedy: ['comedies', 'funny movies', 'funny movie', 'funny shows', 'funny show'],
+  Horror: ['scary movies', 'scary movie', 'horrors'], Thriller: ['thrillers'], Drama: ['dramas'], Romance: ['romances', 'romantic movies', 'romantic movie'],
+  Mystery: ['mysteries'], Western: ['westerns'], Documentary: ['documentaries', 'docs'], Animation: ['animated', 'cartoon', 'cartoons'],
+  Family: ['kids movies', 'kids movie', 'family friendly'], Crime: ['crimes'], Music: ['musical', 'musicals'], War: ['war movies', 'war movie'],
+};
+const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an': 1, 'a': 1 };
+const DECADES: Record<string, number> = { twenties: 1920, thirties: 1930, forties: 1940, fifties: 1950, sixties: 1960, seventies: 1970, eighties: 1980, nineties: 1990 };
+/** What is left when everything else was understood. Alone they mean nothing. */
+const FILLER = new Set(
+  ('a an the some any something anything stuff me us i we want wanna to watch see show find get give please can could you put on in of from with and or that ' +
+    'which is are for my tonight now let lets have has good great nice movie movies film films series shows tv title titles ones only just about but starring by').split(' '),
+);
+
+/**
+ * Reads a prompt without a language model, in well under a millisecond: commands, then filters
+ * such as genres, years and names. The rest is what the title should be about.
+ */
+export function readPrompt(text: string, vocabulary: Vocabulary, now = new Date()): Reading {
+  const said = text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '');
+  const command = readCommand(said, vocabulary);
+  if (command) return command;
+  // Someone typing a name is not describing anything.
+  const named = vocabulary.titles.find(said, { limit: 1 })[0];
+  if (named && named.score >= 0.95) return { plan: { ...EMPTY_PLAN, lexicalQuery: said }, sure: true };
+
+  const plan = structuredClone(EMPTY_PLAN);
+  const { filters } = plan;
+  let rest = ` ${said.toLowerCase().replace(/[,;:"“”]/g, ' ').replace(/\bsci-fi\b/g, 'sci fi').replace(/\s+/g, ' ')} `;
+  const take = (pattern: RegExp, use: (m: RegExpExecArray) => void): boolean => {
+    const m = pattern.exec(rest);
+    if (!m) return false;
+    use(m);
+    rest = `${rest.slice(0, m.index)} ${rest.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ');
+    return true;
+  };
+  const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  for (const list of vocabulary.lists) {
+    const name = quote(list.toLowerCase());
+    if (take(new RegExp(` (?:from |in |on )?(?:the |my )?${name}(?: (?:collection|playlist|list))(?= )`), () => (filters.list = list))) break;
+  }
+  void (take(/ (?:that are |ones? )?(?:from|in|on) my (?:list|saved|favou?rites|watch ?list)(?= )/, () => (filters.savedOnly = true)) ||
+    take(/ (?:my )?(?:saved|favou?rited?)(?= (?:movies|shows|films|titles|series|ones) )/, () => (filters.savedOnly = true)));
+  void (take(/ (?:that )?(?:i|we) (?:have ?n['’]?t|have not|never) (?:yet )?(?:seen|watched)(?: yet| before)?(?= )/, () => (filters.unwatchedOnly = true)) ||
+    take(/ (?:unwatched|unseen|not watched|new to me)(?= )/, () => (filters.unwatchedOnly = true)));
+
+  // Times
+  void (take(/ (?:that(?:'s| is| are) )?(?:under|less than|shorter than|no more than|at most|within|up to|max) (\d+|an?|one|two|three|four)(?: and a half)? ?(hours?|hrs?|h|minutes?|mins?|m)( and a half)?(?= )/, (m) => {
+    const n = NUMBERS[m[1] as string] ?? Number(m[1]);
+    filters.maxRuntimeMinutes = m[2]?.startsWith('h') ? n * 60 + (m[0].includes(' and a half') ? 30 : 0) : n;
+  }) || take(/ short (?=(?:movies?|films?|ones?|something) )/, () => (filters.maxRuntimeMinutes = 95)));
+
+  // Years
+  const year = now.getFullYear();
+  const between = (from: number | null, to: number | null) => {
+    filters.yearFrom = from;
+    filters.yearTo = to;
+  };
+  const decade = (d: string) => (d.length === 4 ? Number(d) : Number(d) >= 30 ? 1900 + Number(d) : 2000 + Number(d));
+  void (take(/ (?:from )?between (\d{4}) and (\d{4})(?= )/, (m) => between(Number(m[1]), Number(m[2]))) ||
+    take(/ (?:(early|mid|late)[ -])?(?:from |in )?(?:the )?(?:(early|mid|late)[ -])?'?(\d{4}|\d{2})['’]?s(?= )/, (m) => {
+      const d = decade(m[3] as string);
+      const part = m[1] ?? m[2];
+      between(d + (part === 'late' ? 6 : part === 'mid' ? 3 : 0), d + (part === 'early' ? 4 : part === 'mid' ? 7 : 9));
+    }) ||
+    take(new RegExp(` (?:from |in )?(?:the )?(${Object.keys(DECADES).join('|')})(?= )`), (m) => between(DECADES[m[1] as string] as number, (DECADES[m[1] as string] as number) + 9)) ||
+    take(/ (?:made |released |from )?(?:before|older than|until) (\d{4})s?(?= )/, (m) => between(null, Number(m[1]) - 1)) ||
+    take(/ (?:made |released |from )?(?:after|newer than) (\d{4})(?= )/, (m) => between(Number(m[1]) + 1, null)) ||
+    take(/ (?:made |released |from )?since (\d{4})(?= )/, (m) => between(Number(m[1]), null)) ||
+    take(/ (?:from |in |made in |released in )(\d{4})(?= )/, (m) => between(Number(m[1]), Number(m[1]))) ||
+    take(/ (?:from )?this year(?= )/, () => between(year, year)) || take(/ (?:from )?last year(?= )/, () => between(year - 1, year - 1)));
+
+  // Order
+  take(/ (?:rated|rating) (?:over|above|at least) (\d(?:\.\d)?)(?= )/, (m) => (filters.minRating = Number(m[1])));
+  void (take(/ (?:the )?(?:highest|best|top)[ -]rated(?= )/, () => (plan.sort = 'rating')) || take(/ (?:the )?best(?= )/, () => (plan.sort = 'rating')) ||
+    take(/ (?:the )?(?:newest|latest|most recent|recently added)(?= )/, () => (plan.sort = 'newest')) || take(/ (?:the )?shortest(?= )/, () => (plan.sort = 'runtime')));
+
+  // Names. The longest first, so a full name is not read as a genre.
+  const words = rest.trim().split(' ');
+  for (let size = Math.min(4, words.length); size > 1; size--) {
+    for (let i = 0; i + size <= words.length; i++) {
+      const person = vocabulary.people.get(words.slice(i, i + size).join(' ').replace(/['’]s$/, ''));
+      if (person && take(new RegExp(` (?:(?:starring|with|by|from|directed by|featuring) )?${quote(words.slice(i, i + size).join(' '))}(?= )`), () => filters.people.push(person))) i += size - 1;
+    }
+  }
+  for (const g of vocabulary.genres) {
+    const own = plain(g);
+    for (const w of [...(GENRE_WORDS[g] ?? []), own, `${own}s`].toSorted((a, b) => b.length - a.length)) {
+      if (take(new RegExp(` ${quote(w)}(?= )`), () => filters.genres.push(g))) break;
+    }
+  }
+  const [movies, shows] = [/ (?:movies?|films?)(?= )/, / (?:tv shows?|tv series|shows|series|sitcoms?)(?= )/];
+  const m = take(movies, () => {});
+  const s = take(shows, () => {});
+  if (m !== s) filters.types = [m ? 'Movie' : 'Series'];
+  // "funny movies" is a genre in full, so its last word was taken with it.
+  else if (!m && !filters.types.length && / movies? /.test(` ${said.toLowerCase()} `) && filters.genres.length) filters.types = ['Movie'];
+
+  const left = rest.trim().split(' ').filter((w) => w && !FILLER.has(w));
+  if (left.length) plan.semanticQuery = hasFilters(plan) ? tidy(rest) : said;
+  return { plan, sure: !left.length };
+}
+const tidy = (s: string) => s.trim().replace(/^(?:(?:show|find|get|give|me|us|a|an|the|some|any|i want|to watch|and|with|about|that|is|are) )+/, '').replace(/(?: (?:and|with|about|from|in|that|is|are|a|the))+$/, '');
+
+export const hasFilters = ({ filters: f, sort }: QueryPlan): boolean =>
+  f.types.length + f.genres.length + f.people.length > 0 || f.unwatchedOnly || f.savedOnly || sort !== 'relevance' ||
+  [f.yearFrom, f.yearTo, f.maxRuntimeMinutes, f.minRating, f.list].some((x) => x !== null);
+
+function readCommand(said: string, { titles, lists }: Vocabulary): Reading | undefined {
+  const intent = (kind: QueryPlan['intent'], referenceTitle: string | null): Reading => ({ plan: { ...EMPTY_PLAN, intent: kind, referenceTitle }, sure: true });
+  const known = (name: string) => (titles.find(name, { limit: 1, atLeast: 0.55 })[0] ?? undefined) !== undefined;
+  let m = /^(?:play |watch |start )?(?:the )?next episode of (.+)$/i.exec(said) ?? /^(?:continue|keep watching|carry on with) (.+)$/i.exec(said);
+  if (m?.[1] && known(m[1])) return intent('continue_series', m[1]);
+  m = /^(?:resume|finish|go on with) (.+)$/i.exec(said);
+  if (m?.[1] && known(m[1])) return intent('resume', m[1]);
+  m = /^(?:(?:show|find|give) me )?(?:(?:something|movies?|films?|shows?|titles?|more|anything) )?(?:more like|similar to|like) (.+)$/i.exec(said);
+  if (m?.[1] && !/^(?:this|that|it)$/i.test(m[1]) && known(m[1])) return intent('similar_to', m[1]);
+  m = /^(?:play|watch|start|put on) (.+)$/i.exec(said);
+  if (m?.[1]) {
+    const list = lists.find((l) => plain(m?.[1] ?? '').replace(/^(?:my|the) /, '').replace(/ (?:playlist|collection|list)$/, '') === plain(l));
+    if (list) return { plan: { ...EMPTY_PLAN, intent: 'play', filters: { ...EMPTY_PLAN.filters, list } }, sure: true };
+    if (known(m[1])) return intent('play', m[1]);
+  }
+  return readControl(said) ? intent('control', null) : undefined;
+}
+
+/** A follow-up such as "only the ones under two hours" adds to what was asked before. */
+export function refine(before: QueryPlan, more: QueryPlan): QueryPlan {
+  const [a, b] = [before.filters, more.filters];
+  return {
+    ...before,
+    intent: before.intent === 'similar_to' ? 'similar_to' : 'search',
+    semanticQuery: [before.semanticQuery, more.semanticQuery].filter(Boolean).join(', ') || null,
+    lexicalQuery: before.lexicalQuery ?? more.lexicalQuery,
+    sort: more.sort === 'relevance' ? before.sort : more.sort,
+    filters: {
+      types: b.types.length ? b.types : a.types,
+      genres: [...new Set([...a.genres, ...b.genres])], people: [...new Set([...a.people, ...b.people])],
+      yearFrom: b.yearFrom ?? (b.yearTo ? null : a.yearFrom), yearTo: b.yearTo ?? (b.yearFrom ? null : a.yearTo),
+      maxRuntimeMinutes: b.maxRuntimeMinutes ?? a.maxRuntimeMinutes, minRating: b.minRating ?? a.minRating,
+      unwatchedOnly: a.unwatchedOnly || b.unwatchedOnly, savedOnly: a.savedOnly || b.savedOnly, list: b.list ?? a.list,
+    },
+  };
+}
+
+const system = (v: Vocabulary, now: Date) => `Turn a request to a home movie and TV app into a query plan.
+Known genres: ${v.genres.join(', ')}.
+Known lists: ${v.lists.length ? v.lists.join('; ') : 'none'}.
+Use only known genres and lists. Use null, false or an empty list for anything the request does not mention.
+Never guess: a mood is not a genre, and a filter nobody asked for hides the right answer.
+Intents: play = start a named title now; resume = carry on something half watched;
+continue_series = the next episode of a named series; similar_to = titles like a named one;
+control = a command to the player, such as pause, skip or subtitles; question = asks for a fact; search = everything else.
+referenceTitle is the title the request names, for play, resume, continue_series and similar_to.
+semanticQuery holds mood, theme or plot, as a short description of the title being looked for. Leave out what a filter already says.
+people holds full names of actors and directors. lexicalQuery holds a title the request names in a search.
+Today is ${now.toISOString().slice(0, 10)}.`;
+
+/** Asks the language model. Undefined when it fails twice, and then the first reading stands. */
+export async function planPrompt(text: string, llm: AiProvider, v: Vocabulary, options: { signal?: AbortSignal; now?: Date } = {}): Promise<QueryPlan | undefined> {
+  const { signal, now = new Date() } = options;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const plan = await llm.chatJson({ system: system(v, now), user: text, name: 'query_plan', schema: QueryPlanSchema, ...(signal ? { signal } : {}) });
+      return checked(plan, v);
+    } catch {
+      signal?.throwIfAborted();
+    }
+  }
+  return undefined;
+}
+/** Keeps only names that exist, so an invented one cannot empty the results. */
+function checked(plan: QueryPlan, v: Vocabulary): QueryPlan {
+  const match = (all: readonly string[], name: string | null) => (name ? all.find((x) => plain(x) === plain(name)) : undefined);
+  const f = plan.filters;
+  const strangers = f.people.filter((p) => !v.people.has(p.toLowerCase()));
+  const genres = f.genres.flatMap((g) => match(v.genres, g) ?? v.genres.find((k) => (GENRE_WORDS[k] ?? []).includes(plain(g))) ?? []);
+  const positive = (n: number | null) => (n !== null && n > 0 ? n : null);
+  return {
+    ...plan,
+    // An actor nobody in the library matches is still worth looking for in the text.
+    semanticQuery: [plan.semanticQuery, ...strangers].filter(Boolean).join(', ') || null,
+    lexicalQuery: plan.lexicalQuery || null, referenceTitle: plan.referenceTitle || null,
+    filters: {
+      ...f, genres: [...new Set(genres)], people: f.people.flatMap((p) => v.people.get(p.toLowerCase()) ?? []),
+      types: [...new Set(f.types)], list: match(v.lists, f.list) ?? null,
+      yearFrom: positive(f.yearFrom), yearTo: positive(f.yearTo), maxRuntimeMinutes: positive(f.maxRuntimeMinutes), minRating: positive(f.minRating),
+    },
+  };
+}

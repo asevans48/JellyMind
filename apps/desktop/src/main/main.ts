@@ -5,11 +5,12 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, type IpcMainInvokeEvent } from 'electron';
 import { tasteOf } from '@jellymind/app-logic';
-import { loadConfig, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
+import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
-import type { Api, Match, Status } from '../api.ts';
+import type { Api, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
+import { ask, think } from './ask.ts';
 import { CoreHost } from './core-host.ts';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
@@ -203,6 +204,9 @@ async function finishSignIn(client: JellyfinClient, username: string): Promise<v
   saved.write({ url: client.baseUrl, userId: client.userId, username, token: client.accessToken, readOnly: false });
 }
 
+const Prompt = z.string().trim().max(500);
+const AskOptions = z.object({ before: QueryPlanSchema.optional(), plan: QueryPlanSchema.optional() });
+
 let quick = 0;
 type Handlers = { [K in Exclude<keyof Api, `on${string}`>]: (...args: unknown[]) => ReturnType<Api[K]> };
 const handlers: Handlers = {
@@ -261,17 +265,15 @@ const handlers: Handlers = {
   setPlayed: (id, on) => live().library.setPlayed(Id.parse(id), on === true),
   clearPosition: (id) => live().library.clearPosition(Id.parse(id)),
   clearLocalChanges: async () => live().library.clearLocalChanges(),
-  search: async (text) => {
+  ask: async (text, options) => {
     const { core, library } = live();
-    const words = z.string().trim().max(500).parse(text);
-    const found = await core.search(words, {});
-    const cards = await library.cards([...found.titles, ...found.episodes].map((f) => f.id));
-    const matches = (list: typeof found.titles): Match[] => list.flatMap((f) => {
-      const card = cards.get(f.id);
-      const why = f.person ? `With ${f.person}` : undefined;
-      return card ? [{ card, ...(why ? { why } : {}) }] : [];
-    });
-    return { titles: matches(found.titles), episodes: matches(found.episodes), meaning: found.meaning };
+    const { before, plan } = AskOptions.parse(options ?? {});
+    return ask(core, library, Prompt.parse(text), { before, plan });
+  },
+  think: async (text, options) => {
+    const { core, library } = live();
+    const { before } = AskOptions.parse(options ?? {});
+    return think(core, library, Prompt.parse(text), before);
   },
   similar: async (id) => {
     const { core, library } = live();

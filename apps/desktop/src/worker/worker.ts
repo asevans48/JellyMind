@@ -18,6 +18,8 @@ const live = async (): Promise<Core> => {
   return opening;
 };
 
+let thinking = new AbortController();
+
 async function openStore({ path, vendor }: OpenOptions): Promise<DuckDbStore> {
   const ftsExtension = ftsExtensionIn(vendor);
   mkdirSync(dirname(path), { recursive: true });
@@ -56,7 +58,13 @@ const calls: CoreCalls = {
   },
   put: async (items) => (await live()).put(items),
   settle: async (ids) => (await live()).settle(ids),
-  search: async (text, options) => (await live()).search(text, options),
+  read: async (text, lists) => (await live()).read(text, lists),
+  plan: async (text, lists) => {
+    thinking.abort();
+    thinking = new AbortController();
+    return (await live()).plan(text, lists, thinking.signal);
+  },
+  find: async (plan, options) => (await live()).find(plan, options),
   similar: async (id, limit) => (await live()).similar(id, limit),
   home: async (taste) => (await live()).home(taste),
   close: async () => {

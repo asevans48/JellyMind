@@ -119,7 +119,12 @@ export class CoreHost {
     });
     return this.#syncing;
   }
-  search: CoreCalls['search'] = (text, options) => this.#ask('search', text, options);
+  read: CoreCalls['read'] = (text, lists) => this.#ask('read', text, lists);
+  plan: CoreCalls['plan'] = (text, lists) => this.#ask('plan', text, lists);
+  find: CoreCalls['find'] = (plan, options) => this.#ask('find', plan, options);
+  get thinks(): boolean {
+    return this.#status?.llm ?? false;
+  }
   home: CoreCalls['home'] = (taste) => this.#ask('home', taste);
   similar: CoreCalls['similar'] = (id, limit) => this.#ask('similar', id, limit);
 

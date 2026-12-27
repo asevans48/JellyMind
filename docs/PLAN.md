@@ -739,6 +739,18 @@ Left from Phase 1 for the phase that supplies them: AI themes, match reasons and
 prompt as more than a search box (Phase 5), voice (Phase 6), and trickplay thumbnails. The Who's
 watching screen is skipped: one connection is one viewer.
 
+### 6.5 Phase 5 results
+
+| Item | Result |
+|---|---|
+| Built | Prompts read into a plan by rules first, and by the language model only when words are left over. Each part of the plan is a chip that can be removed. Follow-ups that narrow the results, a panel of genres, recent prompts and examples, "play …" and "continue …", and typed commands in the player (`/`) |
+| When it acts | Only on Enter, never while typing. A guessed name is announced as the closest match |
+| Rules alone (`pnpm eval:prompts`) | 28 of 28 invented prompts, 0.3 ms each |
+| With the AI server's `fast` model | 34 of 36. It missed "a short one before bed, nothing scary" and "a detective show, but not too dark": a plan cannot yet say what to leave out |
+| Time for the language model | 4 to 8 s for one request, 12.6 s median with three at once. Results from the rules show first and are replaced only when the model reads something different |
+| Read-only check on the live server | Passed, reads only |
+| Not covered | Prompts written by the owner. The 36 were invented together with the rules, so real prompts will do worse |
+
 ## 7. Risks
 
 | Risk | Mitigation |

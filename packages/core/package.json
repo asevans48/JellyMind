@@ -6,6 +6,7 @@
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@jellymind/ai": "workspace:*",
+    "@jellymind/app-logic": "workspace:*",
     "@jellymind/contracts": "workspace:*",
     "@jellymind/store": "workspace:*",
     "zod": "4.6.7"

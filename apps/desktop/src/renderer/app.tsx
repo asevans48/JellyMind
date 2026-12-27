@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { search, type Card, type HomeParts, type Library } from '@jellymind/app-logic';
-import type { Match, SearchResult, Status } from '../api.ts';
+import type { Card, HomeParts, Library } from '@jellymind/app-logic';
+import type { Status } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { TitleCard } from './cards.tsx';
 import { Connect } from './connect.tsx';
 import { moveFocus } from './focus.ts';
 import { Icon } from './icons.tsx';
 import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, ThemePage, TitlePage, TypePage } from './pages.tsx';
 import { Player } from './player.tsx';
-import { StoreContext, useStore, type PlayRequest, type Store, type View } from './store.tsx';
+import { PromptPanel, Results } from './prompt.tsx';
+import { StoreContext, type PlayRequest, type Store, type View } from './store.tsx';
 
 export function App() {
   const [status, setStatus] = useState<Status>({ phase: 'loading' });
@@ -37,6 +37,8 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const [playing, setPlaying] = useState<PlayRequest>();
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [text, setText] = useState('');
+  const [enter, setEnter] = useState(0);
+  const [asking, setAsking] = useState(false);
   const prompt = useRef<HTMLInputElement>(null);
   const place = places.at(-1) ?? { view: { name: 'home' }, scroll: 0 };
   const { view } = place;
@@ -140,6 +142,14 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           else toast('This show has no episodes yet');
         }, (e: unknown) => toast(message(e)));
       },
+      playList: (id) => {
+        api.listItems(id).then((cards) => {
+          const order = cards.filter((c) => c.type !== 'Series');
+          const [head, ...queue] = order.slice(Math.max(0, order.findIndex((c) => !c.played))).map((c) => c.id);
+          if (head) setPlaying({ id: head, queue });
+          else toast('There is nothing to play in this list');
+        }, (e: unknown) => toast(message(e)));
+      },
       save: (card) => {
         const on = !card.favourite;
         void favourite(card, on);
@@ -174,15 +184,22 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
               <button type="button" key={name} aria-current={!words && view.name === name ? 'page' : undefined} onClick={() => go({ name } as View)}>{label}</button>
             ))}
           </div>
+          <div className="prompt-box">
           <label className="prompt">
-            <Icon name="search" size={18} />
-            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder="Search by title, person, or what happens in it" aria-label="Search" spellCheck={false} />
+            <Icon name="spark" size={18} />
+            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask for anything to watch" aria-label="Search"
+              onFocus={() => setAsking(true)} onBlur={() => setAsking(false)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && setEnter((n) => n + 1)} spellCheck={false} />
             {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : <kbd>/</kbd>}
           </label>
+          {asking && !words && <PromptPanel use={(t) => {
+            setText(t);
+            setEnter((n) => n + 1);
+          }} />}
+          </div>
           {status.readOnly && <button type="button" className="pill tag" onClick={() => go({ name: 'settings' })}>Read-only</button>}
           <button type="button" className="avatar" aria-label="Settings" title={status.user} onClick={() => go({ name: 'settings' })}>{status.user.slice(0, 1).toUpperCase()}</button>
         </nav>
-        {words ? <Results words={words} /> : <Page view={view} />}
+        {words ? <Results words={words} enter={enter} /> : <Page view={view} />}
         <div className="toasts" role="status">
           {toasts.map((t) => (
             <div className="toast" key={t.id}>{t.text}{t.undo && <button type="button" className="text-button" onClick={() => {
@@ -196,35 +213,6 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
     </StoreContext.Provider>
   );
 
-}
-
-function Results({ words: q }: { words: string }) {
-  const { library } = useStore();
-  const [answer, setAnswer] = useState<{ q: string; found: SearchResult }>();
-  useEffect(() => {
-    let current = true;
-    const timer = setTimeout(() => {
-      // If the index is not running yet, the plain matches below stay.
-      api.search(q).then((found) => current && setAnswer({ q, found }), () => {});
-    }, 150);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [q, library]);
-  // Titles with these very words show at once; the index answers a moment later.
-  const quick = useMemo((): Match[] => search(library.titles, q).map((card) => ({ card })), [library, q]);
-  const titles = answer?.q === q ? answer.found.titles : quick.length ? quick : (answer?.found.titles ?? []);
-  const episodes = answer?.q === q ? answer.found.episodes : [];
-  const described = answer?.q === q && answer.found.meaning && !titles.some((m) => m.why) && !quick.length;
-  const none = !titles.length && !episodes.length;
-  return (
-    <main className="page" aria-busy={answer?.q !== q}>
-      <header className="heading"><div><h1>{none ? `Nothing found for “${q}”` : `Results for “${q}”`}</h1>{described && !none && <p className="why">Closest to what you described</p>}{none && <p className="meta">Try fewer words, a genre, or part of a title.</p>}</div></header>
-      <div className="grid">{titles.map((m) => <TitleCard key={m.card.id} card={m.card} why={m.why} />)}</div>
-      {episodes.length > 0 && <section className="band"><h2>Episodes</h2><div className="grid wide-grid">{episodes.map((m) => <TitleCard key={m.card.id} card={m.card} wide />)}</div></section>}
-    </main>
-  );
 }
 
 function Page({ view }: { view: View }) {

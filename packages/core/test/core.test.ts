@@ -105,4 +105,19 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
     expect(c.status()).toMatchObject({ items: 6, embedders: [{ done: 6, working: false }] });
     await c.close();
   });
+  it('carries out a plan within the viewer\'s own limits', async () => {
+    const c = await core({ items: LIBRARY.map((i, n) => ({ ...i, rating: 5 + n / 2, runtime: 3600 + n * 1200 })) });
+    await c.embedded();
+    const ask = async (text: string, more: Parameters<typeof c.find>[1] = {}) => ids((await c.find(c.read(text, []).plan, more)).titles);
+    expect(await ask('mystery')).toEqual(['pines', 'tide', 'ferry']);
+    expect(await ask('mystery', { not: ['pines'], only: ['pines', 'ferry'] })).toEqual(['ferry']);
+    expect(await ask('mysteries under 2 hours')).toEqual(['tide', 'ferry']);
+    expect(await ask('the shortest mystery')).toEqual(['ferry', 'tide', 'pines']);
+    expect((await ask('a passenger vanishes, unwatched', { not: ['ferry'] }))[0]).toBe('tide');
+    expect((await ask('like low tide'))[0]).toBe('ferry');
+    expect(await ask('something like low tide from before 2019', {})).toBeDefined();
+    expect((await c.find(c.read('play low tid').plan)).reference).toMatchObject({ id: 'tide' });
+    expect(await c.plan('anything')).toBeUndefined();
+    await c.close();
+  });
 });

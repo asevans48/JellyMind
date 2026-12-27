@@ -1,5 +1,7 @@
 import { embedQuery, type AiProvider, type Embedder } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
+import type { QueryPlan } from '@jellymind/contracts';
+import { planPrompt, readPrompt, type Reading, type Vocabulary } from './prompt.ts';
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
 import { TitleIndex, toStored } from './text.ts';
 import { findThemes, nameTheme, type Theme, type ThemeState } from './themes.ts';
@@ -39,6 +41,11 @@ export interface SearchAnswer {
   meaning: boolean;
 }
 
+export interface PlanAnswer extends SearchAnswer {
+  /** The title the plan names, and how sure the match is. */
+  reference?: { id: string; score: number } | undefined;
+}
+
 /**
  * How much full text counts next to meaning. Set by `pnpm eval`: more than this pushes the right
  * answer to a description down the list; names and titles are handled by their own steps.
@@ -59,6 +66,7 @@ export class Core {
   #items = new Map<string, IndexItem>();
   #names: TitleIndex | undefined;
   #people: Map<string, string> | undefined;
+  #genres: string[] | undefined;
   #hashes = new Map<string, string>();
   #done = new Map<string, number>();
   #working = new Map<string, Promise<void>>();
@@ -131,7 +139,7 @@ export class Core {
       this.#items.set(r.item.id, r.item);
       this.#hashes.set(r.item.id, r.hash);
     }
-    this.#names = this.#people = undefined;
+    this.#names = this.#people = this.#genres = undefined;
     return changed.length;
   }
 
@@ -144,7 +152,7 @@ export class Core {
       this.#items.delete(id);
       this.#hashes.delete(id);
     }
-    if (gone.length) this.#names = this.#people = undefined;
+    if (gone.length) this.#names = this.#people = this.#genres = undefined;
     await this.#store.finish();
     this.#vectors = undefined;
     this.#report();
@@ -288,6 +296,58 @@ export class Core {
     };
   }
 
+  #vocabulary(lists: readonly string[]): Vocabulary {
+    this.#genres ??= [...new Set([...this.#items.values()].flatMap((i) => i.genres))].toSorted();
+    return { genres: this.#genres, people: this.people, lists, titles: this.titles };
+  }
+  /** What a prompt means, without a language model. `lists` are the viewer's own, by name. */
+  read(text: string, lists: readonly string[] = []): Reading {
+    return readPrompt(text, this.#vocabulary(lists));
+  }
+  /** What the language model makes of it. Undefined without one, or when it fails. */
+  async plan(text: string, lists: readonly string[] = [], signal?: AbortSignal): Promise<QueryPlan | undefined> {
+    return this.llm && planPrompt(text, this.llm, this.#vocabulary(lists), signal ? { signal } : {});
+  }
+
+  /** Carries out a plan. `only` and `not` are ids that depend on the viewer, such as what they have watched. */
+  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; limit?: number } = {}): Promise<PlanAnswer> {
+    const { limit = 60 } = options;
+    const { filters: f, sort } = plan;
+    const filter: Filter = {
+      genres: f.genres, people: f.people, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
+      maxRuntime: f.maxRuntimeMinutes === null ? undefined : f.maxRuntimeMinutes * 60 + 59, minRating: f.minRating ?? undefined,
+      ...(f.types.length ? { types: f.types } : {}),
+    };
+    const only = options.only && new Set(options.only);
+    const not = new Set(options.not);
+    const open = (id: string) => !not.has(id) && (only?.has(id) ?? true);
+    const arrange = (list: Found[]) => {
+      const kept = list.filter((x) => open(x.id));
+      if (sort === 'relevance') return kept.slice(0, limit);
+      const value = (x: Found) => {
+        const i = this.#items.get(x.id);
+        return sort === 'rating' ? (i?.rating ?? 0) : sort === 'newest' ? Date.parse(i?.added ?? '') || 0 : -(i?.runtime ?? Infinity);
+      };
+      // With a description too, only titles that fit it well are put in order.
+      return (text || plan.referenceTitle ? kept.slice(0, 24) : kept).toSorted((a, b) => value(b) - value(a)).slice(0, limit);
+    };
+    const named = plan.referenceTitle ? this.titles.find(plan.referenceTitle, { limit: 1, atLeast: 0.5 })[0] : undefined;
+    const reference = named && { id: named.item.id, score: named.score };
+    const text = [plan.semanticQuery, plan.lexicalQuery].filter(Boolean).join(' ');
+    if (plan.intent === 'similar_to' && reference) {
+      const alike = (await this.similar(reference.id, 200)).filter((x) => matches(this.#items.get(x.id), filter));
+      return { titles: arrange(alike), episodes: [], meaning: true, reference };
+    }
+    if (text) {
+      // Enough to still fill the page after the viewer's own limits.
+      const found = await this.search(text, { filter, limit: only || not.size ? 1000 : Math.max(limit, 60) });
+      return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference };
+    }
+    const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && matches(i, filter));
+    const titles = all.toSorted((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).map((i): Found => ({ id: i.id, score: i.rating ?? 0, why: [] }));
+    return { titles: arrange(titles), episodes: [], meaning: false, reference };
+  }
+
   #merge(text: string, byWord: Hit[], near: Hit[], types: ItemType[], filter: Filter): Found[] {
     const found = new Map<string, Found>();
     const add = (id: string, score: number, why: Why, person?: string) => {
@@ -358,6 +418,19 @@ export class Core {
       .toSorted((a, b) => b.score - a.score)
       .slice(0, limit);
   }
+}
+
+/** The same rules as the stores apply, for lists made without them. */
+function matches(i: IndexItem | undefined, f: Filter): boolean {
+  if (!i) return false;
+  const genres = i.genres.map((g) => g.toLowerCase());
+  const people = i.people.join('\n').toLowerCase();
+  return (
+    (!f.types?.length || f.types.includes(i.type)) && (f.genres ?? []).every((g) => genres.includes(g.toLowerCase())) &&
+    (f.people ?? []).every((p) => people.includes(p.toLowerCase())) &&
+    (f.yearFrom === undefined || (i.year ?? -Infinity) >= f.yearFrom) && (f.yearTo === undefined || (i.year ?? Infinity) <= f.yearTo) &&
+    (f.maxRuntime === undefined || (i.runtime ?? Infinity) <= f.maxRuntime) && (f.minRating === undefined || (i.rating ?? 0) >= f.minRating)
+  );
 }
 
 /** How much two titles share in genres, people and age, from 0 to 1. */

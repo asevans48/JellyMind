@@ -1,5 +1,5 @@
-import type { AiConfig, EmbeddingsSource } from '@jellymind/contracts';
-import type { Core, Found, Home, IndexItem, IndexStatus, SearchAnswer, Taste } from '@jellymind/core';
+import type { AiConfig, EmbeddingsSource, QueryPlan } from '@jellymind/contracts';
+import type { Found, Home, IndexItem, IndexStatus, PlanAnswer, Reading, Taste } from '@jellymind/core';
 
 /** Between the main process and the process that holds the index and the model. */
 export interface OpenOptions {
@@ -16,7 +16,10 @@ export interface CoreCalls {
   open(options: OpenOptions): Promise<IndexStatus>;
   put(items: IndexItem[]): Promise<number>;
   settle(ids: string[]): Promise<void>;
-  search(text: string, options: Omit<NonNullable<Parameters<Core['search']>[1]>, 'signal'>): Promise<SearchAnswer>;
+  read(text: string, lists: string[]): Promise<Reading>;
+  /** A newer call cancels the one before it. */
+  plan(text: string, lists: string[]): Promise<QueryPlan | undefined>;
+  find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer>;
   similar(id: string, limit: number): Promise<Found[]>;
   home(taste: Taste): Promise<Home | undefined>;
   close(): Promise<void>;

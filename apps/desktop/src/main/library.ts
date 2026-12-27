@@ -189,6 +189,13 @@ export class LibraryService {
     );
   }
 
+  titles(): Card[] {
+    return this.#titles.map((t) => this.card(this.#items.get(t.Id ?? '') ?? t));
+  }
+  get lists(): readonly ListCard[] {
+    return this.#lists;
+  }
+
   async view(): Promise<Library> {
     const finish = new Map<string, Card>();
     const next = new Map<string, Card>();
@@ -224,7 +231,7 @@ export class LibraryService {
       if (c) next.set(seriesId, c);
     }
     return {
-      titles: this.#titles.map((t) => this.card(this.#items.get(t.Id ?? '') ?? t)),
+      titles: this.titles(),
       finish: [...finish.values()],
       next: [...next.values()].toSorted((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? '')),
       lists: this.#lists,
