@@ -2,10 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BUILT_IN, fromPcm, SPEECH_BUILT_IN } from '../src/index.ts';
 import { LocalEmbedder } from '../src/local.ts';
 import { LocalRecogniser } from '../src/speech-local.ts';
+
+// Loading and running a real model takes far longer on a small machine, such as the ones that run CI.
+vi.setConfig({ testTimeout: 120_000 });
 
 const folder = join(import.meta.dirname, '../../../models', BUILT_IN.name);
 
