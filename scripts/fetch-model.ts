@@ -27,4 +27,5 @@ await Promise.all(Object.entries(model.files).map(async ([file, expected]) => {
   await writeFile(`${path}.part`, data);
   await rename(`${path}.part`, path);
 }));
+if (model.notice) await writeFile(join(folder, 'Notice.txt'), `${model.notice}\n`);
 console.log(`${model.name} is in models/ (${model.licence})`);

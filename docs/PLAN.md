@@ -84,7 +84,7 @@ spikes/             Phase 0 experiments, rerunnable
 eval/               golden queries and relevance/intent harness
 docs/
   PLAN.md           this file
-  design/           design plan, DESIGN.md design system, Stitch prompts and Stitch results
+  design/           design plan and DESIGN.md design system
 ```
 
 ## 3. Jellyfin integration
@@ -564,13 +564,18 @@ described the title from memory without naming it, and each method had to find i
 - Equal weight for full text helps the small models and hurts Gemma.
 - For similar titles, every model put titles from the same collection close together (90 to 96%).
   The no-model method reached 66%.
-- **Built in now: bge-small-en-v1.5.** EmbeddingGemma is in the same table (`packages/ai/src/models.ts`)
-  and is one line to switch to. See decision 16.
+- **Built in: EmbeddingGemma** (decision 16). bge-small stays in the same table
+  (`packages/ai/src/models.ts`) and is one line to switch to. At 40 ms each, the whole library of about
+  2,800 movies, shows and episodes takes around two minutes to index, once.
+- Full text must not outvote it: every weight tried lowered its score on descriptions. It is still
+  needed for names and exact titles, which this trial did not test. The Phase 2 eval sets the weight.
+- **Licence.** The Gemma terms allow shipping it. Every release must carry the `Notice.txt` that
+  `pnpm model` writes, a copy of the terms, and the terms' use restrictions in JellyMind's own licence
+  or terms of use. The model files are not in git.
 - Works in a packaged macOS app, in a utility process (`pnpm spike:model`). The runtime adds about
   45 MB. It has no build for Intel Macs, which would need the AI server or full text only. Windows
   and Linux are untested.
-- Both candidates are strongest in English (bge-small is English only). A library in other languages
-  needs its own trial.
+- The trial was in English only. A library in other languages needs its own.
 
 ### 4.10 Recommendations
 
@@ -664,7 +669,7 @@ each other and of Phase 3.
 | 4 | Recommendations and home | Taste profile, library clustering and naming, home row composer with reasons, rows built from favourites, collections and playlists, themes in the genre hub, Not interested | Held-out watch history and held-out favourites reappear in top picks at the target rate; every personalised row shows a reason; themes pass a human review |
 | 5 | Prompt intelligence | Fast-path grammar, QueryPlan, planner, refinement, plan chips, play/resume/next-up intents, favourites, collection and playlist filters, progressive results | Intent eval set passes its threshold; commands work without an LLM configured |
 | 6 | Voice | STT proxy, push to talk, vocabulary biasing, transcript correction, in-player voice commands | Spoken prompts for a test list of awkward titles resolve to the right items |
-| 7 | Desktop release | Packaging, signing, notarisation, auto-update, onboarding, settings, error and offline states, accessibility. Optional mpv backend | Signed installers for macOS, Windows and Linux |
+| 7 | Desktop release | Packaging, signing, notarisation, auto-update, onboarding, settings, error and offline states, accessibility. The Gemma notice, terms and use restrictions (section 4.9). Optional mpv backend | Signed installers for macOS, Windows and Linux |
 | 8 | Mobile | Expo app on shared packages, native player, platform speech, remote Core only | iOS and Android builds with search, voice and playback |
 | 9 | Fire TV | 10-foot UI with D-pad focus, Quick Connect login, native player, voice input approach, Appstore submission | Running on a real stick of each targeted OS |
 | 10 | Deeper AI (stretch) | Subtitle and scene search that jumps to the timestamp, model-generated mood tags per title, multiple servers | — |
@@ -746,7 +751,7 @@ watching screen is skipped: one connection is one viewer.
 | 13 | Collections and playlists: use what the server has, or make them in JellyMind? | Use what the server has, including everything SmartLists produces. JellyMind creates none (section 3.4) |
 | 14 | If making lists in JellyMind is wanted later, where do they live? | Open, and nothing is built until it is answered. Real Jellyfin playlists are visible in every app but add content to the server; lists kept by JellyMind change nothing on the server but exist only in JellyMind |
 | 15 | Do titles saved in JellyMind become Jellyfin favourites? | Yes once read-only mode is off, so they appear in other Jellyfin apps. While it is on they stay on this device |
-| 16 | Which model is built in? | bge-small-en-v1.5 for now: 33 MB, MIT licence. EmbeddingGemma found the right title far more often, but is 213 MB and comes under Google's Gemma terms, which must be passed on with the app. The owner decides |
+| 16 | Which model is built in? | Settled by the owner: EmbeddingGemma, for its search quality. 213 MB, under Google's Gemma terms (section 4.9) |
 
 ## 9. References
 

@@ -8,13 +8,16 @@ Needs Node 24, pnpm and, for now, `ffmpeg` on the machine (`brew install ffmpeg`
 
 ```sh
 pnpm install
-pnpm model      # the built-in embeddings model, 33 MB, once
+pnpm model      # the built-in embeddings model, 213 MB, once
 pnpm app:mock   # an invented library; nothing leaves this machine
 pnpm app        # your own server, from .env.local and secrets/; or the connect screen if none is set
 ```
 
 JellyMind starts in read-only mode: it changes nothing on the server, and keeps your list and
 progress on this device.
+
+The built-in model is EmbeddingGemma. Gemma is provided under and subject to the Gemma Terms of Use
+found at gemma.ai/resources/terms.
 
 ## Check it
 

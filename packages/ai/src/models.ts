@@ -4,6 +4,8 @@ export interface LocalModel {
   repository: string;
   revision: string;
   licence: string;
+  /** Wording the licence wants in a "Notice" file beside the model wherever it is shipped. */
+  notice?: string;
   /** Relative to the model's folder. */
   file: string;
   /** Which token's vector stands for the text, or the average, or a ready-made output. */
@@ -30,7 +32,9 @@ export const LOCAL_MODELS = {
   },
   'embeddinggemma-300m': {
     name: 'embeddinggemma-300m', repository: 'onnx-community/embeddinggemma-300m-ONNX', revision: '5090578d9565bb06545b4552f76e6bc2c93e4a66',
-    licence: 'Gemma Terms of Use', file: 'onnx/model_q4.onnx', pooling: 'sentence', dimensions: 768, maxTokens: 512,
+    licence: 'Gemma Terms of Use',
+    notice: 'Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms',
+    file: 'onnx/model_q4.onnx', pooling: 'sentence', dimensions: 768, maxTokens: 512,
     queryPrefix: 'task: search result | query: ', documentPrefix: 'title: none | text: ',
     files: {
       'tokenizer.json': '4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47',
@@ -42,4 +46,4 @@ export const LOCAL_MODELS = {
 } as const satisfies Record<string, LocalModel>;
 
 /** The one built into the app. Changing it re-indexes the library. */
-export const BUILT_IN: LocalModel = LOCAL_MODELS['bge-small-en-v1.5'];
+export const BUILT_IN: LocalModel = LOCAL_MODELS['embeddinggemma-300m'];
