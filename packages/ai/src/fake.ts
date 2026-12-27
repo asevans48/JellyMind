@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Embedder } from './embedder.ts';
 import { AiError, type AiProvider, type ChatJsonRequest } from './provider.ts';
 
 /**
@@ -37,5 +38,24 @@ export class FakeAiProvider implements AiProvider {
     const parsed = schema.safeParse(this.#replies.get(user));
     if (!parsed.success) throw new AiError('bad-reply', 'The canned reply does not match the schema');
     return parsed.data;
+  }
+}
+
+/** The fake provider's vectors behind the embedder interface. */
+export class FakeEmbedder implements Embedder {
+  readonly fingerprint: string;
+  readonly #provider: FakeAiProvider;
+  /** Set to make every call fail, as when a server is off. */
+  broken = false;
+  calls = 0;
+
+  constructor(name = 'fake', dimensions = 256) {
+    this.fingerprint = name;
+    this.#provider = new FakeAiProvider({ dimensions });
+  }
+  async embed(texts: readonly string[]): Promise<number[][]> {
+    this.calls++;
+    if (this.broken) throw new AiError('network', 'The fake is switched off');
+    return this.#provider.embed(texts);
   }
 }

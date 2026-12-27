@@ -20,6 +20,7 @@ export interface MockItem {
   Overview?: string;
   Genres?: string[];
   CommunityRating?: number;
+  People?: { Name: string; Type: string; Role?: string }[];
   DateCreated: string;
   SeriesId?: string;
   SeriesName?: string;
@@ -65,6 +66,12 @@ const series = (n: number, name: string, genres: string[], overview: string, epi
   })),
 ];
 
+const CAST: Record<string, string[]> = {
+  'The Long Orbit': ['Mara Voss', 'Teo Lindqvist'], 'Night Ferry': ['Mara Voss', 'Ivo Harrow'], 'Low Tide': ['Ivo Harrow'], 'Monolith Nine': ['Teo Lindqvist'],
+};
+const withCast = (i: MockItem): MockItem =>
+  CAST[i.Name] ? { ...i, People: (CAST[i.Name] ?? []).map((Name) => ({ Name, Type: 'Actor', Role: 'Lead' })) } : i;
+
 export const LIBRARY: readonly MockItem[] = [
   movie(1, 'The Long Orbit', 2021, 134, ['Sci-fi', 'Drama'], 8.1, 'A relay engineer decodes a signal from an abandoned probe.'),
   movie(2, 'Night Ferry', 2019, 112, ['Mystery', 'Thriller'], 7.4, 'A passenger vanishes between two harbours.'),
@@ -86,7 +93,7 @@ export const LIBRARY: readonly MockItem[] = [
   movie(18, 'Raincheck', 2018, 94, ['Romance', 'Comedy'], 6.6, 'A first date, postponed eleven times.'),
   ...series(0x31, 'Hollow Pines', ['Mystery', 'Drama'], 'A ranger reopens an old case.', ['Arrival', 'The Quarry', 'Frost Line']),
   ...series(0x32, 'Signal North', ['Sci-fi'], 'An Arctic station goes quiet.', ['Icebound', 'Static', 'Thaw']),
-];
+].map(withCast);
 
 const byName = (...names: string[]) => names.map((n) => LIBRARY.find((i) => i.Name === n)?.Id ?? '');
 export const LISTS: readonly MockList[] = [

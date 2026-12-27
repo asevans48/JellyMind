@@ -12,8 +12,12 @@ build/
 .turbo/
 coverage/
 
-# Downloaded by scripts/fetch-model.ts
+# Downloaded when building, by `pnpm model`
 /models/
+/vendor/
+
+# Real searches and scores from the owner's library
+/.eval/
 
 # Local data
 *.duckdb

@@ -1,6 +1,6 @@
 :root {
   --bg: #0a0c10; --s1: #12151c; --s2: #1a1e28; --s3: #232836; --text: #f3f5f9; --dim: #a6aebf; --faint: #7f879b; --line: #2c3242;
-  --teal: #3fe0c5; --on-teal: #06231f; --teal-box: #123833; --on-teal-box: #b9f7ec; --error: #f87171;
+  --violet: #a48cff; --teal: #3fe0c5; --on-teal: #06231f; --teal-box: #123833; --on-teal-box: #b9f7ec; --error: #f87171;
   --margin: 48px; --quick: 120ms ease-out; --slow: 220ms ease-out; --nav: 72px;
   color-scheme: dark; background: var(--bg); color: var(--text);
   font: 15px/1.5 'Inter Variable', system-ui, sans-serif; scrollbar-color: var(--s3) transparent;
@@ -118,6 +118,7 @@ select.pill { appearance: none; }
 .card-text { display: grid; padding-top: 10px; }
 .card-text strong, .tile-text strong { font-size: 14px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-text .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.why { font-size: 12px; color: var(--violet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .no-art { display: grid; place-items: center; width: 100%; height: 100%; padding: 12px; text-align: center; color: var(--dim); font-size: 14px; }
 .bar { position: absolute; inset: auto 0 0; height: 4px; background: rgb(255 255 255 / 0.22); overflow: hidden; }
 .bar > span { display: block; height: 100%; background: var(--teal); }

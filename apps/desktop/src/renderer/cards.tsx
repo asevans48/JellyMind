@@ -60,7 +60,7 @@ function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }
   );
 }
 
-export function TitleCard({ card, wide = false, onClick }: { card: Card; wide?: boolean; onClick?: () => void }) {
+export function TitleCard({ card, wide = false, onClick, why }: { card: Card; wide?: boolean; onClick?: () => void; why?: string | undefined }) {
   const { open, playCard, setPlayed, clearPosition, play } = useStore();
   const [rect, setRect] = useState<DOMRect>();
   const [menu, setMenu] = useState(false);
@@ -99,7 +99,7 @@ export function TitleCard({ card, wide = false, onClick }: { card: Card; wide?: 
           {!wide && card.played && <span className="seen" title="Watched"><Icon name="check" size={14} /></span>}
           <Bar value={progress(card)} />
         </span>
-        <span className="card-text"><strong>{card.title}</strong><span className="meta">{caption(card, wide)}</span></span>
+        <span className="card-text"><strong>{card.title}</strong><span className="meta">{caption(card, wide)}</span>{why && <span className="why">{why}</span>}</span>
       </button>
       {wide && (
         <div className="card-menu">

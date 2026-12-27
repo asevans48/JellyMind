@@ -383,9 +383,9 @@ One logical schema, two implementations, one conformance test suite that both mu
 | Capability | DuckDB | Postgres |
 |---|---|---|
 | Lexical | `fts` extension, BM25 via `match_bm25` | weighted `tsvector` generated column + GIN, `websearch_to_tsquery`, `ts_rank_cd` |
-| Vector | `FLOAT[n]` column, exact `array_cosine_similarity` scan | `pgvector` column + HNSW index |
-| Fuzzy title | `jaro_winkler_similarity` | `pg_trgm` |
-| Deployment | One file, one writer process | Any reachable Postgres with `vector` and `pg_trgm` installed |
+| Vector | One table per embedder with a `FLOAT[n]` column, exact `array_cosine_similarity` scan | One table per embedder with a `pgvector` column |
+| Fuzzy title | In Core, by shared letter groups over the titles in memory, so both stores behave the same | The same |
+| Deployment | One file, one writer process | Any reachable Postgres with `vector` installed |
 
 **Not using pgai.** It fills pgvector columns by calling an embeddings service. Its authors archived
 it and stopped maintaining it in February 2026. It also needs a separate Python worker and works on
@@ -708,7 +708,21 @@ Mobile and Fire TV both require Phase 3, since they only work against a remote C
 | Against the live server (`pnpm live:app`) | Passes in read-only mode. Opens in under 3 seconds. A DVD-rip movie starts in 1.2 s, seeks in under 1 s, shows picture subtitles and reaches its end. An episode plays as it is. Collections and playlists open. 308 requests, all GET |
 | Not covered | Packaged app, Windows, Linux, files whose subtitles are separate, and every write to a real Jellyfin server |
 
-Left for the phase that supplies them: AI themes, match reasons and Not interested (Phase 4), the
+### 6.3 Phase 2 results
+
+| Item | Result |
+|---|---|
+| Store interface, DuckDB store, conformance suite | Built. The suite is `packages/store/src/conformance.ts`; DuckDB passes it |
+| Core | Sync by content hash, background embedding that resumes, one index per embedder, hybrid search with reasons, similar titles. Runs in its own process inside the desktop app. If it stops, the app falls back to plain word matching |
+| Search eval (`pnpm eval`), 382 movies and shows | Descriptions: right title in the top 5 for 88% of 73, first for 63%. Exact titles 100% first, titles with a slip 99%, people 100% |
+| Weight of full text | 0.05 next to meaning. At 0.25 and above, descriptions fell below the gate. The range from 0 to 0.1 is within the noise of 73 queries |
+| Speed | About 30 ms a search with the model, on movies and shows only |
+| Live server, read-only (`pnpm live:app`) | 2,802 titles read. Search by meaning is usable after 27 seconds on first run; episodes take a few minutes more. 410 requests, all GET |
+| Not covered | The description queries were written by the AI server's chat model, not by a person. The owner's own searches can be added in `.eval/searches.json`. The HTTP routes of section 4.7 come with the server in Phase 3 |
+
+The eval data comes from the owner's library, so it stays in `.eval/` on this machine and out of git.
+
+Left from Phase 1 for the phase that supplies them: AI themes, match reasons and Not interested (Phase 4), the
 prompt as more than a search box (Phase 5), voice (Phase 6), and trickplay thumbnails. The Who's
 watching screen is skipped: one connection is one viewer.
 

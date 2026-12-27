@@ -4,10 +4,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, type IpcMainInvokeEvent } from 'electron';
-import { loadConfig, type JellyfinConfig } from '@jellymind/contracts';
+import { loadConfig, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
-import type { Api, Status } from '../api.ts';
+import type { Api, Match, Status } from '../api.ts';
+import { CoreHost } from './core-host.ts';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
 import { Overlay } from './overlay.ts';
@@ -80,6 +81,7 @@ interface Connected {
   client: JellyfinClient;
   library: LibraryService;
   media: MediaServer;
+  core: CoreHost;
   playing: Map<string, { itemId: string; duration: number }>;
   stop(): void;
 }
@@ -99,6 +101,17 @@ const live = (): Connected => {
 const makeClient = (config: JellyfinConfig) =>
   new JellyfinClient(config, { deviceId: deviceId(), deviceName: 'JellyMind desktop', version: app.getVersion() });
 
+/** Files that are in the packaged app, and in the repository while developing. */
+const shipped = (name: string) => join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), '../..'), name);
+/** The AI server comes from the settings files. Without them everything runs on this machine. */
+function aiSettings(): Pick<AppConfig, 'ai' | 'embeddingsSource'> {
+  try {
+    return loadConfig({ JELLYMIND_JELLYFIN_URL: 'http://unused', ...process.env });
+  } catch {
+    return { embeddingsSource: 'auto' };
+  }
+}
+
 async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[]): Promise<void> {
   setStatus({ phase: 'loading' });
   const { version, userId } = await client.connect();
@@ -109,20 +122,32 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
 
   let timer: NodeJS.Timeout | undefined;
-  const soon = (reload: boolean) => {
+  let titlesChanged = false;
+  const soon = (titles: boolean) => {
+    titlesChanged ||= titles;
     clearTimeout(timer);
     timer = setTimeout(() => {
-      void (reload ? library.load() : Promise.resolve()).then(() => send('library-changed')).catch(() => {});
+      library.load().then(() => {
+        send('library-changed');
+        if (titlesChanged) core.sync().catch(() => {});
+        titlesChanged = false;
+      }).catch(() => {});
     }, 4000);
   };
-  const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(true) });
+  const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(false) });
   connected?.stop();
+  const { ai, embeddingsSource } = aiSettings();
+  const core = new CoreHost(join(import.meta.dirname, 'worker.js'), {
+    // One index per server and viewer, so it never holds a title this viewer may not see.
+    path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai, embeddingsSource,
+  }, () => library.indexItems(), (view) => send('index', view));
   connected = {
-    client, library, media, playing: new Map(),
+    client, library, media, core, playing: new Map(),
     stop: () => {
       clearTimeout(timer);
       unwatch();
       media.stop();
+      void core.close();
     },
   };
   const ready = () =>
@@ -234,6 +259,24 @@ const handlers: Handlers = {
   setPlayed: (id, on) => live().library.setPlayed(Id.parse(id), on === true),
   clearPosition: (id) => live().library.clearPosition(Id.parse(id)),
   clearLocalChanges: async () => live().library.clearLocalChanges(),
+  search: async (text) => {
+    const { core, library } = live();
+    const words = z.string().trim().max(500).parse(text);
+    const found = await core.search(words, {});
+    const cards = await library.cards([...found.titles, ...found.episodes].map((f) => f.id));
+    const matches = (list: typeof found.titles): Match[] => list.flatMap((f) => {
+      const card = cards.get(f.id);
+      const why = f.person ? `With ${f.person}` : undefined;
+      return card ? [{ card, ...(why ? { why } : {}) }] : [];
+    });
+    return { titles: matches(found.titles), episodes: matches(found.episodes), meaning: found.meaning };
+  },
+  similar: async (id) => {
+    const { core, library } = live();
+    const ids = (await core.similar(Id.parse(id), 14)).map((f) => f.id);
+    return [...(await library.cards(ids)).values()];
+  },
+  index: async () => live().core.view(),
   play: async (id, options) => {
     const { client, library, media, playing } = live();
     const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean() }).parse(options);

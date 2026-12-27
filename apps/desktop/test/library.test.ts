@@ -91,3 +91,18 @@ it('shows collections and this user\'s playlists, with the Smart mark taken off 
     ['collection', 'Lost at Sea', false, 4], ['collection', 'Deep Space', true, 3], ['playlist', 'Friday Night', true, 4],
   ]);
 });
+
+describe('what goes into the index', () => {
+  it('is every movie, series and episode, with nothing about the viewer', async () => {
+    const lib = await service(true);
+    await lib.setFavourite(id('Low Tide'), true);
+    const items = [];
+    for await (const page of lib.indexItems()) items.push(...page);
+    expect(items.map((i) => i.id).toSorted()).toEqual(LIBRARY.map((i) => i.Id).toSorted());
+    const tide = items.find((i) => i.title === 'Low Tide');
+    expect(tide).toMatchObject({ type: 'Movie', year: 2020, people: expect.arrayContaining(['Ivo Harrow']), genres: ['Thriller'] });
+    expect(tide?.collections).toHaveLength(1);
+    expect(JSON.stringify(items)).not.toMatch(/favou?rite|played|position/i);
+    expect(items.at(-1)).toMatchObject({ type: 'Episode', seriesTitle: 'Signal North', season: 1 });
+  });
+});

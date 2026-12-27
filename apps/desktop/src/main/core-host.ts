@@ -1,0 +1,119 @@
+import { utilityProcess, type UtilityProcess } from 'electron';
+import type { IndexItem, IndexStatus } from '@jellymind/core';
+import type { IndexView } from '../api.ts';
+import type { CoreCalls, OpenOptions, Reply } from '../worker/protocol.ts';
+
+type Phase = 'starting' | 'reading' | 'open' | 'failed';
+
+/** Starts the index process and talks to it. The app keeps working without it, on plain word search. */
+export class CoreHost {
+  readonly #file: string;
+  readonly #options: OpenOptions;
+  readonly #read: () => AsyncIterable<IndexItem[]>;
+  readonly #changed: (view: IndexView) => void;
+  #child: UtilityProcess | undefined;
+  #waiting = new Map<number, { ok(v: unknown): void; no(e: Error): void }>();
+  #next = 0;
+  #status: IndexStatus | undefined;
+  #phase: Phase = 'starting';
+  #falls = 0;
+  #closed = false;
+  #syncing: Promise<void> | undefined;
+  #again = false;
+
+  constructor(file: string, options: OpenOptions, read: () => AsyncIterable<IndexItem[]>, changed: (view: IndexView) => void) {
+    this.#file = file;
+    this.#options = options;
+    this.#read = read;
+    this.#changed = changed;
+    this.#start();
+  }
+
+  #start(): void {
+    const child = utilityProcess.fork(this.#file, [], { serviceName: 'JellyMind index', stdio: 'inherit' });
+    this.#child = child;
+    child.on('message', (reply: Reply) => {
+      if ('status' in reply) {
+        this.#status = reply.status;
+        return this.#tell();
+      }
+      const waiting = this.#waiting.get(reply.id);
+      this.#waiting.delete(reply.id);
+      if ('problem' in reply) waiting?.no(new Error(reply.problem));
+      else waiting?.ok(reply.ok);
+    });
+    child.on('exit', () => {
+      for (const w of this.#waiting.values()) w.no(new Error('The index stopped'));
+      this.#waiting.clear();
+      this.#child = undefined;
+      if (this.#closed) return;
+      this.#set('failed');
+      if (++this.#falls <= 3) setTimeout(() => !this.#closed && this.#start(), 2000 * this.#falls);
+    });
+    this.#ask('open', this.#options).then((status) => {
+      this.#status = status;
+      return this.sync();
+    }).catch(() => this.#set('failed'));
+  }
+  #ask<K extends keyof CoreCalls>(call: K, ...args: Parameters<CoreCalls[K]>): ReturnType<CoreCalls[K]> {
+    return new Promise((ok, no) => {
+      if (!this.#child) return no(new Error('The index is not running'));
+      const id = ++this.#next;
+      this.#waiting.set(id, { ok, no });
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      this.#child.postMessage({ id, call, args });
+    }) as ReturnType<CoreCalls[K]>;
+  }
+  #set(phase: Phase): void {
+    this.#phase = phase;
+    this.#tell();
+  }
+  #tell(): void {
+    this.#changed(this.view());
+  }
+
+  view(): IndexView {
+    const embedders = this.#status?.embedders ?? [];
+    const best = embedders.find((e) => !e.working) ?? embedders.toSorted((a, b) => b.done - a.done)[0];
+    const items = this.#status?.items ?? 0;
+    const learning = best !== undefined && best.done < items;
+    return {
+      state: this.#phase === 'open' ? (learning ? 'learning' : 'ready') : this.#phase,
+      items, learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
+      ...(best ? { model: best.name.replace(/^\w+:/, '').replace(/[@:].*$/, '') } : {}),
+    };
+  }
+
+  /** Brings the index in line with the server. A call during a sync runs one more after it. */
+  sync(): Promise<void> {
+    if (this.#syncing) {
+      this.#again = true;
+      return this.#syncing;
+    }
+    this.#syncing = (async () => {
+      do {
+        this.#again = false;
+        this.#set('reading');
+        const ids: string[] = [];
+        for await (const items of this.#read()) {
+          await this.#ask('put', items);
+          ids.push(...items.map((i) => i.id));
+        }
+        await this.#ask('settle', ids);
+        this.#set('open');
+      } while (this.#again && !this.#closed);
+    })().finally(() => {
+      this.#syncing = undefined;
+    });
+    return this.#syncing;
+  }
+  search: CoreCalls['search'] = (text, options) => this.#ask('search', text, options);
+  similar: CoreCalls['similar'] = (id, limit) => this.#ask('similar', id, limit);
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    const child = this.#child;
+    await Promise.race([this.#ask('close').catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+    child?.kill();
+  }
+}

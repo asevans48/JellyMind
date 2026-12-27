@@ -167,7 +167,7 @@ export class MockJellyfin {
       ...fields,
       ...(ticks ? { RunTimeTicks: ticks } : {}),
       ...art(item.Id),
-      ...(item.SeriesId ? { SeriesPrimaryImageTag: 'art' } : { People: PEOPLE, Studios: [{ Name: 'Invented Pictures' }] }),
+      ...(item.SeriesId ? { SeriesPrimaryImageTag: 'art' } : { People: [...(item.People ?? []), ...PEOPLE], Studios: [{ Name: 'Invented Pictures' }] }),
       ...(this.#media && item.Type !== 'Series' ? { MediaSources: [this.#source(item, this.#media)] } : {}),
       MediaType: item.Type === 'Series' ? 'Unknown' : 'Video',
       UserData: { ...d, ...played, Key: item.Id, ItemId: item.Id, ...(pct > 0 ? { PlayedPercentage: pct } : {}) },

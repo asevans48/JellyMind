@@ -1,0 +1,8 @@
+{
+  "name": "@jellymind/store",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./conformance": "./src/conformance.ts" },
+  "dependencies": { "vitest": "5.1.2" }
+}

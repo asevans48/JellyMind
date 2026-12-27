@@ -23,10 +23,15 @@
     "app:mock": "pnpm build && node apps/desktop/test/play-mock.ts",
     "e2e": "pnpm build && node apps/desktop/test/e2e.ts",
     "live:app": "pnpm build && scripts/with-env.sh node apps/desktop/test/live.ts",
-    "model": "node scripts/fetch-model.ts",
+    "model": "node scripts/fetch-model.ts && node packages/store-duckdb/scripts/fetch-fts.ts",
+    "eval:prepare": "scripts/with-env.sh node spikes/embeddings.ts prepare .eval",
+    "eval": "node evals/search.ts",
     "spike:model": "pnpm model && node spikes/desktop/model-package.ts"
   },
   "devDependencies": {
+    "@jellymind/ai": "workspace:*",
+    "@jellymind/core": "workspace:*",
+    "@jellymind/store-duckdb": "workspace:*",
     "@types/node": "^24.0.0",
     "oxlint": "1.99.0",
     "typescript": "7.1.2",

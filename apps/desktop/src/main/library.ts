@@ -1,4 +1,5 @@
 import { cleanGenres, settle, withOverlay, type Card, type Library, type ListCard } from '@jellymind/app-logic';
+import type { IndexItem } from '@jellymind/core';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import type { Details } from '../api.ts';
 import type { Overlay } from './overlay.ts';
@@ -10,6 +11,22 @@ const SMART = /\s*\[smart\]\s*$/i;
 const CODECS: Record<string, string> = { mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', h264: 'H.264', hevc: 'HEVC', vc1: 'VC-1' };
 
 const artUrl = (id: string, type: string, tag: string) => `jm://art/${id}/${type}/${encodeURIComponent(tag)}`;
+
+const ROLES = new Set(['Actor', 'GuestStar', 'Director', 'Writer', 'Creator']);
+function indexItem(i: BaseItemDto, collections: string[]): IndexItem {
+  const people = (i.People ?? []).filter((p) => p.Name && ROLES.has(p.Type ?? ''));
+  // The leading cast, and everyone who made it.
+  const named = [...people.filter((p) => p.Type === 'Actor').slice(0, 12), ...people.filter((p) => p.Type !== 'Actor').slice(0, 8)];
+  const names = (list: { Name?: string | null }[] | null | undefined) => (list ?? []).flatMap((x) => x.Name ?? []);
+  return {
+    id: i.Id ?? '', type: i.Type === 'Episode' ? 'Episode' : i.Type === 'Series' ? 'Series' : 'Movie', title: i.Name ?? '',
+    originalTitle: i.OriginalTitle && i.OriginalTitle !== i.Name ? i.OriginalTitle : undefined, year: i.ProductionYear ?? undefined,
+    genres: cleanGenres(i.Genres ?? []), tags: i.Tags ?? [], people: [...new Set(names(named))], studios: names(i.Studios),
+    overview: i.Overview ?? '', tagline: i.Taglines?.[0], runtime: i.RunTimeTicks ? i.RunTimeTicks / TICKS : undefined,
+    rating: i.CommunityRating ?? undefined, added: i.DateCreated ?? undefined, seriesId: i.SeriesId ?? undefined,
+    seriesTitle: i.SeriesName ?? undefined, season: i.ParentIndexNumber ?? undefined, episode: i.IndexNumber ?? undefined, collections,
+  };
+}
 
 /** Reads the library once, keeps it in memory, and applies the changes kept on this device. */
 export class LibraryService {
@@ -81,6 +98,35 @@ export class LibraryService {
     this.#playlistsAvailable = playlists !== undefined;
     for (const p of playlists ?? []) if (p.Id) add('playlist', p, (await this.#client.playlistItems(p.Id)) ?? []);
     this.#lists = lists;
+  }
+
+  /** Everything worth indexing, in pages: movies and series, then episodes. Nothing about the viewer. */
+  async *indexItems(): AsyncGenerator<IndexItem[]> {
+    const member = new Map<string, string[]>();
+    for (const l of this.#lists) if (l.kind === 'collection') for (const id of l.items) member.set(id, [...(member.get(id) ?? []), l.id]);
+    for (const types of [['Movie', 'Series'], ['Episode']] as const) {
+      for (const lib of this.#watchable()) {
+        if (types[0] === 'Episode' && lib.type === 'movies') continue;
+        for (let startIndex = 0; ; ) {
+          const page = await this.#client.items({
+            libraryId: lib.id, types: [...types], startIndex, limit: 250, sortBy: 'SortName',
+            fields: types[0] === 'Episode' ? ['Overview'] : ['Overview', 'Genres', 'DateCreated', 'People', 'Tags', 'Studios', 'Taglines', 'OriginalTitle'],
+          });
+          yield page.items.flatMap((i) => (i.Id ? [indexItem(i, member.get(i.Id) ?? [])] : []));
+          startIndex += page.items.length;
+          if (!page.items.length || startIndex >= page.total) break;
+        }
+      }
+    }
+  }
+  /** Cards for ids from the index, in that order. Ids that are gone are left out. */
+  async cards(ids: readonly string[]): Promise<Map<string, Card>> {
+    const unknown = ids.filter((id) => !this.#items.has(id));
+    if (unknown.length) this.#keep(await this.#client.itemsById(unknown.slice(0, 100), ['Overview', 'Genres']));
+    return new Map(ids.flatMap((id) => {
+      const item = this.#items.get(id);
+      return item ? [[id, this.card(item)]] : [];
+    }));
   }
 
   card(item: BaseItemDto): Card {

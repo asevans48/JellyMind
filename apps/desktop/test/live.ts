@@ -61,6 +61,31 @@ try {
     if (!good) throw new Error('none');
     return `${good} of ${all}`;
   });
+  await step('the index fills', async () => {
+    const from = Date.now();
+    type View = { state: string; items: number; learned: number; builtIn: boolean };
+    let view = await ask<View>('index');
+    // Movies and shows are learned first. The episodes can finish while the rest is checked.
+    while (view.state === 'starting' || view.state === 'reading' || view.learned < library.titles.length) {
+      if (view.state === 'failed' || Date.now() - from > 90_000) throw new Error('at 0');
+      await page.waitForTimeout(500);
+      view = await ask<View>('index');
+    }
+    return `${view.items} titles read, movies and shows learned after ${Math.round((Date.now() - from) / 1000)} s, ${view.builtIn ? 'on this machine' : 'on the AI server'}`;
+  });
+  await step('search by description, and similar titles', async () => {
+    const times: number[] = [];
+    let last = 0;
+    for (const words of ['a crew stranded far from home', 'an unlikely friendship', 'someone wrongly accused tries to clear their name']) {
+      const t = Date.now();
+      const found = await ask<{ titles: unknown[]; meaning: boolean }>('search', words);
+      times.push(Date.now() - t);
+      if (!found.meaning || !found.titles.length) throw new Error('at 0');
+      last = found.titles.length;
+    }
+    const alike = await ask<unknown[]>('similar', library.titles[0]?.id);
+    return `${last} titles in ${times.join(', ')} ms while still learning, ${alike.length} similar`;
+  });
   const movies = library.titles.filter((t) => t.type === 'Movie' && !t.position);
   let film: Details | undefined;
   for (const m of movies.slice(0, 30)) {
@@ -119,6 +144,10 @@ try {
     let shown = 0;
     for (const l of library.lists.slice(0, 5)) shown += (await ask<unknown[]>('listItems', l.id)).length;
     return `${shown} titles in ${Math.min(5, library.lists.length)} lists`;
+  });
+  await step('episodes are learned too', async () => {
+    const view = await ask<{ state: string; items: number; learned: number }>('index');
+    return `${view.learned} of ${view.items} so far, ${view.state}`;
   });
   await step('only reads were sent', async () => {
     const log = await app.evaluate(() => (globalThis as never as { jellymindRequests(): { method: string }[] }).jellymindRequests().map((r) => r.method));

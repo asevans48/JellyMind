@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { search, type Card, type Library } from '@jellymind/app-logic';
-import type { Status } from '../api.ts';
+import type { Match, SearchResult, Status } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Grid } from './cards.tsx';
+import { TitleCard } from './cards.tsx';
 import { Connect } from './connect.tsx';
 import { moveFocus } from './focus.ts';
 import { Icon } from './icons.tsx';
@@ -154,7 +154,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           </div>
           <label className="prompt">
             <Icon name="search" size={18} />
-            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder="Search titles, genres or plots" aria-label="Search" spellCheck={false} />
+            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder="Search by title, person, or what happens in it" aria-label="Search" spellCheck={false} />
             {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : <kbd>/</kbd>}
           </label>
           {status.readOnly && <button type="button" className="pill tag" onClick={() => go({ name: 'settings' })}>Read-only</button>}
@@ -178,11 +178,29 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
 
 function Results({ words: q }: { words: string }) {
   const { library } = useStore();
-  const found = search(library.titles, q);
+  const [answer, setAnswer] = useState<{ q: string; found: SearchResult }>();
+  useEffect(() => {
+    let current = true;
+    const timer = setTimeout(() => {
+      // If the index is not running yet, the plain matches below stay.
+      api.search(q).then((found) => current && setAnswer({ q, found }), () => {});
+    }, 150);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [q, library]);
+  // Titles with these very words show at once; the index answers a moment later.
+  const quick = useMemo((): Match[] => search(library.titles, q).map((card) => ({ card })), [library, q]);
+  const titles = answer?.q === q ? answer.found.titles : quick.length ? quick : (answer?.found.titles ?? []);
+  const episodes = answer?.q === q ? answer.found.episodes : [];
+  const described = answer?.q === q && answer.found.meaning && !titles.some((m) => m.why) && !quick.length;
+  const none = !titles.length && !episodes.length;
   return (
-    <main className="page">
-      <header className="heading"><div><h1>{found.length ? `Results for “${q}”` : `Nothing found for “${q}”`}</h1><p className="meta">{found.length ? `${found.length} ${found.length === 1 ? 'title' : 'titles'}` : 'Try fewer words, a genre, or part of a title.'}</p></div></header>
-      <Grid cards={found} empty="" />
+    <main className="page" aria-busy={answer?.q !== q}>
+      <header className="heading"><div><h1>{none ? `Nothing found for “${q}”` : `Results for “${q}”`}</h1>{described && !none && <p className="why">Closest to what you described</p>}{none && <p className="meta">Try fewer words, a genre, or part of a title.</p>}</div></header>
+      <div className="grid">{titles.map((m) => <TitleCard key={m.card.id} card={m.card} why={m.why} />)}</div>
+      {episodes.length > 0 && <section className="band"><h2>Episodes</h2><div className="grid wide-grid">{episodes.map((m) => <TitleCard key={m.card.id} card={m.card} wide />)}</div></section>}
     </main>
   );
 }

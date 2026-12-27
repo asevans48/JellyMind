@@ -1,0 +1,295 @@
+import { embedQuery, type AiProvider, type Embedder } from '@jellymind/ai';
+import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
+import { TitleIndex, toStored } from './text.ts';
+import { diversify, dot } from './vectors.ts';
+
+export interface CoreOptions {
+  store: SearchStore;
+  /** Best first. None means full text only. */
+  embedders: readonly Embedder[];
+  llm?: AiProvider | undefined;
+  wordsWeight?: number;
+  onStatus?: (status: IndexStatus) => void;
+}
+export interface IndexStatus {
+  items: number;
+  /** In order of preference. */
+  embedders: { name: string; done: number; working: boolean }[];
+  llm: boolean;
+}
+
+/** Why a title was found, strongest first. */
+export type Why = 'title' | 'person' | 'words' | 'meaning';
+export interface Found { id: string; score: number; why: Why[]; person?: string }
+export interface SearchAnswer {
+  titles: Found[];
+  episodes: Found[];
+  /** False while no embedder has covered the library, or none answered. */
+  meaning: boolean;
+}
+
+/**
+ * How much full text counts next to meaning. Set by `pnpm eval`: more than this pushes the right
+ * answer to a description down the list; names and titles are handled by their own steps.
+ */
+export const WORDS_WEIGHT = 0.05;
+const RANK = 60;
+const TITLES: ItemType[] = ['Movie', 'Series'];
+const BATCH = 8;
+const RETRY_MS = 30_000;
+
+/** Everything JellyMind knows about the library as a whole. Holds nothing about any viewer. */
+export class Core {
+  readonly #store: SearchStore;
+  readonly #embedders: readonly Embedder[];
+  readonly llm: AiProvider | undefined;
+  readonly #wordsWeight: number;
+  readonly #onStatus: ((status: IndexStatus) => void) | undefined;
+  #items = new Map<string, IndexItem>();
+  #names: TitleIndex | undefined;
+  #people: Map<string, string> | undefined;
+  #hashes = new Map<string, string>();
+  #done = new Map<string, number>();
+  #working = new Map<string, Promise<void>>();
+  /** Vectors of movies and series, kept while they do not change. */
+  #vectors: { key: string; map: Promise<Map<string, number[]>> } | undefined;
+  readonly #stop = new AbortController();
+
+  private constructor(o: CoreOptions) {
+    this.#store = o.store;
+    this.#embedders = o.embedders;
+    this.llm = o.llm;
+    this.#wordsWeight = o.wordsWeight ?? WORDS_WEIGHT;
+    this.#onStatus = o.onStatus;
+  }
+
+  static async open(options: CoreOptions): Promise<Core> {
+    const core = new Core(options);
+    await core.#store.keepOnly(core.#embedders.map((e) => e.fingerprint));
+    core.#hashes = await core.#store.hashes();
+    core.#items = new Map((await core.#store.all()).map((i) => [i.id, i]));
+    for (const e of core.#embedders) core.#done.set(e.fingerprint, (await core.#store.coverage(e.fingerprint)).done);
+    return core;
+  }
+  async close(): Promise<void> {
+    this.#stop.abort();
+    await Promise.allSettled(this.#working.values());
+    await this.#store.close();
+  }
+
+  get store(): SearchStore {
+    return this.#store;
+  }
+  get items(): ReadonlyMap<string, IndexItem> {
+    return this.#items;
+  }
+  get titles(): TitleIndex {
+    return (this.#names ??= new TitleIndex([...this.#items.values()].filter((i) => i.type !== 'Episode')));
+  }
+  get people(): ReadonlyMap<string, string> {
+    return (this.#people ??= new Map([...this.#items.values()].flatMap((i) => i.people).map((p) => [p.toLowerCase(), p])));
+  }
+
+  status(): IndexStatus {
+    return {
+      items: this.#items.size, llm: this.llm !== undefined,
+      embedders: this.#embedders.map((e) => ({
+        name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0, working: this.#working.has(e.fingerprint),
+      })),
+    };
+  }
+  #report(): void {
+    if (!this.#stop.signal.aborted) this.#onStatus?.(this.status());
+  }
+
+  // ---- Filling the index ----
+
+  /** Stores what is new or different. Follow the last batch with `settle`. */
+  async put(items: readonly IndexItem[]): Promise<number> {
+    const changed = items.map(toStored).filter((r) => this.#hashes.get(r.item.id) !== r.hash);
+    if (!changed.length) return 0;
+    await this.#store.upsert(changed);
+    for (const r of changed) {
+      this.#items.set(r.item.id, r.item);
+      this.#hashes.set(r.item.id, r.hash);
+    }
+    this.#names = this.#people = undefined;
+    return changed.length;
+  }
+
+  /** `ids` is everything in the library now; anything else is removed. */
+  async settle(ids: readonly string[]): Promise<void> {
+    const keep = new Set(ids);
+    const gone = [...this.#items.keys()].filter((id) => !keep.has(id));
+    await this.#store.remove(gone);
+    for (const id of gone) {
+      this.#items.delete(id);
+      this.#hashes.delete(id);
+    }
+    if (gone.length) this.#names = this.#people = undefined;
+    await this.#store.finish();
+    this.#vectors = undefined;
+    this.#report();
+    this.#embedAll();
+  }
+
+  /** Runs in the background and picks up where it stopped. */
+  #embedAll(): void {
+    for (const e of this.#embedders) {
+      if (this.#working.has(e.fingerprint)) continue;
+      const run = this.#embed(e).catch(() => {}).finally(() => {
+        this.#working.delete(e.fingerprint);
+        this.#report();
+      });
+      this.#working.set(e.fingerprint, run);
+    }
+  }
+  async #embed(e: Embedder): Promise<void> {
+    const { signal } = this.#stop;
+    while (!signal.aborted) {
+      const todo = await this.#store.missing(e.fingerprint, BATCH);
+      const { done } = await this.#store.coverage(e.fingerprint);
+      this.#done.set(e.fingerprint, done);
+      this.#report();
+      if (!todo.length) return;
+      try {
+        const vectors = await e.embed(todo.map((t) => t.text), 'document', signal);
+        await this.#store.putVectors(e.fingerprint, todo.map((t, i) => ({ ...t, vector: vectors[i] ?? [] })));
+        this.#vectors = undefined;
+      } catch {
+        // The AI server may be off for a while. The next embedder keeps searches working meanwhile.
+        await new Promise<void>((done_) => {
+          const timer = setTimeout(done_, RETRY_MS);
+          signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            done_();
+          }, { once: true });
+        });
+      }
+    }
+  }
+  /** For tests and tools: resolves once nothing is left to embed. */
+  async embedded(): Promise<void> {
+    await Promise.all(this.#working.values());
+  }
+
+  /** Embedders whose index is usable: it covers nearly every movie and series. Episodes come last. */
+  #ready(): Embedder[] {
+    const titles = [...this.#items.values()].filter((i) => i.type !== 'Episode').length;
+    return this.#embedders.filter((e) => titles > 0 && (this.#done.get(e.fingerprint) ?? 0) >= titles * 0.95);
+  }
+  /** Vectors of movies and series from the best embedder that is ready. */
+  async titleVectors(): Promise<{ fingerprint: string; map: Map<string, number[]> } | undefined> {
+    const e = this.#ready()[0];
+    if (!e) return undefined;
+    if (this.#vectors?.key !== e.fingerprint) this.#vectors = { key: e.fingerprint, map: this.#store.vectors(e.fingerprint, TITLES) };
+    return { fingerprint: e.fingerprint, map: await this.#vectors.map };
+  }
+
+  // ---- Asking it ----
+
+  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal } = {}): Promise<SearchAnswer> {
+    const { filter = {}, limit = 60, episodes = 12, signal } = options;
+    const words = text.trim();
+    if (!words) return { titles: [], episodes: [], meaning: false };
+    const asked = await embedQuery(words, this.#ready(), signal);
+    signal?.throwIfAborted();
+    const types = filter.types ?? TITLES;
+    const wantsTitles = types.filter((t) => t !== 'Episode');
+    const one = async (of: ItemType[], size: number): Promise<Found[]> => {
+      const f = { ...filter, types: of };
+      const [byWord, near] = await Promise.all([
+        this.#store.lexical(words, f, size),
+        asked ? this.#store.nearest(asked.fingerprint, asked.vector, f, size) : [],
+      ]);
+      return this.#merge(words, byWord, near, of, filter).slice(0, size);
+    };
+    const [titles, parts] = await Promise.all([
+      wantsTitles.length ? one(wantsTitles, limit) : [],
+      episodes || types.includes('Episode') ? one(['Episode'], types.includes('Episode') ? limit : episodes) : [],
+    ]);
+    return {
+      titles, meaning: asked !== undefined,
+      // An episode is only offered beside movies and shows when its own name was typed or its plot says so.
+      episodes: types.includes('Episode') ? parts : parts.filter((p) => p.why.includes('words') || p.why.includes('title')),
+    };
+  }
+
+  #merge(text: string, byWord: Hit[], near: Hit[], types: ItemType[], filter: Filter): Found[] {
+    const found = new Map<string, Found>();
+    const add = (id: string, score: number, why: Why, person?: string) => {
+      const f = found.get(id) ?? { id, score: 0, why: [] };
+      f.score += score;
+      f.why.push(why);
+      if (person) f.person = person;
+      found.set(id, f);
+    };
+    const wordWeight = near.length ? this.#wordsWeight : 1;
+    // A name outranks everything else; a near miss is a strong hint.
+    const allowed = new Set([...byWord, ...near].map((h) => h.id));
+    const plainFilter = Object.entries(filter).every(([k, v]) => k === 'types' || v === undefined || (Array.isArray(v) && !v.length));
+    const names = types.includes('Episode') ? new TitleIndex([...this.#items.values()].filter((i) => i.type === 'Episode' && allowed.has(i.id))) : this.titles;
+    for (const { item, score } of names.find(text, { limit: 20, keep: (i) => types.includes(i.type) && (plainFilter || allowed.has(i.id)) })) {
+      add(item.id, score >= 0.7 ? score : score / 40, 'title');
+    }
+    const person = this.#personIn(text);
+    if (person) {
+      const alone = person.toLowerCase() === text.toLowerCase();
+      for (const h of byWord) {
+        const item = this.#items.get(h.id);
+        if (item?.people.includes(person)) add(h.id, alone ? 0.5 : 1 / RANK, 'person', person);
+      }
+    }
+    byWord.forEach((h, i) => add(h.id, wordWeight / (RANK + i), 'words'));
+    near.forEach((h, i) => add(h.id, 1 / (RANK + i), 'meaning'));
+    return [...found.values()].toSorted((a, b) => b.score - a.score);
+  }
+  /** A full name from the library that appears in the text. */
+  #personIn(text: string): string | undefined {
+    const words = text.toLowerCase().split(/\s+/);
+    for (let size = 4; size > 1; size--) {
+      for (let i = 0; i + size <= words.length; i++) {
+        const person = this.people.get(words.slice(i, i + size).join(' ').replace(/[,.!?]$/, ''));
+        if (person) return person;
+      }
+    }
+    return undefined;
+  }
+
+  /** Titles like this one. An episode stands for its series. */
+  async similar(id: string, limit = 14): Promise<Found[]> {
+    const asked = this.#items.get(id);
+    const item = asked?.type === 'Episode' && asked.seriesId ? this.#items.get(asked.seriesId) : asked;
+    if (!item) return [];
+    const vectors = await this.titleVectors();
+    const mine = vectors?.map.get(item.id);
+    if (!vectors || !mine) return this.#alikeOnPaper(item, limit);
+    const scored = [...vectors.map].flatMap(([other, v]) => {
+      const o = this.#items.get(other);
+      return !o || other === item.id ? [] : [{ id: other, score: dot(mine, v) + 0.1 * onPaper(item, o), why: ['meaning'] as Why[] }];
+    });
+    // One more from the same collection is welcome; a row of sequels is not.
+    const groups = new Set(item.collections);
+    let mates = 0;
+    const ranked = scored.toSorted((a, b) => b.score - a.score).filter((s) => {
+      const mate = this.#items.get(s.id)?.collections.some((c) => groups.has(c));
+      return !mate || ++mates <= 3;
+    });
+    return diversify(ranked, vectors.map, limit, 0.15);
+  }
+  #alikeOnPaper(item: IndexItem, limit: number): Found[] {
+    return [...this.#items.values()]
+      .filter((o) => o.type !== 'Episode' && o.id !== item.id)
+      .map((o) => ({ id: o.id, score: onPaper(item, o), why: ['words'] as Why[] }))
+      .filter((x) => x.score > 0.2)
+      .toSorted((a, b) => b.score - a.score)
+      .slice(0, limit);
+  }
+}
+
+/** How much two titles share in genres, people and age, from 0 to 1. */
+function onPaper(a: IndexItem, b: IndexItem): number {
+  const share = (x: string[], y: string[]) => (x.length && y.length ? x.filter((v) => y.includes(v)).length / Math.min(x.length, y.length) : 0);
+  const years = a.year && b.year ? Math.max(0, 1 - Math.abs(a.year - b.year) / 30) : 0;
+  return 0.5 * share(a.genres, b.genres) + 0.3 * Math.min(1, 2 * share(a.people.slice(0, 6), b.people.slice(0, 6))) + 0.1 * years + (a.type === b.type ? 0.1 : 0);
+}

@@ -3,7 +3,7 @@ import {
   episodeCode, facts, filterCards, genreList, homeRows, left, progress, related, runtime,
   type Card, type Filters, type Sort,
 } from '@jellymind/app-logic';
-import type { Details } from '../api.ts';
+import type { Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { Art, Bar, Collage, Grid, IconButton, ListTile, RowShelf, SaveButton, Shelf, stars, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
@@ -276,6 +276,14 @@ export function TitlePage({ id }: { id: string }) {
   const { library, back, play, setPlayed, go, toast } = useStore();
   const [details, setDetails] = useState<Details>();
   const [season, setSeason] = useState<number>();
+  const [alike, setAlike] = useState<Card[]>();
+  useEffect(() => {
+    let current = true;
+    api.similar(id).then((cards) => current && setAlike(cards), () => {});
+    return () => {
+      current = false;
+    };
+  }, [id, library]);
   useEffect(() => {
     let current = true;
     api.details(id).then((d) => current && setDetails(d), (e: unknown) => {
@@ -339,7 +347,8 @@ export function TitlePage({ id }: { id: string }) {
           ))}
         </Shelf>
       )}
-      <RowShelf row={{ id: 'related', title: 'In the same genres', shape: 'poster', cards: related(library.titles, card, 6) }} />
+      {alike?.length ? <RowShelf row={{ id: 'related', title: 'More like this', shape: 'poster', cards: alike }} />
+        : <RowShelf row={{ id: 'related', title: 'In the same genres', shape: 'poster', cards: related(library.titles, card, 6) }} />}
       {d && (
         <section className="band inset">
           <h2>Details</h2>
@@ -350,6 +359,32 @@ export function TitlePage({ id }: { id: string }) {
         </section>
       )}
     </main>
+  );
+}
+
+const indexLine = (i: IndexView): string => {
+  const total = i.items.toLocaleString();
+  switch (i.state) {
+    case 'starting': return 'Starting…';
+    case 'reading': return 'Reading your library…';
+    case 'learning': return `Learning what your titles are about: ${i.learned.toLocaleString()} of ${total}. Searches by name already work.`;
+    case 'failed': return 'The search index is not running. Search only matches words in titles and descriptions.';
+    case 'ready': return i.model ? `${total} movies, shows and episodes can be found by name or by what they are about.` : `${total} movies, shows and episodes can be found by name. There is no embeddings model, so searches do not understand meaning.`;
+  }
+};
+function IndexPanel() {
+  const [index, setIndex] = useState<IndexView>();
+  useEffect(() => {
+    void api.index().then(setIndex, () => {});
+    return api.onIndex(setIndex);
+  }, []);
+  if (!index) return null;
+  return (
+    <section className="panel">
+      <h2>Search</h2>
+      <p>{indexLine(index)}</p>
+      {index.model && <p className="meta">{index.builtIn ? `The model (${index.model}) runs on this computer. Nothing is sent anywhere.` : `The model (${index.model}) runs on your AI server.`}</p>}
+    </section>
   );
 }
 
@@ -372,6 +407,7 @@ export function Settings() {
         {status.fromEnvironment ? <p className="meta">This connection comes from your settings files.</p>
           : <button type="button" className="secondary" onClick={() => void api.signOut()}>Disconnect</button>}
       </section>
+      <IndexPanel />
       <section className="panel">
         <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
         <p>{status.readOnly

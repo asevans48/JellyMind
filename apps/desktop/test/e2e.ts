@@ -92,6 +92,25 @@ try {
     assert.equal(writes('POST /UserFavoriteItems/{itemId}').length, 1);
     await shot('mylist');
   });
+  await step('search understands descriptions and names', async () => {
+    const results = async (text: string) => {
+      await page.getByLabel('Search', { exact: true }).fill(text);
+      await page.locator('main[aria-busy="false"] h1', { hasText: text }).waitFor();
+      return page.locator('.grid').first().locator('.card-text strong').allTextContents();
+    };
+    await button('Settings').click();
+    await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
+    await shot('settings-search');
+    const boat = await results('an empty ship drifting with nobody on board');
+    assert(boat.slice(0, 3).includes('Low Tide'), boat.slice(0, 5).join(', '));
+    await shot('search-meaning');
+    assert.equal((await results('night fery'))[0], 'Night Ferry');
+    assert.deepEqual((await results('mara voss')).slice(0, 2).toSorted(), ['Night Ferry', 'The Long Orbit']);
+    await page.locator('.why', { hasText: 'With Mara Voss' }).first().waitFor();
+    await page.locator('.grid .card-main').first().click();
+    await page.getByRole('region', { name: 'More like this' }).waitFor();
+    await tab('My list');
+  });
   await step('an MPEG-2 movie plays', async () => {
     await page.locator('.grid .card-main', { hasText: title }).click();
     await button('Play').click();

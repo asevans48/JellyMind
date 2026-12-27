@@ -42,6 +42,24 @@ export interface Playback {
   next?: Card;
 }
 
+/** `why` is a short line for the viewer. */
+export interface Match { card: Card; why?: string }
+export interface SearchResult {
+  titles: Match[];
+  episodes: Match[];
+  /** False when only words were matched, because no embeddings model is ready. */
+  meaning: boolean;
+}
+export interface IndexView {
+  state: 'starting' | 'reading' | 'learning' | 'ready' | 'failed';
+  items: number;
+  /** How many of them the model in use has covered. */
+  learned: number;
+  model?: string;
+  /** Runs on this machine, not on the AI server. */
+  builtIn: boolean;
+}
+
 export interface Api {
   status(): Promise<Status>;
   /** Tries the configured or saved connection again. */
@@ -56,13 +74,17 @@ export interface Api {
   setPlayed(id: string, on: boolean): Promise<void>;
   clearPosition(id: string): Promise<void>;
   clearLocalChanges(): Promise<void>;
+  search(text: string): Promise<SearchResult>;
+  similar(id: string): Promise<Card[]>;
+  index(): Promise<IndexView>;
   play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
   progress(key: string, position: number, event: 'start' | 'tick' | 'stop'): Promise<void>;
   onStatus(f: (status: Status) => void): () => void;
   onLibraryChanged(f: () => void): () => void;
+  onIndex(f: (index: IndexView) => void): () => void;
   onCues(f: (key: string, run: number, cues: Cue[]) => void): () => void;
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'play', 'progress',
+  'clearPosition', 'clearLocalChanges', 'search', 'similar', 'index', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];
