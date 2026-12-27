@@ -23,6 +23,7 @@ const EnvSchema = z.object({
   JELLYMIND_JELLYFIN_ALLOW_SIGN_IN: flag(false),
   JELLYMIND_AI_BASE_URL: httpUrl.optional(),
   JELLYMIND_AI_API_KEY: z.string().optional(),
+  JELLYMIND_EMBEDDINGS_SOURCE: z.enum(['auto', 'built-in', 'server']).default('auto'),
   JELLYMIND_EMBEDDINGS_MODEL: z.string().optional(),
   JELLYMIND_EMBEDDINGS_DIMENSIONS: z.coerce.number().int().positive().optional(),
   JELLYMIND_LLM_MODEL: z.string().optional(),
@@ -48,9 +49,13 @@ export interface AiConfig {
   stt?: { model: string };
 }
 
+/** auto: the AI server when it has a model, with the built-in model kept ready behind it. */
+export type EmbeddingsSource = 'auto' | 'built-in' | 'server';
+
 export interface AppConfig {
   jellyfin: JellyfinConfig;
   ai?: AiConfig;
+  embeddingsSource: EmbeddingsSource;
   /** Problems worth showing. Never contains a credential. */
   warnings: string[];
 }
@@ -83,7 +88,12 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
     userId = undefined;
   }
 
+  if (e.JELLYMIND_EMBEDDINGS_SOURCE === 'server' && !(e.JELLYMIND_AI_BASE_URL && e.JELLYMIND_EMBEDDINGS_MODEL)) {
+    throw new ConfigError('JELLYMIND_EMBEDDINGS_SOURCE is server, but no AI server with an embeddings model is set');
+  }
+
   return {
+    embeddingsSource: e.JELLYMIND_EMBEDDINGS_SOURCE,
     jellyfin: {
       url: e.JELLYMIND_JELLYFIN_URL,
       apiKey: e.JELLYMIND_JELLYFIN_API_KEY,

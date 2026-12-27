@@ -46,4 +46,9 @@ describe('loadConfig', () => {
       baseUrl: 'http://ai.test:4000', embeddings: undefined,
     });
   });
+
+  it('will not offload embeddings to a server that is not set', () => {
+    expect(loadConfig(base).embeddingsSource).toBe('auto');
+    expect(() => loadConfig({ ...base, JELLYMIND_EMBEDDINGS_SOURCE: 'server' })).toThrow(/JELLYMIND_EMBEDDINGS_SOURCE/);
+  });
 });

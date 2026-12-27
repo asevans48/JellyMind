@@ -1,6 +1,6 @@
 # JellyMind — build plan
 
-Status: Phase 0 built, except the embeddings spike (section 6.1). Phase 1 built and checked on macOS (section 6.2) · 2026-12-26
+Status: Phase 0 built (section 6.1). Phase 1 built and checked on macOS (section 6.2). Phase 2 started: built-in embeddings model (section 4.9) · 2026-12-26
 
 JellyMind is a Jellyfin client where the prompt is the main way in. You type or say what you want
 ("that heist movie with the twist ending", "something short and funny we haven't seen", "next
@@ -76,7 +76,7 @@ packages/
   store-duckdb/
   store-postgres/
   jellyfin/         thin wrapper over @jellyfin/sdk: auth, items, playback, reporting
-  ai/               AI server client and the fake provider for tests
+  ai/               AI server client, the built-in embeddings model, and the fake provider for tests
   jellyfin-mock/    mock Jellyfin server for everything that writes (section 3.3)
   client/           typed client for the Core API
   app-logic/        shared, no platform code: home rows, filters, local search, watch state, subtitle reader
@@ -285,7 +285,7 @@ page, and a My list screen.
 - While read-only mode is on, saving is kept on this device only (the local overlay, section
   3.2). With it off, the favourite is sent to Jellyfin. It is the viewer's own user data, one of
   the three kinds of write this plan already allows, and it is built and tested against the mock.
-- Favourites feed the home page (section 4.9).
+- Favourites feed the home page (section 4.10).
 
 **Collections and playlists: pick up what the server already has.** This is the preferred
 route. JellyMind reads them and creates none.
@@ -351,8 +351,10 @@ See decisions 13 to 15 in section 8.
 3. **Deletes.** `ItemsRemoved` from the socket, and a periodic id-only reconcile as the safety net.
 4. **Embedding queue.** Each item becomes a search document (title, year, type, genres, tagline,
    overview, director, top cast, tags; episodes also carry series name and numbering). A content
-   hash decides whether it needs re-embedding. Batched, rate limited, resumable. A change of
-   embedding model or dimension triggers a full re-embed.
+   hash decides whether it needs re-embedding. Batched, rate limited, resumable. Each
+   embedder in use (section 4.9) has its own queue and its own vectors, so a new model is indexed in
+   the background while searches keep using the old one. A failing service delays its queue and
+   nothing else.
 
 5. **Collections.** Which titles belong to which collection is synced with the library and kept
    in the index. Playlists and favourites are not: they belong to one viewer and a playlist can be
@@ -370,7 +372,7 @@ One logical schema, two implementations, one conformance test suite that both mu
 |---|---|
 | `items` | One row per indexed item: ids, type, titles, series/season/episode fields, year, runtime, ratings, genres, tags, studios, people, overview, audio/subtitle languages, resolution, timestamps, content hash |
 | `chunks` | Text units to embed. `meta` chunks now; `subtitle` chunks with start/end times later |
-| `embeddings` | Chunk id, model id, vector |
+| `embeddings` | Chunk id, embedder fingerprint, vector. One set per embedder, because vectors from different models cannot be compared |
 | `sync_state` | Cursor, last reconcile, embedding model fingerprint |
 | `clusters`, `item_clusters` | Library themes found by clustering: label, description, centroid, members |
 | `genre_aliases` | Maps inconsistent genre spellings onto one genre |
@@ -385,6 +387,10 @@ One logical schema, two implementations, one conformance test suite that both mu
 | Fuzzy title | `jaro_winkler_similarity` | `pg_trgm` |
 | Deployment | One file, one writer process | Any reachable Postgres with `vector` and `pg_trgm` installed |
 
+**Not using pgai.** It fills pgvector columns by calling an embeddings service. Its authors archived
+it and stopped maintaining it in February 2026. It also needs a separate Python worker and works on
+Postgres only. Core's embedding queue does that job for both stores.
+
 DuckDB notes:
 
 - The FTS index is not maintained on writes. Core rebuilds it after each sync batch.
@@ -396,7 +402,8 @@ DuckDB notes:
 
 Run three retrievers in parallel under the same structured filter (type, genre, year range,
 runtime, rating, people, language): lexical, vector, and fuzzy title. Merge with reciprocal rank
-fusion, add small boosts (exact title, preferred type), over-fetch, then hydrate through Jellyfin.
+fusion (full text at a lower weight than meaning; the weight is set per embedder by the eval,
+section 4.9), add small boosts (exact title, preferred type), over-fetch, then hydrate through Jellyfin.
 
 ### 4.4 Permissions and per-user state
 
@@ -481,7 +488,7 @@ jellyfin:   { url: http://jellyfin:8096, apiKey: ..., username: ..., readOnly: t
 store:      { kind: duckdb, path: ./jellymind.duckdb }
 # store:    { kind: postgres, url: postgres://user:pass@host/db }
 ai:         { baseUrl: http://ai-host:4000/v1, apiKey: ... }   # one OpenAI-compatible server
-embeddings: { model: ..., dimensions: 1024, batchSize: 64 }
+embeddings: { source: auto, model: ..., dimensions: 1024 }     # auto | built-in | server
 llm:        { provider: openai-compatible, model: ... }        # optional
 # llm:      { provider: anthropic, model: claude-opus-5-6 }    # optional alternative
 stt:        { model: ... }                                     # optional
@@ -497,7 +504,7 @@ proxy on the local network. JellyMind uses it like this:
 | Job | Route | Model setting |
 |---|---|---|
 | List what is available | `GET /v1/models` | — |
-| Embeddings | `POST /v1/embeddings` | `JELLYMIND_EMBEDDINGS_MODEL`, `JELLYMIND_EMBEDDINGS_DIMENSIONS` |
+| Embeddings, when offloaded (section 4.9) | `POST /v1/embeddings` | `JELLYMIND_EMBEDDINGS_SOURCE`, `JELLYMIND_EMBEDDINGS_MODEL`, `JELLYMIND_EMBEDDINGS_DIMENSIONS` |
 | Prompt understanding | `POST /v1/chat/completions` | `JELLYMIND_LLM_MODEL` |
 | Speech-to-text | `POST /v1/audio/transcriptions` | `JELLYMIND_STT_MODEL` |
 
@@ -506,14 +513,66 @@ proxy on the local network. JellyMind uses it like this:
 - Library text sent for embedding, prompts and audio go to this server and nowhere else, unless
   the owner turns on a provider outside the network.
 - As of 2026-12-26 the server offers three model names (`coder`, `critic`, `fast`) that all
-  point at one chat model. It has no embeddings model and no speech-to-text model. The owner
-  needs to add an embeddings model before Phase 2 and a speech-to-text model before Phase 6.
+  point at one chat model. It has no embeddings model and no speech-to-text model. An
+  embeddings model there is optional, since JellyMind has its own. A speech-to-text model is needed
+  before Phase 6.
 - `GET /v1/capabilities` reports which of the three jobs has a model configured, and the app
-  hides what is missing: without an embeddings model, search falls back to full-text only.
+  hides what is missing: if no embedder is available at all, search falls back to full text only.
 - Tests and CI use a fake AI provider with deterministic embeddings and canned plans, since CI
   cannot reach the local network. Evals run against the real AI server.
 
-### 4.9 Recommendations
+### 4.9 Embeddings: built in, with offloading
+
+JellyMind carries a small embeddings model, so search by meaning works with no AI server. The work
+can be offloaded to one. DuckDB and Postgres store and search vectors; neither makes them.
+
+| `JELLYMIND_EMBEDDINGS_SOURCE` | Vectors are made |
+|---|---|
+| `auto` (default) | On the AI server when an embeddings model is named, with the built-in model indexed too, as the backup |
+| `built-in` | On this machine only |
+| `server` | On the AI server only |
+
+- **Falling back is immediate.** Both indexes are kept, so when the server fails a search moves to
+  the built-in index. A search gives the server 3 seconds, then skips it for a minute.
+- **Last resort, no model.** "More like this" from genres, people, decade and distinctive plot
+  words, and full text for prompts.
+- **It ships with the app.** `pnpm model` fetches the files at build time, pinned to a revision and
+  checked against checksums. The app never downloads a model. It runs on the CPU in the Core process.
+- Some server models expect a prefix on queries and documents. The server route has no setting for
+  that yet; add one when such a model is chosen.
+
+**Trial, 2026-12-26** (`spikes/embeddings.ts`). 382 real titles. For 53 of them, the owner's chat model
+described the title from memory without naming it, and each method had to find it. Exact scan.
+
+| Method | Right title first | In top 5 | In top 10 | Size | Per title | Licence |
+|---|---|---|---|---|---|---|
+| Full text only | 40% | 62% | 70% | none | | |
+| bge-small-en-v1.5 | 51% | 79% | 91% | 33 MB | 6 ms | MIT |
+| bge-small with full text at half weight | 62% | 79% | 91% | | | |
+| snowflake-arctic-embed-s | 42% | 70% | 83% | 33 MB | 6 ms | Apache 2.0 |
+| granite-embedding-small-r2 | 42% | 74% | 79% | 53 MB | 8 ms | Apache 2.0 |
+| multilingual-e5-small | 32% | 62% | 72% | 145 MB | 7 ms | MIT |
+| bge-base-en-v1.5 | 58% | 85% | 91% | 114 MB | 19 ms | MIT |
+| gte-base-en-v1.5 | 53% | 79% | 87% | 145 MB | 23 ms | Apache 2.0 |
+| nomic-embed-text-v1.5 | 51% | 77% | 87% | 146 MB | 26 ms | Apache 2.0 |
+| granite-embedding-r2 | 45% | 77% | 87% | 163 MB | 33 ms | not stated |
+| embeddinggemma-300m | 79% | 94% | 96% | 213 MB | 40 ms | Gemma Terms of Use |
+
+- With 53 queries, gaps of a few points mean nothing. Gemma's lead and full text's gap are larger
+  than that. The weights were compared on the same queries, so they are a starting point only. The
+  descriptions came from one chat model; the Phase 2 eval set needs prompts people really type.
+- Equal weight for full text helps the small models and hurts Gemma.
+- For similar titles, every model put titles from the same collection close together (90 to 96%).
+  The no-model method reached 66%.
+- **Built in now: bge-small-en-v1.5.** EmbeddingGemma is in the same table (`packages/ai/src/models.ts`)
+  and is one line to switch to. See decision 16.
+- Works in a packaged macOS app, in a utility process (`pnpm spike:model`). The runtime adds about
+  45 MB. It has no build for Intel Macs, which would need the AI server or full text only. Windows
+  and Linux are untested.
+- Both candidates are strongest in English (bge-small is English only). A library in other languages
+  needs its own trial.
+
+### 4.10 Recommendations
 
 Built on the same embeddings as search. Full design in
 [design/design-plan.md](design/design-plan.md) section 5.
@@ -634,7 +693,7 @@ Mobile and Fire TV both require Phase 3, since they only work against a remote C
 | Playback in Electron (`pnpm spike:playback`) | Works with local conversion, section 5. The window's own blocked requests never reached the mock |
 | DuckDB in a packaged Electron app (`pnpm spike:package`) | Works on macOS, in a utility process, with the full-text extension shipped in the app. On 10,000 items: text query 15 ms, exact scan of 1,024-dimension vectors 14 ms |
 | JSON-schema plans (`pnpm spike:planner`) | 8 of 8 valid, section 4.5. A small sample; Phase 5 has the real eval |
-| Embeddings contract | Waiting for an embeddings model on the AI server; needed by Phase 2 |
+| Embeddings contract | Replaced by the built-in model (section 4.9). The AI server route is tested against a stand-in only, until the server has an embeddings model |
 
 ### 6.2 Phase 1 results
 
@@ -657,7 +716,7 @@ watching screen is skipped: one connection is one viewer.
 | Chromium cannot play most of this library | The desktop app converts locally with ffmpeg (section 5). Mobile and Fire TV need their own check in Phases 8 and 9: a device that cannot decode MPEG-2 would need server transcoding, or conversion on the machine running Core. |
 | Jellyfin API changes between versions | Use the official SDK, pin a minimum server version, run read-only tests against the live server, and re-pin the mock's OpenAPI spec when the server is upgraded. |
 | The mock accepts a write the real server would handle differently | The mock validates against the real server's OpenAPI spec. Writes reach a real server only when the owner turns read-only mode off, and the first such run is watched. |
-| The AI server has no embeddings or speech-to-text model yet | Phases 0 and 1 need neither. Search falls back to full-text only until an embeddings model is added; voice waits for a speech-to-text model. |
+| The AI server has no embeddings or speech-to-text model yet | Embeddings are built in (section 4.9). Voice waits for a speech-to-text model |
 | Index leaks items a user should not see | Results always pass through Jellyfin with the caller's token. Explicit test with a restricted user. |
 | Reading collections or playlists makes the server write | No such request is sent until its path through the 12.4 source has been reviewed; the type-only query that is already known to be unsafe gets refused by the guard first (section 3.4) |
 | SmartLists is not installed, or changes how it names lists | Nothing depends on the plugin. Its lists are ordinary playlists and collections; only the "Smart" tag would be lost |
@@ -672,7 +731,7 @@ watching screen is skipped: one connection is one viewer.
 
 | # | Question | Assumed until told otherwise |
 |---|---|---|
-| 1 | Which embeddings API, model and dimension? | API settled: the owner's AI server, `/v1/embeddings`. Still open: the server has no embeddings model yet. One must be added, and its name and dimension set in config, before Phase 2 |
+| 1 | Which embeddings API, model and dimension? | Settled: a small model built into JellyMind, with offloading to the owner's AI server when it has one (section 4.9) |
 | 2 | Does "same box" mean the desktop machine, the Jellyfin server, or both? | Both: embedded in the desktop app, or Core beside Jellyfin with a DuckDB file |
 | 3 | Is an LLM allowed for prompt understanding, and which one? | Yes, optional. Default: a chat model on the owner's AI server, so prompts stay on the local network. Still open: which of its model names to use. Claude through the Anthropic API is an opt-in alternative |
 | 4 | Which speech-to-text endpoint? | The owner's AI server, `/v1/audio/transcriptions`. Still open: it has no speech-to-text model yet; needed before Phase 6 |
@@ -687,6 +746,7 @@ watching screen is skipped: one connection is one viewer.
 | 13 | Collections and playlists: use what the server has, or make them in JellyMind? | Use what the server has, including everything SmartLists produces. JellyMind creates none (section 3.4) |
 | 14 | If making lists in JellyMind is wanted later, where do they live? | Open, and nothing is built until it is answered. Real Jellyfin playlists are visible in every app but add content to the server; lists kept by JellyMind change nothing on the server but exist only in JellyMind |
 | 15 | Do titles saved in JellyMind become Jellyfin favourites? | Yes once read-only mode is off, so they appear in other Jellyfin apps. While it is on they stay on this device |
+| 16 | Which model is built in? | bge-small-en-v1.5 for now: 33 MB, MIT licence. EmbeddingGemma found the right title far more often, but is 213 MB and comes under Google's Gemma terms, which must be passed on with the app. The owner decides |
 
 ## 9. References
 

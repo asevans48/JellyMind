@@ -8,6 +8,7 @@ Needs Node 24, pnpm and, for now, `ffmpeg` on the machine (`brew install ffmpeg`
 
 ```sh
 pnpm install
+pnpm model      # the built-in embeddings model, 33 MB, once
 pnpm app:mock   # an invented library; nothing leaves this machine
 pnpm app        # your own server, from .env.local and secrets/; or the connect screen if none is set
 ```

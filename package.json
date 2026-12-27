@@ -22,7 +22,9 @@
     "app": "pnpm build && scripts/with-env.sh apps/desktop/node_modules/.bin/electron apps/desktop",
     "app:mock": "pnpm build && node apps/desktop/test/play-mock.ts",
     "e2e": "pnpm build && node apps/desktop/test/e2e.ts",
-    "live:app": "pnpm build && scripts/with-env.sh node apps/desktop/test/live.ts"
+    "live:app": "pnpm build && scripts/with-env.sh node apps/desktop/test/live.ts",
+    "model": "node scripts/fetch-model.ts",
+    "spike:model": "pnpm model && node spikes/desktop/model-package.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -1,0 +1,30 @@
+/**
+ * Fetches the built-in embeddings model into models/ when building. The app itself never downloads
+ * one: it ships with these files. Each is pinned to a revision and checked against its checksum.
+ *   node scripts/fetch-model.ts [name]
+ */
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { BUILT_IN, LOCAL_MODELS, type LocalModel } from '../packages/ai/src/models.ts';
+
+const models: Record<string, LocalModel> = LOCAL_MODELS;
+const wanted = process.argv[2] ?? BUILT_IN.name;
+const model = models[wanted];
+if (!model) throw new Error(`Unknown model. Choose from: ${Object.keys(models).join(', ')}`);
+const folder = join(import.meta.dirname, '../models', model.name);
+const sum = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+
+await Promise.all(Object.entries(model.files).map(async ([file, expected]) => {
+  const path = join(folder, file);
+  const have = await readFile(path).catch(() => undefined);
+  if (have && sum(have) === expected) return;
+  const r = await fetch(`https://huggingface.co/${model.repository}/resolve/${model.revision}/${file}`);
+  if (!r.ok) throw new Error(`${file}: the download answered ${r.status}`);
+  const data = new Uint8Array(await r.arrayBuffer());
+  if (sum(data) !== expected) throw new Error(`${file}: the checksum does not match, so it was not kept`);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(`${path}.part`, data);
+  await rename(`${path}.part`, path);
+}));
+console.log(`${model.name} is in models/ (${model.licence})`);

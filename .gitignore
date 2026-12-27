@@ -12,6 +12,9 @@ build/
 .turbo/
 coverage/
 
+# Downloaded by scripts/fetch-model.ts
+/models/
+
 # Local data
 *.duckdb
 *.duckdb.wal

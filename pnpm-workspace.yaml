@@ -7,3 +7,7 @@ packages:
 # Refuse releases younger than the minimum age instead of quietly exempting them.
 minimumReleaseAge: 4320
 minimumReleaseAgeStrict: true
+
+# Its install script only fetches GPU files for Linux. The CPU files are in the package.
+allowBuilds:
+  onnxruntime-node: false

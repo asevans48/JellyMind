@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.2",
+    "@jellymind/ai": "workspace:*",
     "@jellymind/contracts": "workspace:*",
     "@jellymind/jellyfin": "workspace:*",
     "@jellymind/jellyfin-mock": "workspace:*"
