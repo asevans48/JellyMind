@@ -64,7 +64,7 @@ function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }
   );
 }
 
-export function TitleCard({ card, wide = false, onClick, why }: { card: Card; wide?: boolean; onClick?: () => void; why?: string | undefined }) {
+export function TitleCard({ card, wide = false, onClick, why, picked }: { card: Card; wide?: boolean; onClick?: () => void; why?: string | undefined; /** Being chosen from: a click picks it. */ picked?: boolean | undefined }) {
   const { open, playCard, setPlayed, clearPosition, play } = useStore();
   const [rect, setRect] = useState<DOMRect>();
   const [menu, setMenu] = useState(false);
@@ -89,18 +89,19 @@ export function TitleCard({ card, wide = false, onClick, why }: { card: Card; wi
     <div
       ref={box} className={`card ${wide ? 'wide' : 'poster'}`}
       onMouseEnter={() => {
-        if (!wide) timer.current = setTimeout(() => setRect(box.current?.getBoundingClientRect()), 550);
+        if (!wide && picked === undefined) timer.current = setTimeout(() => setRect(box.current?.getBoundingClientRect()), 550);
       }}
       onMouseLeave={() => {
         clearTimeout(timer.current);
         setMenu(false);
       }}
     >
-      <button type="button" className="card-main" aria-label={mainLabel} onClick={onClick ?? (() => (wide ? playCard(card) : open(card)))}>
+      <button type="button" className="card-main" aria-label={mainLabel} aria-pressed={picked} onClick={onClick ?? (() => (wide ? playCard(card) : open(card)))}>
         <span className="card-art">
           <Art src={wide ? (card.wide ?? card.poster) : (card.poster ?? card.wide)} width={wide ? 500 : 300} label={card.title} />
           {wide && card.type === 'Movie' && left(card) > 0 && left(card) <= 900 && <span className="badge">Almost done</span>}
-          {!wide && card.played && <span className="seen" title="Watched"><Icon name="check" size={14} /></span>}
+          {picked !== undefined && <span className={picked ? 'pick on' : 'pick'}>{picked && <Icon name="check" size={15} />}</span>}
+          {!wide && picked === undefined && card.played && <span className="seen" title="Watched"><Icon name="check" size={14} /></span>}
           <Bar value={progress(card)} />
         </span>
         <span className="card-text"><strong>{card.title}</strong><span className="meta">{caption(card, wide)}</span>{why && <span className="why">{why}</span>}</span>

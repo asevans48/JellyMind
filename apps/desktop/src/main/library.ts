@@ -196,7 +196,8 @@ export class LibraryService {
       seriesTitle: item.SeriesName ?? undefined,
       season: item.ParentIndexNumber ?? undefined,
       episode: item.IndexNumber ?? undefined,
-      unwatched: u?.UnplayedItemCount ?? undefined,
+      // The server's count says nothing about a show marked on this device.
+      unwatched: (this.#local && this.#overlay.get(id)?.played !== undefined ? undefined : u?.UnplayedItemCount) ?? undefined,
       ...(this.#hidden.get(id)?.hidden ? { hidden: true } : {}),
     };
   }
@@ -256,8 +257,10 @@ export class LibraryService {
       const c = this.card(item);
       if (!next.has(c.seriesId ?? c.id) && !moved.has(c.seriesId ?? '')) next.set(c.seriesId ?? c.id, c);
     }
+    const seen = new Set(touched.flatMap(([, e]) => (e.seriesId && e.played ? [e.seriesId] : [])));
     for (const seriesId of moved) {
-      if (next.has(seriesId)) continue;
+      // Cleared as a whole, so there is no last episode to go on from.
+      if (next.has(seriesId) || (this.#overlay.get(seriesId)?.played === false && !seen.has(seriesId))) continue;
       const c = this.#after((await this.episodes(seriesId)).map((e) => this.card(e)));
       if (c) next.set(seriesId, c);
     }
@@ -318,8 +321,9 @@ export class LibraryService {
   #store(item: BaseItemDto, change: { position?: number; played?: boolean; favourite?: boolean }): void {
     if (item.Id) this.#overlay.change(item.Id, { ...change, ...(item.SeriesId ? { seriesId: item.SeriesId } : {}) });
   }
+  /** The server leaves out a date that is not set, so the old one goes first. */
   #update(item: BaseItemDto, data: BaseItemDto['UserData']): void {
-    if (item.Id) this.#items.set(item.Id, { ...item, UserData: { ...item.UserData, ...data } as NonNullable<BaseItemDto['UserData']> });
+    if (item.Id) this.#items.set(item.Id, { ...item, UserData: { ...item.UserData, LastPlayedDate: undefined, ...data } as NonNullable<BaseItemDto['UserData']> });
   }
 
   async setFavourite(id: string, favourite: boolean): Promise<void> {
@@ -337,6 +341,39 @@ export class LibraryService {
     }
     this.#store(item, { played, position: 0 });
     if (item.Type === 'Series') for (const e of await this.episodes(id)) this.#store(e, { played, position: 0 });
+  }
+
+  /**
+   * Forgets that movies and shows were watched or started. Saved titles, ratings and lists stay.
+   * Answers how many were cleared: it stops at the first the server refuses.
+   */
+  async clearHistory(ids: readonly string[]): Promise<number> {
+    if (this.#local) {
+      const cleared = { played: false, position: 0 };
+      const changes: Parameters<Overlay['changeAll']>[0][number][] = [];
+      for (const id of ids) {
+        changes.push([id, cleared]);
+        if ((await this.item(id)).Type === 'Series') for (const e of await this.episodes(id)) if (e.Id) changes.push([e.Id, { ...cleared, seriesId: id }]);
+      }
+      this.#overlay.changeAll(changes);
+      return ids.length;
+    }
+    const done = new Set<string>();
+    let problem: unknown;
+    for (const id of ids) {
+      try {
+        await this.#client.setPlayed(id, false);
+        done.add(id);
+      } catch (e) {
+        problem = e;
+        break;
+      }
+    }
+    if (!done.size) throw problem;
+    // Read again: a show's episodes were cleared with it, and playlists show them.
+    const stale = [...this.#items.values()].flatMap((i) => (i.Id && (done.has(i.Id) || done.has(i.SeriesId ?? '')) ? [i.Id] : []));
+    for (let i = 0; i < stale.length; i += 100) this.#keep(await this.#client.itemsById(stale.slice(i, i + 100)));
+    return done.size;
   }
 
   setHidden(id: string, hidden: boolean): void {

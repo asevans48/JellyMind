@@ -102,6 +102,26 @@ export function related(cards: readonly Card[], to: Card, limit = 14): Card[] {
 }
 
 const DAY = 86_400_000;
+export interface HistoryFilters {
+  type?: Card['type'] | undefined;
+  watchedWithin?: number | undefined;
+  /** Days, like the one above. */
+  addedWithin?: number | undefined;
+}
+/** Movies and shows watched or started, the latest first. */
+export function historyOf(library: Pick<Library, 'titles' | 'finish' | 'next'>, f: HistoryFilters, now: number): Card[] {
+  const latest = new Map(library.next.map((c) => [c.seriesId, c.lastPlayed]));
+  const within = (date: string | undefined, days: number | undefined) => days === undefined || (!!date && now - Date.parse(date) <= days * DAY);
+  return library.titles
+    .filter((c) => c.played || c.position > 0 || latest.has(c.id))
+    .map((c) => {
+      const date = [c.lastPlayed ?? '', latest.get(c.id) ?? ''].toSorted().at(-1);
+      return date ? { ...c, lastPlayed: date } : c;
+    })
+    .filter((c) => (!f.type || c.type === f.type) && within(c.lastPlayed, f.watchedWithin) && within(c.added, f.addedWithin))
+    .toSorted((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? '') || name(a).localeCompare(name(b)));
+}
+
 /** Newest first; untouched for 30 days goes to the end, for 90 days off the home page. */
 export function finishRow(cards: readonly Card[], now: number): Card[] {
   const age = (c: Card) => (now - Date.parse(c.lastPlayed ?? '1970-01-01')) / DAY;

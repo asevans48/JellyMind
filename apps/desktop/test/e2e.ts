@@ -56,6 +56,16 @@ const job = async (text: string) => {
   await page.keyboard.press('Enter');
   return page.getByRole('article', { name: text, exact: true }).first();
 };
+const clearing = async (count: string | RegExp) => {
+  await tab('My list');
+  await page.getByRole('radio', { name: /History/ }).click();
+  await button('Clear history').click();
+  await button(/^Choose all/).click();
+  const bar = page.getByRole('group', { name: 'Clear history' });
+  await bar.getByText(count).waitFor();
+  await bar.getByRole('button', { name: 'Clear', exact: true }).click();
+  return bar;
+};
 const state = (task: ReturnType<typeof page.locator>, words: string) => task.getByRole('status').filter({ hasText: words }).waitFor();
 const writes = (route: string) => mock.writes.filter((r) => r.route === route);
 
@@ -192,6 +202,25 @@ try {
     assert.equal(writes('POST /Sessions/Playing').length, 2);
     assert.equal(writes('POST /Sessions/Playing/Stopped').length, 2);
   });
+  await step('history is cleared on the server, after asking', async () => {
+    await tab('Movies');
+    await page.locator('.grid .card-main').last().click();
+    await button('Mark as watched').click();
+    await button('Mark as not watched').waitFor();
+    const before = writes('DELETE /UserPlayedItems/{itemId}').length;
+    const bar = await clearing('2 titles chosen');
+    await bar.getByText('Clear 2 titles from your history?').waitFor();
+    await shot('history');
+    const [toast, sure] = await Promise.all([page.locator('.toast').first().boundingBox(), button('Clear them').boundingBox()]);
+    assert(!toast || (sure && toast.y + toast.height <= sure.y), 'a notification covers the button');
+    assert.equal(writes('DELETE /UserPlayedItems/{itemId}').length, before, 'it was cleared without asking');
+    await button('Clear them').click();
+    await page.getByText('Titles you watch will show up here.').waitFor();
+    assert.equal(writes('DELETE /UserPlayedItems/{itemId}').length, before + 2);
+    await tab('Home');
+    await page.locator('.hero h1').waitFor();
+    assert.equal(await page.getByRole('region', { name: 'Finish watching' }).count(), 0);
+  });
   await step('collections and playlists open', async () => {
     await tab('Genres');
     await page.locator('.band', { hasText: 'From your server' }).locator('.tile').first().click();
@@ -273,6 +302,17 @@ try {
     await button('Settings').click();
     await button(/^Clear \d+ change/).waitFor();
     await shot('settings');
+    assert.equal(mock.writes.length, before);
+  });
+  await step('read-only: history is cleared on this device', async () => {
+    await tab('Movies');
+    await page.locator('.grid .card-main').last().click();
+    await button('Mark as watched').click();
+    await button('Mark as not watched').waitFor();
+    const bar = await clearing(/titles? chosen/);
+    await bar.getByText('on this device only').waitFor();
+    await button('Clear them').click();
+    await page.getByText('Titles you watch will show up here.').waitFor();
     assert.equal(mock.writes.length, before);
   });
   await step('recommended rows, themes and Not interested', async () => {

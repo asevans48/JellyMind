@@ -1,7 +1,7 @@
 import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, homeRows, Listening, readControl, runtime, search, settle, tasteOf, withOverlay,
+  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, historyOf, homeRows, Listening, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -123,7 +123,27 @@ describe('taste', () => {
   it('starts rows from what was watched lately and what was saved', () => expect(t.seeds).toEqual(['new', 'love', 'old']));
 });
 
+describe('history', () => {
+  const library = {
+    titles: [
+      card('old', { played: true, lastPlayed: daysAgo(200), added: daysAgo(300) }), card('new', { played: true, lastPlayed: daysAgo(2), added: daysAgo(5) }),
+      card('begun', { position: 60, lastPlayed: daysAgo(1), added: daysAgo(300) }), card('undated', { played: true }), card('unseen', { added: daysAgo(1) }),
+      card('show', { type: 'Series' }),
+    ],
+    finish: [], next: [card('e2', { type: 'Episode', seriesId: 'show', lastPlayed: daysAgo(0) })],
+  };
+  it('is what was watched or started, the latest first', () => expect(ids(historyOf(library, {}, NOW))).toEqual(['show', 'begun', 'new', 'old', 'undated']));
+  it('narrows to what was watched or added lately', () => {
+    expect(ids(historyOf(library, { watchedWithin: 7 }, NOW))).toEqual(['show', 'begun', 'new']);
+    expect(ids(historyOf(library, { addedWithin: 30 }, NOW))).toEqual(['new']);
+    expect(ids(historyOf(library, { type: 'Movie', watchedWithin: 1 }, NOW))).toEqual(['begun']);
+  });
+});
+
 describe('watched state on this device', () => {
+  it('has no date once marked as not watched', () => {
+    expect(withOverlay({ position: 0, played: true, favourite: true, lastPlayed: daysAgo(1) }, { played: false, position: 0, at: daysAgo(0) })).toEqual({ position: 0, played: false, favourite: true });
+  });
   const server = { position: 500, played: false, favourite: true, lastPlayed: daysAgo(3) };
   it('leaves the server state alone where nothing was changed', () => {
     expect(withOverlay(server, undefined)).toBe(server);

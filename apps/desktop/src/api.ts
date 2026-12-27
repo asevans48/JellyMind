@@ -115,6 +115,8 @@ export interface Api {
   setFavourite(id: string, on: boolean): Promise<void>;
   setPlayed(id: string, on: boolean): Promise<void>;
   clearPosition(id: string): Promise<void>;
+  /** Forgets that these movies and shows were watched or started. Answers how many were cleared. */
+  clearHistory(ids: string[]): Promise<number>;
   clearLocalChanges(): Promise<void>;
   /**
    * Answers at once, without the language model. `before` is what a follow-up narrows down;
@@ -167,6 +169,6 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

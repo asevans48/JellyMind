@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  episodeCode, facts, filterCards, genreList, homeRows, left, progress, related, runtime,
-  type Card, type Filters, type Sort,
+  episodeCode, facts, filterCards, genreList, historyOf, homeRows, left, progress, related, runtime,
+  type Card, type Filters, type HistoryFilters, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
@@ -191,12 +191,95 @@ export function GenrePage({ genres }: { genres: string[] }) {
 }
 
 const from = (lists: { local?: boolean }[]) => (lists.every((l) => l.local) ? 'Kept on this device' : lists.some((l) => l.local) ? 'From your server and this device' : 'From your server');
-type Tab = 'saved' | 'progress' | 'playlists' | 'finished';
+const WITHIN: [number, string][] = [[1, 'last 24 hours'], [7, 'last 7 days'], [30, 'last 30 days'], [90, 'last 90 days']];
+const titlesOf = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'title' : 'titles'}`;
+/** What was watched or started, and the way to clear it. */
+function History() {
+  const { library, status, toast, refresh } = useStore();
+  const [f, setF] = useState<HistoryFilters>({});
+  /** Undefined until the viewer asks to clear something. */
+  const [picked, setPicked] = useState<ReadonlySet<string>>();
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const shown = useMemo(() => historyOf(library, f, Date.now()), [library, f]);
+  // Only what can be seen is ever cleared.
+  const chosen = shown.filter((c) => picked?.has(c.id)).map((c) => c.id);
+  const pick = (ids: Iterable<string>) => {
+    setPicked(new Set(ids));
+    setSure(false);
+  };
+  const stop = () => {
+    setPicked(undefined);
+    setSure(false);
+  };
+  const filter = (change: HistoryFilters) => {
+    setF({ ...f, ...change });
+    setSure(false);
+  };
+  const clear = async () => {
+    setBusy(true);
+    try {
+      const done = await api.clearHistory(chosen);
+      toast(done < chosen.length ? `Cleared ${done} of ${titlesOf(chosen.length)}. Your server refused the rest` : `${titlesOf(done)} cleared from your history`);
+      stop();
+    } catch (e) {
+      toast(message(e));
+    }
+    await refresh();
+    setBusy(false);
+  };
+  return (
+    <>
+      <div className="filters">
+        <Segmented<Kind> label="Type" options={KINDS} value={f.type === 'Movie' || f.type === 'Series' ? f.type : 'all'} onChange={(k) => filter({ type: k === 'all' ? undefined : k })} />
+        <Choice label="Watched" value={f.watchedWithin} options={WITHIN} onChange={(watchedWithin) => filter({ watchedWithin })} />
+        <Choice label="Added" value={f.addedWithin} options={WITHIN} onChange={(addedWithin) => filter({ addedWithin })} />
+        <span className="spacer" />
+        {!picked && shown.length > 0 && <button type="button" className="secondary" onClick={() => pick([])}>Clear history</button>}
+      </div>
+      <p className="meta count" aria-live="polite">{titlesOf(shown.length)}</p>
+      {!picked ? <Grid cards={shown} empty={Object.values(f).some(Boolean) ? 'Nothing in your history matches these filters.' : 'Titles you watch will show up here.'} /> : (
+        <div className="grid">
+          {shown.map((c) => (
+            <TitleCard key={c.id} card={c} picked={picked.has(c.id)} onClick={() => {
+              if (!busy) pick(picked.has(c.id) ? [...picked].filter((id) => id !== c.id) : [...picked, c.id]);
+            }} />
+          ))}
+        </div>
+      )}
+      {picked && (
+        <div className="floating" role="group" aria-label="Clear history">
+          {sure ? (
+            <>
+              <span className="ask">
+                <strong>Clear {titlesOf(chosen.length)} from your history?</strong>
+                <span className="meta">{status.readOnly
+                  ? 'Watched marks and places to resume are cleared on this device only. Your server keeps its own.'
+                  : 'Watched marks and places to resume are removed from your server, for all your devices. They cannot be brought back.'}</span>
+              </span>
+              <button type="button" className="text-button" disabled={busy} onClick={() => setSure(false)}>Back</button>
+              <button type="button" className="primary" disabled={busy} onClick={() => void clear()}>{busy ? 'Clearing' : 'Clear them'}</button>
+            </>
+          ) : (
+            <>
+              <span aria-live="polite">{chosen.length ? `${titlesOf(chosen.length)} chosen` : 'Choose what to clear'}</span>
+              <button type="button" className="text-button" onClick={() => pick(chosen.length === shown.length ? [] : shown.map((c) => c.id))}>{chosen.length === shown.length && chosen.length ? 'Choose none' : `Choose all ${shown.length}`}</button>
+              <button type="button" className="text-button" onClick={stop}>Cancel</button>
+              <button type="button" className="primary" disabled={!chosen.length} onClick={() => setSure(true)}>Clear</button>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+type Tab = 'saved' | 'progress' | 'playlists' | 'history';
 export function MyList() {
   const { library, go } = useStore();
   const [tab, setTab] = useState<Tab>('saved');
   const saved = library.titles.filter((c) => c.favourite);
-  const finished = library.titles.filter((c) => c.played);
+  const history = useMemo(() => historyOf(library, {}, Date.now()), [library]);
   const playlists = library.lists.filter((l) => l.kind === 'playlist');
   return (
     <main className="page">
@@ -204,11 +287,11 @@ export function MyList() {
       <div className="filters">
         <Segmented<Tab>
           label="Section" value={tab} onChange={setTab}
-          options={[['saved', `Saved ${saved.length}`], ['progress', `In progress ${library.finish.length + library.next.length}`], ['playlists', `Playlists ${playlists.length}`], ['finished', `Finished ${finished.length}`]]}
+          options={[['saved', `Saved ${saved.length}`], ['progress', `In progress ${library.finish.length + library.next.length}`], ['playlists', `Playlists ${playlists.length}`], ['history', `History ${history.length}`]]}
         />
       </div>
       {tab === 'saved' && <Grid cards={saved} empty="Nothing saved yet. Use the heart on any title to keep it here." />}
-      {tab === 'finished' && <Grid cards={finished} empty="Titles you finish will show up here." />}
+      {tab === 'history' && <History />}
       {tab === 'progress' && (
         <>
           {!library.finish.length && !library.next.length && <p className="empty">Nothing in progress.</p>}

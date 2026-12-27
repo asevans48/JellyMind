@@ -242,6 +242,11 @@ So that features which normally write can still be built and seen working, read-
 progress are recorded on the device and merged into what the UI shows, and are never sent. The
 app shows a "Read-only" badge and the overlay can be cleared at any time.
 
+**Clearing history** (asked for by the owner on 2026-12-27) uses the same route as "Mark as not watched", once for
+each title, after the viewer has chosen the titles and confirmed. Jellyfin then drops the watched mark, the resume
+position and the last-watched date, for a show with all its episodes. Favourites and lists stay. In read-only mode
+it is recorded in the overlay only.
+
 Limits worth knowing:
 
 - Jellyfin has no read-only API key. An API key has administrator rights and a user token can

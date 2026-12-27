@@ -18,11 +18,13 @@ export interface WatchState {
 export function withOverlay(server: WatchState, local: OverlayEntry | undefined): WatchState {
   if (!local) return server;
   const watched = local.position !== undefined || local.played !== undefined;
+  // As on the server, a title marked as not watched has no date either.
+  const cleared = local.played === false && !local.position;
   return {
     position: local.position ?? (local.played === undefined ? server.position : 0),
     played: local.played ?? server.played,
     favourite: local.favourite ?? server.favourite,
-    ...(watched ? { lastPlayed: local.at } : server.lastPlayed ? { lastPlayed: server.lastPlayed } : {}),
+    ...(cleared ? {} : watched ? { lastPlayed: local.at } : server.lastPlayed ? { lastPlayed: server.lastPlayed } : {}),
   };
 }
 

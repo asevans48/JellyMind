@@ -18,7 +18,12 @@ export class Overlay {
     return Object.entries(this.#entries);
   }
   change(id: string, change: Omit<OverlayEntry, 'at'>): void {
-    this.#entries[id] = { ...this.#entries[id], ...change, at: new Date().toISOString() };
+    this.changeAll([[id, change]]);
+  }
+  /** Written to disk once, however many there are. */
+  changeAll(changes: readonly (readonly [string, Omit<OverlayEntry, 'at'>])[]): void {
+    const at = new Date().toISOString();
+    for (const [id, change] of changes) this.#entries[id] = { ...this.#entries[id], ...change, at };
     this.#save();
   }
   clear(): void {

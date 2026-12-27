@@ -414,6 +414,7 @@ const handlers: Handlers = {
   setFavourite: (id, on) => live().library.setFavourite(Id.parse(id), on === true),
   setPlayed: (id, on) => live().library.setPlayed(Id.parse(id), on === true),
   clearPosition: (id) => live().library.clearPosition(Id.parse(id)),
+  clearHistory: (ids) => live().library.clearHistory(z.array(Id).min(1).max(20_000).parse(ids)),
   clearLocalChanges: async () => live().library.clearLocalChanges(),
   ask: async (text, options) => {
     const { core, library } = live();

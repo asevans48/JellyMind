@@ -462,7 +462,10 @@ export class MockJellyfin {
         d.LastPlayedDate = new Date().toISOString();
       }, true),
     'DELETE /UserPlayedItems/{itemId}': ({ params }) =>
-      this.#change(params, (d) => Object.assign(d, { Played: false, PlayCount: 0, PlaybackPositionTicks: 0 }), true),
+      this.#change(params, (d) => {
+        Object.assign(d, { Played: false, PlayCount: 0, PlaybackPositionTicks: 0 });
+        delete d.LastPlayedDate;
+      }, true),
     'POST /UserFavoriteItems/{itemId}': ({ params }) => this.#change(params, (d) => void (d.IsFavorite = true)),
     'DELETE /UserFavoriteItems/{itemId}': ({ params }) => this.#change(params, (d) => void (d.IsFavorite = false)),
   };

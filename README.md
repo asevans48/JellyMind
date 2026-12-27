@@ -21,6 +21,10 @@ The Console makes and changes playlists and collections: "create a playlist call
 comedies". It shows what would change and does nothing until you save it. In read-only mode those lists stay on
 this device. A finished task can be repeated by itself while the app is open.
 
+My list has a History tab with the movies and shows you watched or started. Narrow it to what was watched or added
+lately, then choose what to clear. Cleared titles count as not watched and no longer shape recommendations. With
+read-only mode off, this removes the marks from your server and cannot be undone.
+
 Speak instead of typing with the microphone button or the V key: tap to talk until you stop, or hold it
 while you talk. Speech is read on this device, in English, unless `JELLYMIND_STT_MODEL` names a model on
 your AI server.

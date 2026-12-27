@@ -70,11 +70,43 @@ describe.each([['kept on this device', true], ['sent to the server', false]])('c
     expect(d.episodes.every((e) => e.played)).toBe(true);
   });
 
+  it('clears history: the mark, the place and the date, but not what is saved', async () => {
+    const lib = await service(readOnly);
+    await lib.setPlayed(id('Low Tide'), true);
+    await lib.setFavourite(id('Low Tide'), true);
+    await lib.setPlayed(id('Cold Pier'), true);
+    await lib.record(id('Night Ferry'), 3000, 6720, 'stop');
+    await lib.setPlayed(id('Arrival'), true);
+    await lib.record(id('The Quarry'), 900, 2880, 'stop');
+    const sent = mock.writes.length;
+    expect(await lib.clearHistory(['Low Tide', 'Night Ferry', 'Hollow Pines'].map(id))).toBe(3);
+    const after = await lib.view();
+    expect([after.finish, after.next]).toEqual([[], []]);
+    const tide = after.titles.find((t) => t.title === 'Low Tide');
+    expect(tide).toMatchObject({ played: false, position: 0, favourite: true });
+    expect(tide?.lastPlayed).toBeUndefined();
+    expect(after.titles.filter((t) => t.played).map((t) => t.title)).toEqual(['Cold Pier']);
+    expect((await lib.details(id('Hollow Pines'))).episodes.some((e) => e.played || e.position)).toBe(false);
+    expect(mock.writes.slice(sent).map((w) => w.route)).toEqual(readOnly ? [] : Array(3).fill('DELETE /UserPlayedItems/{itemId}'));
+    // Watching again starts a new history.
+    await lib.setPlayed(id('Arrival'), true);
+    expect((await lib.view()).next.map((c) => c.title)).toEqual(['The Quarry']);
+  });
+
   it('saves a title', async () => {
     const lib = await service(readOnly);
     await lib.setFavourite(id('Low Tide'), true);
     expect((await lib.view()).titles.filter((t) => t.favourite).map((t) => t.title)).toEqual(['Low Tide']);
   });
+});
+
+it('says how many were cleared when the server refuses one', async () => {
+  const lib = await service(false);
+  await lib.setPlayed(id('Low Tide'), true);
+  const gone = 'f'.repeat(32);
+  expect(await lib.clearHistory([id('Low Tide'), gone, id('Cold Pier')])).toBe(1);
+  expect((await lib.view()).titles.some((t) => t.played)).toBe(false);
+  await expect(lib.clearHistory([gone])).rejects.toThrow();
 });
 
 it('remembers local changes after a restart, and forgets them when cleared', async () => {
