@@ -1,4 +1,5 @@
 import type { QueryPlan } from '@jellymind/contracts';
+import type { Agent, Desk } from '@jellymind/agents/types';
 import type { Card, Cue, HomeParts, Library, ListCard } from '@jellymind/app-logic';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
@@ -142,6 +143,21 @@ export interface Api {
   after(id: string): Promise<Card | undefined>;
   play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
   progress(key: string, position: number, event: 'start' | 'tick' | 'stop'): Promise<void>;
+  /** Tasks and agents, for the console. */
+  desk(): Promise<Desk>;
+  /** Starts a job and answers the task's id. */
+  startTask(text: string): Promise<string>;
+  replyTask(id: string, text: string): Promise<void>;
+  /** The only way a task's changes are carried out, apart from an agent that may do so alone. */
+  approveTask(id: string): Promise<void>;
+  discardTask(id: string): Promise<void>;
+  stopTask(id: string): Promise<void>;
+  removeTask(id: string): Promise<void>;
+  addAgent(taskId: string, options: Pick<Agent, 'when' | 'auto'>): Promise<string>;
+  changeAgent(id: string, change: Partial<Pick<Agent, 'name' | 'when' | 'auto' | 'enabled'>>): Promise<void>;
+  runAgent(id: string): Promise<void>;
+  removeAgent(id: string): Promise<void>;
+  onDesk(f: (desk: Desk) => void): () => void;
   onStatus(f: (status: Status) => void): () => void;
   onLibraryChanged(f: () => void): () => void;
   /** Themes changed or got better names. */
@@ -152,4 +168,5 @@ export interface Api {
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
   'clearPosition', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

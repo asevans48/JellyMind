@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld('jellymind', {
   onLibraryChanged: listen('library-changed'),
   onHomeChanged: listen('home-changed'),
   onIndex: listen('index'),
+  onDesk: listen('desk'),
   onCues: listen('cues'),
 });

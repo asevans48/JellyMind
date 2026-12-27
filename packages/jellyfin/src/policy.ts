@@ -24,6 +24,12 @@ export interface Approvals {
   scope(id: string): boolean;
   /** The id is the hidden playlists folder, and the client signs in with an API key. */
   playlistsFolder(id: string): boolean;
+  /** The server said this id is a playlist, so deleting it deletes no media. */
+  playlist(id: string): boolean;
+  /** The server said this id is a collection. */
+  collection(id: string): boolean;
+  /** The server already has a collections library. Without one, making a collection adds a library. */
+  hasCollections(): boolean;
 }
 
 export interface PolicyRequest {
@@ -35,7 +41,7 @@ export interface PolicyRequest {
 
 export type Decision = { allowed: true; rule: string } | { allowed: false; reason: string };
 
-type Group = 'read' | 'sign-in' | 'playback-info' | 'transcode' | 'report' | 'user-data';
+type Group = 'read' | 'sign-in' | 'playback-info' | 'transcode' | 'report' | 'user-data' | 'lists';
 type Params = Record<string, string>;
 type Check = (ctx: {
   params: Params;
@@ -54,7 +60,7 @@ interface Rule {
 const ID = '[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 /** Parameters match narrow shapes, so `/Items/{itemId}` can never swallow `/Items/Counts`. */
 const SHAPES: Record<string, string> = {
-  itemId: ID, userId: ID, seriesId: ID, routeItemId: ID, mediaSourceId: ID, routeMediaSourceId: ID, playlistId: ID,
+  itemId: ID, userId: ID, seriesId: ID, collectionId: ID, routeItemId: ID, mediaSourceId: ID, routeMediaSourceId: ID, playlistId: ID,
   imageType: '[a-z]+', index: '\\d+', imageIndex: '\\d+', routeIndex: '\\d+', width: '\\d+',
   routeFormat: 'vtt|srt|ass|ssa|js',
 };
@@ -166,6 +172,30 @@ const playbackInfo: Check = ({ query, body }) => {
   return query.has('autoOpenLiveStream') ? 'autoOpenLiveStream must not be in the query' : undefined;
 };
 
+/** Exactly these parameters, each once, and every id in `lists` a real one. */
+const only = (query: Query, names: string[], lists: string[] = []): string | undefined => {
+  const keys = query.keys();
+  if (keys.length !== names.length || !names.every((n) => query.one(n) !== undefined)) return `needs exactly ${names.join(', ') || 'no parameters'}`;
+  return lists.every((n) => (query.one(n) ?? '').split(',').every(isId)) ? undefined : 'has something that is not an id';
+};
+/** Only these fields. Sharing a list with others is not among them. */
+const fields = (body: unknown, allowed: Record<string, (v: unknown) => boolean>): string | undefined => {
+  if (typeof body !== 'object' || body === null || !Object.keys(body).length) return 'needs a body';
+  const wrong = Object.entries(body).find(([k, v]) => !allowed[k]?.(v));
+  return wrong ? `the ${wrong[0]} field is not allowed like that` : undefined;
+};
+const isName = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+const areIds = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'string' && isId(x));
+const newPlaylist: Check = ({ query, body }) =>
+  only(query, []) ?? fields(body, {
+    Name: isName, Ids: areIds, UserId: (v) => typeof v === 'string' && isId(v), MediaType: (v) => v === 'Video',
+    Users: (v) => Array.isArray(v) && v.length === 0, IsPublic: (v) => v === false,
+  });
+const aPlaylist = (id: string | undefined, approvals: Approvals | undefined) =>
+  approvals?.playlist(id ?? '') ? undefined : 'that id is not a playlist seen in server data';
+const aCollection = (id: string | undefined, approvals: Approvals | undefined) =>
+  approvals?.collection(id ?? '') ? undefined : 'that id is not a collection seen in server data';
+
 const read = (template: string, check?: Check): Rule => ({ method: 'GET', template, group: 'read', check });
 
 export const RULES: readonly Rule[] = [
@@ -213,6 +243,24 @@ export const RULES: readonly Rule[] = [
   { method: 'DELETE', template: '/UserFavoriteItems/{itemId}', group: 'user-data' },
   { method: 'POST', template: '/UserItems/{itemId}/Rating', group: 'user-data' },
   { method: 'DELETE', template: '/UserItems/{itemId}/Rating', group: 'user-data' },
+
+  // Playlists and collections, only after the viewer approved the change. Never media or its details.
+  { method: 'POST', template: '/Playlists', group: 'lists', check: newPlaylist },
+  { method: 'POST', template: '/Playlists/{playlistId}', group: 'lists', check: ({ params, query, body, approvals }) =>
+    aPlaylist(params['playlistId'], approvals) ?? only(query, []) ?? fields(body, { Name: isName, Ids: areIds }) },
+  { method: 'POST', template: '/Playlists/{playlistId}/Items', group: 'lists', check: ({ params, query, approvals }) =>
+    aPlaylist(params['playlistId'], approvals) ?? only(query, ['ids', 'userId'], ['ids', 'userId']) },
+  { method: 'DELETE', template: '/Playlists/{playlistId}/Items', group: 'lists', check: ({ params, query, approvals }) =>
+    aPlaylist(params['playlistId'], approvals) ?? only(query, ['entryIds'], ['entryIds']) },
+  { method: 'POST', template: '/Collections', group: 'lists', check: ({ query, approvals }) =>
+    approvals?.hasCollections() ? only(query, ['name', 'ids', 'isLocked'], ['ids']) : 'there is no collections library, so this would add one' },
+  { method: 'POST', template: '/Collections/{collectionId}/Items', group: 'lists', check: ({ params, query, approvals }) =>
+    aCollection(params['collectionId'], approvals) ?? only(query, ['ids'], ['ids']) },
+  { method: 'DELETE', template: '/Collections/{collectionId}/Items', group: 'lists', check: ({ params, query, approvals }) =>
+    aCollection(params['collectionId'], approvals) ?? only(query, ['ids'], ['ids']) },
+  // This deletes the item's folder too. A playlist's holds nothing else; a collection's, or a title's, can hold media.
+  { method: 'DELETE', template: '/Items/{itemId}', group: 'lists', check: ({ params, query, approvals }) =>
+    aPlaylist(params['itemId'], approvals) ?? only(query, []) },
 ];
 
 const compiled = RULES.map((rule) => {
@@ -242,6 +290,7 @@ function groupAllowed(group: Group, mode: PolicyMode): boolean {
       return mode.allowTranscode;
     case 'report':
     case 'user-data':
+    case 'lists':
       return !mode.readOnly;
   }
 }

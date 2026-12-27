@@ -4,7 +4,9 @@ import type { Status } from '../api.ts';
 
 export type View =
   | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist' } | { name: 'settings' }
-  | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string } | { name: 'theme'; id: string };
+  | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string } | { name: 'theme'; id: string }
+  /** `list` is what the viewer wants to change. */
+  | { name: 'console'; list?: string };
 
 export interface PlayRequest {
   id: string;

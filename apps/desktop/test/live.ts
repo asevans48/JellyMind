@@ -2,6 +2,7 @@
  * Drives the built app against the configured server, reading only. Prints counts and times,
  * never titles: errors are reduced to the step they happened in.
  */
+import type { Desk } from '@jellymind/agents/types';
 import type { Library } from '@jellymind/app-logic';
 import type { Details } from '../src/api.ts';
 import { launch, moving } from './app.ts';
@@ -108,6 +109,25 @@ try {
       break;
     }
   }
+  await step('the console makes a list on this device', async () => {
+    const id = await ask<string>('startTask', 'create a playlist called Check with 5 unwatched comedy movies under 2 hours');
+    const wait = async (state: string) => {
+      for (let i = 0; i < 100; i++) {
+        const task = (await ask<Desk>('desk')).tasks.find((t) => t.id === id);
+        if (task?.state === state) return task;
+        if (task?.state === 'failed') break;
+        await page.waitForTimeout(200);
+      }
+      throw new Error(`not ${state}`);
+    };
+    const [change] = (await wait('waiting')).changes;
+    if (!change?.local) throw new Error('it was meant for the server');
+    await ask('approveTask', id);
+    await wait('done');
+    const lists = (await ask<Library>('library')).lists.filter((l) => l.local);
+    if (lists.length !== 1) throw new Error('not kept');
+    return `${lists[0]?.items.length} titles`;
+  });
   await step('recommended rows', async () => {
     type Parts = { picks: { because?: string }[]; because: unknown[]; themes: { items: string[] }[] };
     const from = Date.now();

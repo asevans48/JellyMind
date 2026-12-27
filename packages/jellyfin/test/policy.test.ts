@@ -5,7 +5,7 @@ import { loadSpec } from '../src/spec.ts';
 const ID = 'a'.repeat(32);
 const LOCKED: PolicyMode = { readOnly: true, allowTranscode: false, allowSignIn: false };
 const OPEN: PolicyMode = { readOnly: false, allowTranscode: true, allowSignIn: true };
-const all: Approvals = { directPlay: () => true, image: () => true, scope: () => true, playlistsFolder: () => false };
+const all: Approvals = { directPlay: () => true, image: () => true, scope: () => true, playlistsFolder: () => false, playlist: () => true, collection: () => true, hasCollections: () => true };
 const get = (url: string, approvals?: Approvals) => decide({ method: 'GET', url }, LOCKED, approvals).allowed;
 
 const operations = Object.entries(loadSpec().paths).flatMap(([template, ops]) =>
@@ -20,14 +20,13 @@ const fill = (t: string) =>
     .replace('{routeFormat}', 'vtt')
     .replace(/\{\w+\}/g, ID);
 /** Between them, these satisfy every rule's query check. */
-const QUERIES = ['', `?parentId=${ID}`, `?parentId=${ID}&tag=x`, `?userId=${ID}`, `?static=true&mediaSourceId=${ID}`];
+const QUERIES = ['', `?parentId=${ID}`, `?parentId=${ID}&tag=x`, `?userId=${ID}`, `?static=true&mediaSourceId=${ID}`, `?ids=${ID}`, `?ids=${ID}&userId=${ID}`, `?entryIds=${ID}`, `?name=x&ids=${ID}&isLocked=true`];
+const BODIES = [{ AutoOpenLiveStream: false }, { Name: 'x' }];
 
 const passing = (mode: PolicyMode) =>
   operations
     .filter((o) =>
-      QUERIES.some(
-        (q) => decide({ method: o.method, url: fill(o.template) + q, body: { AutoOpenLiveStream: false } }, mode, all).allowed,
-      ),
+      QUERIES.some((q) => BODIES.some((body) => decide({ method: o.method, url: fill(o.template) + q, body }, mode, all).allowed)),
     )
     .map((o) => `${o.method} ${o.template}`)
     .toSorted();
@@ -65,10 +64,19 @@ describe('policy against the whole OpenAPI spec', () => {
 
   it('never allows metadata, library or admin writes, even with every switch open', () => {
     expect(passing(OPEN).filter((o) => !o.startsWith('GET '))).toEqual([
+      'DELETE /Collections/{collectionId}/Items',
+      // Playlists only. See below.
+      'DELETE /Items/{itemId}',
+      'DELETE /Playlists/{playlistId}/Items',
       'DELETE /UserFavoriteItems/{itemId}',
       'DELETE /UserItems/{itemId}/Rating',
       'DELETE /UserPlayedItems/{itemId}',
+      'POST /Collections',
+      'POST /Collections/{collectionId}/Items',
       'POST /Items/{itemId}/PlaybackInfo',
+      'POST /Playlists',
+      'POST /Playlists/{playlistId}',
+      'POST /Playlists/{playlistId}/Items',
       'POST /QuickConnect/Initiate',
       'POST /Sessions/Playing',
       'POST /Sessions/Playing/Progress',
@@ -79,6 +87,40 @@ describe('policy against the whole OpenAPI spec', () => {
       'POST /Users/AuthenticateByName',
       'POST /Users/AuthenticateWithQuickConnect',
     ]);
+  });
+});
+
+describe('changing lists', () => {
+  const [PLAYLIST, COLLECTION, MOVIE] = ['b', 'c', 'd'].map((c) => c.repeat(32)) as [string, string, string];
+  const seen: Approvals = { ...all, playlist: (id) => id === PLAYLIST, collection: (id) => id === COLLECTION };
+  const send = (method: string, url: string, body?: unknown, approvals: Approvals | undefined = seen, mode = OPEN) => decide({ method, url, body }, mode, approvals).allowed;
+  const NEW = { Name: 'x', Ids: [MOVIE], UserId: ID, MediaType: 'Video', Users: [], IsPublic: false };
+
+  it('deletes playlists and nothing else', () => {
+    expect(send('DELETE', `/Items/${PLAYLIST}`)).toBe(true);
+    expect(send('DELETE', `/Items/${MOVIE}`)).toBe(false);
+    expect(send('DELETE', `/Items/${COLLECTION}`)).toBe(false);
+    expect(decide({ method: 'DELETE', url: `/Items/${PLAYLIST}` }, OPEN).allowed).toBe(false);
+    expect(send('DELETE', `/Items?ids=${PLAYLIST}`)).toBe(false);
+  });
+  it.each([
+    [true, 'a private playlist', 'POST', '/Playlists', NEW],
+    [false, 'a public playlist', 'POST', '/Playlists', { ...NEW, IsPublic: true }],
+    [false, 'a playlist shared with others', 'POST', '/Playlists', { ...NEW, Users: [{ UserId: ID }] }],
+    [false, 'a playlist described in the address', 'POST', '/Playlists?name=x', NEW],
+    [true, 'a new name', 'POST', `/Playlists/${PLAYLIST}`, { Name: 'y' }],
+    [false, 'opening a playlist to all', 'POST', `/Playlists/${PLAYLIST}`, { IsPublic: true }],
+    [false, 'renaming something else', 'POST', `/Playlists/${MOVIE}`, { Name: 'y' }],
+    [false, 'adding to something else', 'POST', `/Playlists/${MOVIE}/Items?ids=${MOVIE}&userId=${ID}`, undefined],
+    [false, 'adding what is not an id', 'POST', `/Collections/${COLLECTION}/Items?ids=x`, undefined],
+    [false, 'a collection inside a folder', 'POST', `/Collections?name=x&ids=${MOVIE}&isLocked=true&parentId=${ID}`, undefined],
+  ])('%s: %s', (ok, _, method, url, body) => expect(send(method, url, body)).toBe(ok));
+  it('makes no collection where that would add a library', () => {
+    expect(send('POST', `/Collections?name=x&ids=${MOVIE}&isLocked=true`, undefined, { ...seen, hasCollections: () => false })).toBe(false);
+  });
+  it('changes no list in read-only mode', () => {
+    expect(send('POST', '/Playlists', NEW, seen, { ...LOCKED, allowSignIn: true })).toBe(false);
+    expect(send('DELETE', `/Items/${PLAYLIST}`, undefined, seen, LOCKED)).toBe(false);
   });
 });
 

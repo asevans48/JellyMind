@@ -103,6 +103,6 @@ export const RESTRICTED: ReadonlySet<string> = new Set(byName('Night Ferry', 'Lo
 export const LISTS: readonly MockList[] = [
   { Id: id(0x3001), Name: 'Lost at Sea', Type: 'BoxSet', items: byName('Night Ferry', 'Low Tide', 'Cold Pier', 'Glass Harbor') },
   { Id: id(0x3002), Name: 'Deep Space [Smart]', Type: 'BoxSet', items: byName('Second Sun', 'The Long Orbit', 'Monolith Nine') },
-  { Id: id(0x3101), Name: 'Friday Night [Smart]', Type: 'Playlist', owner: USER_ID, items: byName('Late Shift', 'Arrival', 'Icebound', 'Spare Keys') },
-  { Id: id(0x3102), Name: 'Somebody else', Type: 'Playlist', owner: OTHER_USER_ID, items: byName('Raincheck') },
+  { Id: id(0x4101), Name: 'Friday Night [Smart]', Type: 'Playlist', owner: USER_ID, items: byName('Late Shift', 'Arrival', 'Icebound', 'Spare Keys') },
+  { Id: id(0x4102), Name: 'Somebody else', Type: 'Playlist', owner: OTHER_USER_ID, items: byName('Raincheck') },
 ];

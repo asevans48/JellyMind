@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Card, HomeParts, Library } from '@jellymind/app-logic';
 import type { Status } from '../api.ts';
 import { api, message } from './bridge.ts';
+import { isJob } from '@jellymind/agents/steps';
 import { Connect } from './connect.tsx';
+import { Console } from './console.tsx';
 import { moveFocus } from './focus.ts';
 import { Icon } from './icons.tsx';
 import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, ThemePage, TitlePage, TypePage } from './pages.tsx';
@@ -29,7 +31,7 @@ const Loading = () => <main className="connect"><div className="drag" /><p class
 
 interface Place { view: View; scroll: number }
 interface Toast { id: number; text: string; undo?: () => void }
-const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], ['shows', 'Shows'], ['genres', 'Genres'], ['mylist', 'My list']];
+const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], ['shows', 'Shows'], ['genres', 'Genres'], ['mylist', 'My list'], ['console', 'Console']];
 
 function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const [library, setLibrary] = useState<Library>();
@@ -113,11 +115,19 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   useEffect(() => {
     if (!text) setEnter(0);
   }, [text]);
-  // Speaking is as deliberate as pressing Enter.
-  const voice = useVoice((said) => {
-    setText(said);
+  const [said, setSaid] = useState<{ text: string }>();
+  /** A job is done in the console, wherever it was asked for. */
+  const submit = (words: string) => {
+    if (isJob(words)) {
+      if (view.name !== 'console') go({ name: 'console' });
+      setText('');
+      return void api.startTask(words).catch((e: unknown) => toast(message(e)));
+    }
+    setText(words);
     setEnter((n) => n + 1);
-  }, toast, hears && !playing);
+  };
+  // Speaking is as deliberate as pressing Enter.
+  const voice = useVoice((words) => (view.name === 'console' && !text ? setSaid({ text: words }) : submit(words)), toast, hears && !playing);
 
   const store = useMemo((): Store | undefined => {
     if (!library) return undefined;
@@ -201,19 +211,16 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           <label className="prompt">
             <Icon name="spark" size={18} />
             <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder={voice.state === 'listening' ? 'Listening…' : voice.state === 'reading' ? 'One moment…' : 'Ask for anything to watch'} aria-label="Search"
-              onFocus={() => setAsking(true)} onBlur={() => setAsking(false)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && setEnter((n) => n + 1)} spellCheck={false} />
+              onFocus={() => setAsking(true)} onBlur={() => setAsking(false)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && submit(text)} spellCheck={false} />
             {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : voice.state === 'off' && <kbd>/</kbd>}
             {hears && <VoiceButton voice={voice} />}
           </label>
-          {asking && !words && <PromptPanel use={(t) => {
-            setText(t);
-            setEnter((n) => n + 1);
-          }} />}
+          {asking && !words && <PromptPanel use={submit} />}
           </div>
           {status.readOnly && <button type="button" className="pill tag" onClick={() => go({ name: 'settings' })}>Read-only</button>}
           <button type="button" className="avatar" aria-label="Settings" title={status.user} onClick={() => go({ name: 'settings' })}>{status.user.slice(0, 1).toUpperCase()}</button>
         </nav>
-        {words ? <Results words={words} enter={enter} /> : <Page view={view} />}
+        {words ? <Results words={words} enter={enter} /> : <Page view={view} said={said} />}
         <div className="toasts" role="status">
           {toasts.map((t) => (
             <div className="toast" key={t.id}>{t.text}{t.undo && <button type="button" className="text-button" onClick={() => {
@@ -229,7 +236,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
 
 }
 
-function Page({ view }: { view: View }) {
+function Page({ view, said }: { view: View; said: { text: string } | undefined }) {
   switch (view.name) {
     case 'home': return <Home />;
     case 'movies': return <TypePage key="movies" type="Movie" />;
@@ -237,6 +244,7 @@ function Page({ view }: { view: View }) {
     case 'genres': return <Genres />;
     case 'mylist': return <MyList />;
     case 'settings': return <Settings />;
+    case 'console': return <Console about={view.list} said={said} />;
     case 'genre': return <GenrePage key={view.genres.join()} genres={view.genres} />;
     case 'row': return <RowPage id={view.id} />;
     case 'title': return <TitlePage key={view.id} id={view.id} />;

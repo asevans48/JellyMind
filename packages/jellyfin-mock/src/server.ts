@@ -52,6 +52,7 @@ interface Context {
 }
 type Handler = (ctx: Context) => Reply;
 
+const split = (ids: string | null) => (ids ?? '').split(',').filter(Boolean).map(plain);
 const plain = (id: unknown) => String(id ?? '').replaceAll('-', '').toLowerCase();
 const PUBLIC = new Set([
   'GET /System/Info/Public', 'GET /QuickConnect/Enabled', 'POST /Users/AuthenticateByName',
@@ -68,6 +69,8 @@ export class MockJellyfin {
   readonly #tokens = new Map<string, string | undefined>([[MOCK_API_KEY, undefined]]);
   readonly #userData = new Map<string, UserData>();
   readonly #quickConnect = new Map<string, { code: string; approved: boolean }>();
+  /** Can be changed, as on a real server. */
+  #allLists: MockList[] = structuredClone([...LISTS]);
   readonly #media: MockMedia | undefined;
   #server: Server | undefined;
   url = '';
@@ -105,6 +108,11 @@ export class MockJellyfin {
     const entry = [...this.#quickConnect.values()].find((q) => q.code === code);
     if (!entry) throw new Error(`No pending Quick Connect code ${code}`);
     entry.approved = true;
+  }
+
+  /** The titles in a list, by its name. Undefined when there is none. */
+  contents(name: string): string[] | undefined {
+    return this.#allLists.find((l) => l.Name === name)?.items.map((i) => this.#item(i)?.Name ?? '?');
   }
 
   /** The requests that would have changed a real server. */
@@ -203,6 +211,22 @@ export class MockJellyfin {
   #lists(lists: MockList[]): Reply {
     return { status: 200, body: { Items: lists.map((l) => this.#list(l)), TotalRecordCount: lists.length, StartIndex: 0 } };
   }
+  /** As on the real server, a series put in a playlist becomes its episodes. */
+  #expand(ids: string[]): string[] {
+    return ids.flatMap((i) => (this.#item(i)?.Type === 'Series' ? LIBRARY.filter((e) => e.SeriesId === plain(i)).map((e) => e.Id) : [plain(i)]));
+  }
+  #make(Name: string, Type: MockList['Type'], ids: string[], owner?: string): string {
+    const Id = randomBytes(16).toString('hex');
+    this.#allLists.push({ Id, Name, Type, items: Type === 'Playlist' ? this.#expand(ids) : ids.map(plain), ...(owner ? { owner } : {}) });
+    return Id;
+  }
+  #editList(id: string | undefined, type: MockList['Type'], user: string | undefined, change: (l: MockList) => void): Reply {
+    const list = this.#allLists.find((l) => l.Id === plain(id) && l.Type === type);
+    if (!list) return { status: 404 };
+    if (type === 'Playlist' ? list.owner !== user : user === CHILD_USER_ID) return { status: 403 };
+    change(list);
+    return { status: 204 };
+  }
   #members(l: MockList, user: string | undefined): MockItem[] {
     return l.items.flatMap((i) => this.#item(i) ?? []).filter((i) => sees(user, i));
   }
@@ -221,7 +245,7 @@ export class MockJellyfin {
   }
 
   #filter(query: URLSearchParams, user: string | undefined): MockItem[] {
-    const list = (name: string, split = ',') => query.getAll(name).flatMap((v) => v.split(split)).filter(Boolean);
+    const list = (name: string, by = ',') => query.getAll(name).flatMap((v) => v.split(by)).filter(Boolean);
     const ids = list('ids').map(plain);
     const types = list('includeItemTypes');
     const genres = list('genres', '|');
@@ -303,12 +327,15 @@ export class MockJellyfin {
       // The real server turns these into queries that can write. Nothing may send them.
       if (/boxset|playlist/i.test(query.get('includeItemTypes') ?? '')) return { status: 418 };
       if (parent === PLAYLISTS_FOLDER) {
-        return query.has('userId') || tokenUser ? { status: 418 } : this.#lists(LISTS.filter((l) => l.Type === 'Playlist'));
+        return query.has('userId') || tokenUser ? { status: 418 } : this.#lists(this.#allLists.filter((l) => l.Type === 'Playlist'));
       }
-      if (parent === COLLECTIONS_LIBRARY) return this.#lists(LISTS.filter((l) => l.Type === 'BoxSet'));
-      const collection = LISTS.find((l) => l.Id === parent && l.Type === 'BoxSet');
+      if (parent === COLLECTIONS_LIBRARY) return this.#lists(this.#allLists.filter((l) => l.Type === 'BoxSet'));
+      const collection = this.#allLists.find((l) => l.Id === parent && l.Type === 'BoxSet');
       if (collection) return this.#page(this.#members(collection, user), query);
       if (!parent && !query.has('ids')) return { status: 200, body: this.#views() };
+      const asked = new Set((query.get('ids') ?? '').split(',').map(plain));
+      const lists = this.#allLists.filter((l) => asked.has(l.Id) && (!l.owner || l.owner === user));
+      if (lists.length) return this.#lists(lists);
       return this.#page(this.#filter(query, user), query);
     },
     'GET /Library/MediaFolders': () => {
@@ -317,10 +344,37 @@ export class MockJellyfin {
       return { status: 200, body: views };
     },
     'GET /Playlists/{playlistId}/Items': ({ params, query, tokenUser }) => {
-      const list = LISTS.find((l) => l.Id === plain(params['playlistId']) && l.Type === 'Playlist');
+      const list = this.#allLists.find((l) => l.Id === plain(params['playlistId']) && l.Type === 'Playlist');
       if (!list) return { status: 404 };
       if (list.owner !== (tokenUser ?? plain(query.get('userId')))) return { status: 403 };
       return this.#page(this.#members(list, list.owner), query);
+    },
+    'POST /Playlists': ({ body, tokenUser }) => {
+      const owner = tokenUser ?? plain(body['UserId']);
+      return { status: 200, body: { Id: this.#make(String(body['Name']), 'Playlist', body['Ids'] as string[], owner) } };
+    },
+    'POST /Playlists/{playlistId}': ({ params, body, tokenUser }) =>
+      this.#editList(params['playlistId'], 'Playlist', tokenUser, (l) => {
+        if (body['Name']) l.Name = String(body['Name']);
+        if (body['Ids']) l.items = (body['Ids'] as string[]).map(plain);
+      }),
+    'POST /Playlists/{playlistId}/Items': ({ params, query, tokenUser }) =>
+      this.#editList(params['playlistId'], 'Playlist', tokenUser ?? plain(query.get('userId')), (l) => void l.items.push(...this.#expand(split(query.get('ids'))))),
+    'DELETE /Playlists/{playlistId}/Items': ({ params, query, tokenUser }) =>
+      this.#editList(params['playlistId'], 'Playlist', tokenUser ?? USER_ID, (l) => void (l.items = l.items.filter((i) => !split(query.get('entryIds')).includes(i)))),
+    'POST /Collections': ({ query, tokenUser }) =>
+      tokenUser === CHILD_USER_ID ? { status: 403 } : { status: 200, body: { Id: this.#make(query.get('name') ?? '', 'BoxSet', split(query.get('ids'))) } },
+    'POST /Collections/{collectionId}/Items': ({ params, query, tokenUser }) =>
+      this.#editList(params['collectionId'], 'BoxSet', tokenUser, (l) => void (l.items = [...new Set([...l.items, ...split(query.get('ids'))])])),
+    'DELETE /Collections/{collectionId}/Items': ({ params, query, tokenUser }) =>
+      this.#editList(params['collectionId'], 'BoxSet', tokenUser, (l) => void (l.items = l.items.filter((i) => !split(query.get('ids')).includes(i)))),
+    'DELETE /Items/{itemId}': ({ params, tokenUser }) => {
+      const list = this.#allLists.find((l) => l.Id === plain(params['itemId']));
+      // The real server would delete files here. Nothing may ask for that.
+      if (list?.Type !== 'Playlist') return { status: 500 };
+      if (list.owner !== (tokenUser ?? USER_ID)) return { status: 401 };
+      this.#allLists = this.#allLists.filter((l) => l !== list);
+      return { status: 204 };
     },
     'GET /MediaSegments/{itemId}': ({ params }) => ({
       status: 200,

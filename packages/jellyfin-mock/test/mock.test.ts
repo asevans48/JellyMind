@@ -167,6 +167,28 @@ describe('collections and playlists', () => {
     await c.useApiKey(undefined);
     expect(await c.playlists()).toBeUndefined();
   });
+  it('makes, changes and deletes lists, and never deletes anything else', async () => {
+    const c = client({ readOnly: false, apiKey: undefined });
+    await c.signIn(MOCK_USER.username, MOCK_USER.password);
+    await c.libraries();
+    const [a, b, d] = [1, 2, 3].map((n) => LIBRARY[n]?.Id ?? '') as [string, string, string];
+    const id = await c.createPlaylist('Mine', [a, b]);
+    await c.addToPlaylist(id, [d]);
+    await c.removeFromPlaylist(id, [a]);
+    await c.updatePlaylist(id, { ids: [d, b] });
+    await c.updatePlaylist(id, { name: 'Ours' });
+    expect((await c.playlistItems(id))?.map((i) => i.Id)).toEqual([d, b]);
+    expect(mock.contents('Ours')).toHaveLength(2);
+    const box = await c.createCollection('Box', [a]);
+    await c.addToCollection(box, [b]);
+    await c.removeFromCollection(box, [a]);
+    expect((await c.children(box)).map((i) => i.Id)).toEqual([b]);
+    await expect(c.deletePlaylist(box)).rejects.toThrow('not a playlist');
+    await c.itemsById([a]);
+    await expect(c.deletePlaylist(a)).rejects.toThrow('not a playlist');
+    await c.deletePlaylist(id);
+    expect(mock.contents('Ours')).toBeUndefined();
+  });
   it('does not let a user token through as if it were an API key', async () => {
     const signedIn = client({ readOnly: false, apiKey: undefined });
     await signedIn.signIn(MOCK_USER.username, MOCK_USER.password);

@@ -21,12 +21,20 @@ export class ApprovalRegistry implements Approvals {
   readonly #media = new Set<string>();
   readonly #images = new Set<string>();
   readonly #scopes = new Set<string>();
+  readonly #playlists = new Set<string>();
+  readonly #collections = new Set<string>();
+  #collectionsLibrary = false;
   #playlistsFolder: string | undefined;
 
   learn(items: readonly BaseItemDto[]): void {
     for (const item of items) {
       if (!item.Id) continue;
       if (item.Type === 'Series' || item.Type === 'Season' || item.Type === 'BoxSet') this.#scopes.add(norm(item.Id));
+      // What an id is can only be taken from the latest answer.
+      for (const [set, type] of [[this.#playlists, 'Playlist'], [this.#collections, 'BoxSet']] as const) {
+        if (item.Type === type) set.add(norm(item.Id));
+        else set.delete(norm(item.Id));
+      }
       this.#learnImages(item.Id, item.ImageBlurHashes);
       for (const person of item.People ?? []) if (person.Id) this.#learnImages(person.Id, person.ImageBlurHashes);
       for (const source of item.MediaSources ?? []) {
@@ -45,8 +53,18 @@ export class ApprovalRegistry implements Approvals {
   }
 
   /** Never call this with the playlists folder: a user query loses its scope there. */
-  learnLibrary(id: string): void {
+  learnLibrary(id: string, type?: string): void {
     this.#scopes.add(norm(id));
+    if (type === 'boxsets') this.#collectionsLibrary = true;
+  }
+  playlist(id: string): boolean {
+    return this.#playlists.has(norm(id));
+  }
+  collection(id: string): boolean {
+    return this.#collections.has(norm(id));
+  }
+  hasCollections(): boolean {
+    return this.#collectionsLibrary;
   }
   /** Only for clients that use an API key. With a user's token the listing is not safe. */
   learnPlaylistsFolder(id: string): void {

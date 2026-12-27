@@ -33,6 +33,8 @@ export interface ListCard {
   title: string;
   /** Made by rules on the server, by the SmartLists plugin. */
   smart: boolean;
+  /** Kept on this device and not on the server. */
+  local?: boolean;
   items: string[];
   /** Artwork of the first few titles, for the collage. */
   art: string[];

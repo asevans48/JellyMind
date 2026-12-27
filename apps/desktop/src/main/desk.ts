@@ -1,0 +1,111 @@
+import type { AiProvider } from '@jellymind/ai';
+import { Refusal, Runner, type Desk, type Entry, type ListKind, type SortBy, type World } from '@jellymind/agents';
+import { episodeCode, type Card } from '@jellymind/app-logic';
+import { TitleIndex, plain, type IndexItem } from '@jellymind/core';
+import { ask, think, type Mind } from './ask.ts';
+import type { LibraryService } from './library.ts';
+import type { JsonFile } from './store-file.ts';
+
+/** Sure enough of a name with a slip in it, when it could also be a description. */
+const NAMED = 0.75;
+
+const entry = (c: Card): Entry =>
+  c.type === 'Episode' ? { id: c.id, title: [episodeCode(c), c.title].filter(Boolean).join(' '), ...(c.seriesTitle ? { series: c.seriesTitle } : {}) } : { id: c.id, title: c.title };
+
+interface Needs {
+  library: LibraryService;
+  mind(): Mind & { view(): { usable: boolean } };
+  llm(): Pick<AiProvider, 'chatJson'> | undefined;
+  file: JsonFile<Desk>;
+  changed(): void;
+  /** Lists were changed. */
+  listsChanged(): void;
+  explain(e: unknown): string;
+}
+
+/** Playlists hold what can be played, so a show goes in as its episodes. */
+async function playable(library: LibraryService, cards: Card[], kind: ListKind, whole: boolean): Promise<Entry[]> {
+  if (kind === 'collection') return cards.filter((c) => c.type !== 'Episode').map(entry);
+  const shows = cards.some((c) => c.type !== 'Series') && !whole ? [] : cards.filter((c) => c.type === 'Series');
+  const out: Entry[] = [];
+  for (const c of cards) {
+    if (c.type !== 'Series') out.push(entry(c));
+    else if (shows.includes(c)) out.push(...(await library.episodes(c.id)).map((e) => entry(library.card(e))));
+  }
+  return out;
+}
+
+/** Tasks and agents for the console, working on this viewer's lists. */
+export function openDesk({ library, mind, llm, file, changed, listsChanged, explain }: Needs): Runner {
+  const byName = () => {
+    // The library's own titles, so a name works before the index is ready.
+    const cards = library.titles();
+    const index = new TitleIndex(cards.map((c) => ({ id: c.id, type: c.type, title: c.title, year: c.year, rating: c.rating }) as IndexItem));
+    const find = (name: string, atLeast: number): Card | undefined => {
+      const year = Number(/\((\d{4})\)\s*$/.exec(name)?.[1]);
+      const bare = name.replace(/\s*\(\d{4}\)\s*$/, '');
+      const all = index.find(bare, { atLeast, limit: 5 });
+      const best = (year && all.find((f) => f.score >= 0.95 && f.item.year === year)) || all[0];
+      return best && cards.find((c) => c.id === best.item.id);
+    };
+    return find;
+  };
+  const world: World = {
+    lists: () => library.lists.map((l) => ({
+      id: l.id, kind: l.kind, title: l.title, smart: l.smart, local: l.local ?? false,
+      items: l.items.map((id) => {
+        const card = library.known(id);
+        return card ? entry(card) : { id, title: 'Unknown title' };
+      }),
+    })),
+    rules: () => library.rules,
+    find: async (text, { kind, within }) => {
+      const core = mind();
+      if (!core.view().usable) throw new Refusal('Your library is still being read. Try again when that is done, or use the names of titles');
+      let answer = await ask(core, library, text, { within });
+      if (!answer.sure) answer = (await think(core, library, text, undefined, within).catch(() => undefined)) ?? answer;
+      const { plan } = answer;
+      const described = plan.semanticQuery !== null || plan.lexicalQuery !== null || plan.referenceTitle !== null;
+      if (described && !within && text.split(' ').length <= 5) {
+        const meant = byName()(text, NAMED);
+        // "play …" and the like name a title; so does a name with a slip in it.
+        if (meant && plan.referenceTitle === null) return { entries: await playable(library, [meant], kind, true), certain: true };
+      }
+      const cards = (answer.titles.length ? answer.titles : answer.episodes).map((m) => m.card);
+      const ids = within && new Set(within);
+      if (ids) return { entries: [...answer.titles, ...answer.episodes].map((m) => entry(m.card)).filter((e) => ids.has(e.id)), certain: !described };
+      return { entries: await playable(library, cards, kind, plan.filters.types.includes('Series')), certain: !described };
+    },
+    named: async (names, kind) => {
+      const find = byName();
+      const cards = names.map((n) => find(n, 0.95));
+      return { entries: await playable(library, cards.filter((c) => c !== undefined), kind, true), missing: names.filter((_, i) => !cards[i]) };
+    },
+    suit: async (entries, kind) => {
+      const cards = entries.flatMap((e) => library.known(e.id) ?? []);
+      // A collection holds shows, not their episodes.
+      const whole = kind === 'playlist' ? cards : [...new Map(cards.map((c) => [c.seriesId ?? c.id, library.known(c.seriesId ?? c.id) ?? c])).values()];
+      return playable(library, whole, kind, true);
+    },
+    sort: (ids, by) => {
+      const cards = ids.map((id) => ({ id, card: library.known(id) }));
+      const value: Record<SortBy, (c: Card | undefined) => number | string> = {
+        newest: (c) => -(c?.year ?? 0), oldest: (c) => c?.year ?? 9999, rating: (c) => -(c?.rating ?? 0), title: (c) => plain(c?.title ?? '').replace(/^(the|a|an) /, ''),
+        shortest: (c) => c?.duration ?? Infinity, longest: (c) => -(c?.duration ?? 0), random: () => Math.random(),
+      };
+      const of = cards.map((c) => ({ id: c.id, v: value[by](c.card) }));
+      return of.toSorted((a, b) => (a.v < b.v ? -1 : a.v > b.v ? 1 : 0)).map((x) => x.id);
+    },
+    apply: async (change) => {
+      try {
+        return await library.applyChange(change);
+      } finally {
+        // Also after a failure, which may have come half way.
+        await library.reloadLists().catch(() => {});
+        listsChanged();
+      }
+    },
+    llm, changed, explain, ready: () => mind().view().usable, save: (desk) => file.write(desk),
+  };
+  return new Runner(world, file.read());
+}

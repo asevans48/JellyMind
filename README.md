@@ -17,6 +17,10 @@ pnpm server     # one index for every device, read from your server; see docs/PL
 JellyMind starts in read-only mode: it changes nothing on the server, and keeps your list and
 progress on this device.
 
+The Console makes and changes playlists and collections: "create a playlist called Tonight with 5 unwatched
+comedies". It shows what would change and does nothing until you save it. In read-only mode those lists stay on
+this device. A finished task can be repeated by itself while the app is open.
+
 Speak instead of typing with the microphone button or the V key: tap to talk until you stop, or hold it
 while you talk. Speech is read on this device, in English, unless `JELLYMIND_STT_MODEL` names a model on
 your AI server.

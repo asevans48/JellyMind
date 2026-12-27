@@ -44,7 +44,7 @@ export function Home() {
             <Shelf title="Your playlists" wide onAll={() => go({ name: 'mylist' })}>{lists('playlist').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
           )}
           {i === Math.min(5, rows.length - 1) && lists('collection').length > 0 && (
-            <Shelf title="Collections" reason="From your server" wide onAll={() => go({ name: 'genres' })}>{lists('collection').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
+            <Shelf title="Collections" reason={from(lists('collection'))} wide onAll={() => go({ name: 'genres' })}>{lists('collection').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
           )}
         </div>
       ))}
@@ -166,7 +166,7 @@ export function Genres() {
         <section className="band"><h2><Spark />Themes in your library</h2><p className="meta">Grouped by JellyMind from what your titles are about</p><div className="tiles">{parts.themes.map((t) => <ThemeTile key={t.id} theme={t} />)}</div></section>
       )}
       {collections.length > 0 && (
-        <section className="band"><h2>Collections</h2><p className="meta">From your server</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
+        <section className="band"><h2>Collections</h2><p className="meta">{from(collections)}</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
       )}
       {picked.length > 0 && (
         <div className="floating" role="status">
@@ -190,9 +190,10 @@ export function GenrePage({ genres }: { genres: string[] }) {
   );
 }
 
+const from = (lists: { local?: boolean }[]) => (lists.every((l) => l.local) ? 'Kept on this device' : lists.some((l) => l.local) ? 'From your server and this device' : 'From your server');
 type Tab = 'saved' | 'progress' | 'playlists' | 'finished';
 export function MyList() {
-  const { library } = useStore();
+  const { library, go } = useStore();
   const [tab, setTab] = useState<Tab>('saved');
   const saved = library.titles.filter((c) => c.favourite);
   const finished = library.titles.filter((c) => c.played);
@@ -216,8 +217,12 @@ export function MyList() {
         </>
       )}
       {tab === 'playlists' &&
-        (playlists.length ? <div className="tiles">{playlists.map((l) => <ListTile key={l.id} list={l} />)}</div>
-          : <p className="empty">{library.playlistsAvailable ? 'You have no playlists with movies or shows on this server.' : 'Add an API key in Settings to see your playlists here.'}</p>)}
+        <>
+          <p><button type="button" className="secondary" onClick={() => go({ name: 'console' })}><Icon name="plus" size={18} />New playlist</button></p>
+          {playlists.length > 0 && <div className="tiles band">{playlists.map((l) => <ListTile key={l.id} list={l} />)}</div>}
+          {!library.playlistsAvailable && <p className="empty">Add an API key in Settings to see all the playlists on your server here.</p>}
+          {library.playlistsAvailable && !playlists.length && <p className="empty">You have no playlists with movies or shows yet.</p>}
+        </>}
     </main>
   );
 }
@@ -225,7 +230,7 @@ export function MyList() {
 const shuffled = (ids: string[]) => ids.map((id) => ({ id, r: Math.random() })).toSorted((a, b) => a.r - b.r).map((x) => x.id);
 
 export function ListPage({ id }: { id: string }) {
-  const { list, back, play, open, toast, library } = useStore();
+  const { list, back, play, open, toast, library, go } = useStore();
   const found = list(id);
   const [cards, setCards] = useState<Card[]>();
   useEffect(() => {
@@ -255,8 +260,9 @@ export function ListPage({ id }: { id: string }) {
               const [head, ...queue] = shuffled(playable.map((c) => c.id));
               if (head) play({ id: head, queue });
             }}><Icon name="shuffle" size={18} />Shuffle</button>
+            {!found.smart && <button type="button" className="secondary" onClick={() => go({ name: 'console', list: id })}>Change</button>}
           </div>
-          <p className="meta">Managed on your Jellyfin server</p>
+          <p className="meta">{found.local ? 'Kept on this device' : found.smart ? 'Filled by rules on your Jellyfin server' : 'On your Jellyfin server'}</p>
         </div>
       </header>
       {found.kind === 'collection' ? <Grid cards={cards ?? []} empty="" /> : (
@@ -574,8 +580,8 @@ export function Settings() {
       <section className="panel">
         <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
         <p>{status.readOnly
-          ? 'JellyMind only reads from this server. Saved titles, watched marks and playback positions stay on this device and other Jellyfin apps do not see them.'
-          : 'Saved titles, watched marks and playback positions are sent to your server. JellyMind never changes your files or their details.'}</p>
+          ? 'JellyMind only reads from this server. Saved titles, watched marks, playback positions and new lists stay on this device and other Jellyfin apps do not see them.'
+          : 'Saved titles, watched marks, playback positions and the lists you change in the Console are sent to your server. JellyMind never changes your files or their details.'}</p>
         {status.readOnly && (
           <button type="button" className="secondary" disabled={!changes} onClick={() => {
             void api.clearLocalChanges().then(refresh).then(() => {

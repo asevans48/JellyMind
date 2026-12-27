@@ -67,6 +67,8 @@ export interface LibraryEvents {
   onStatus?(status: string): void;
 }
 
+/** So that no address gets too long. */
+const chunks = (ids: readonly string[], size = 80): string[][] => Array.from({ length: Math.ceil(ids.length / size) }, (_, i) => ids.slice(i * size, (i + 1) * size));
 const path = (template: string, id: string) => template.replace('{id}', encodeURIComponent(id));
 
 /**
@@ -231,7 +233,7 @@ export class JellyfinClient {
     const found = this.#usesApiKey ? await this.#allLibraries() : await this.#myLibraries();
     // A playlists folder must never count as a scope; see ApprovalRegistry.
     const libraries = found.filter((l) => l.type !== 'playlists');
-    for (const l of libraries) this.approvals.learnLibrary(l.id);
+    for (const l of libraries) this.approvals.learnLibrary(l.id, l.type);
     return libraries;
   }
 
@@ -447,6 +449,47 @@ export class JellyfinClient {
   }
   async reportStopped(info: PlaybackStopInfo): Promise<void> {
     await this.#send('POST', '/Sessions/Playing/Stopped', info);
+  }
+  /** A private playlist of this user. Answers its id. */
+  async createPlaylist(name: string, ids: readonly string[]): Promise<string> {
+    const made = (await this.#send('POST', '/Playlists', { Name: name, Ids: ids, UserId: this.userId, MediaType: 'Video', Users: [], IsPublic: false })) as { Id?: string };
+    if (!made.Id) throw new Error('The server did not say which playlist it made');
+    // Read back, so the server confirms what it is before anything else is done to it.
+    await this.itemsById([made.Id]);
+    return made.Id;
+  }
+  async addToPlaylist(id: string, ids: readonly string[]): Promise<void> {
+    for (const part of chunks(ids)) await this.#send('POST', `${path('/Playlists/{id}/Items', id)}?${new URLSearchParams({ ids: part.join(','), userId: this.userId })}`);
+  }
+  async removeFromPlaylist(id: string, ids: readonly string[]): Promise<void> {
+    const gone = new Set(ids);
+    const entries = ((await this.playlistItems(id)) ?? []).filter((i) => i.Id && gone.has(i.Id)) as (BaseItemDto & { PlaylistItemId?: string | null })[];
+    for (const part of chunks(entries.flatMap((e) => e.PlaylistItemId ?? e.Id ?? []))) {
+      await this.#send('DELETE', `${path('/Playlists/{id}/Items', id)}?${new URLSearchParams({ entryIds: part.join(',') })}`);
+    }
+  }
+  /** `ids` replaces the contents, which is how a new order is given. */
+  async updatePlaylist(id: string, change: { name?: string; ids?: readonly string[] }): Promise<void> {
+    await this.#send('POST', path('/Playlists/{id}', id), { ...(change.name ? { Name: change.name } : {}), ...(change.ids ? { Ids: change.ids } : {}) });
+  }
+  /** Refused unless the server said that this id is a playlist. */
+  async deletePlaylist(id: string): Promise<void> {
+    await this.#send('DELETE', path('/Items/{id}', id));
+  }
+  async createCollection(name: string, ids: readonly string[]): Promise<string> {
+    const [first = [], ...rest] = chunks(ids);
+    // Locked, so the server does not look up details for it on the internet.
+    const made = (await this.#send('POST', `/Collections?${new URLSearchParams({ name, ids: first.join(','), isLocked: 'true' })}`)) as { Id?: string };
+    if (!made.Id) throw new Error('The server did not say which collection it made');
+    await this.itemsById([made.Id]);
+    for (const part of rest) await this.addToCollection(made.Id, part);
+    return made.Id;
+  }
+  async addToCollection(id: string, ids: readonly string[]): Promise<void> {
+    for (const part of chunks(ids)) await this.#send('POST', `${path('/Collections/{id}/Items', id)}?${new URLSearchParams({ ids: part.join(',') })}`);
+  }
+  async removeFromCollection(id: string, ids: readonly string[]): Promise<void> {
+    for (const part of chunks(ids)) await this.#send('DELETE', `${path('/Collections/{id}/Items', id)}?${new URLSearchParams({ ids: part.join(',') })}`);
   }
   async setPlayed(itemId: string, played: boolean): Promise<UserItemDataDto> {
     return (await this.#send(played ? 'POST' : 'DELETE', path('/UserPlayedItems/{id}', itemId))) as UserItemDataDto;

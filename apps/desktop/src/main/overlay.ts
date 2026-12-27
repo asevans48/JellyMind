@@ -1,19 +1,15 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { OverlayEntry } from '@jellymind/app-logic';
+import { JsonFile } from './store-file.ts';
 
 /** Changes kept on this device while the server is read-only. */
 export class Overlay {
-  readonly #file: string | undefined;
-  #entries: Record<string, OverlayEntry> = {};
+  readonly #file: JsonFile<Record<string, OverlayEntry>>;
+  #entries: Record<string, OverlayEntry>;
 
   constructor(file?: string) {
-    this.#file = file;
-    try {
-      if (file) this.#entries = JSON.parse(readFileSync(file, 'utf8')) as Record<string, OverlayEntry>;
-    } catch {
-      // Missing or damaged: start empty. It holds nothing that cannot be redone.
-    }
+    this.#file = new JsonFile(file);
+    // Missing or damaged: start empty. It holds nothing that cannot be redone.
+    this.#entries = this.#file.read() ?? {};
   }
   get(id: string): OverlayEntry | undefined {
     return this.#entries[id];
@@ -30,9 +26,6 @@ export class Overlay {
     this.#save();
   }
   #save(): void {
-    if (!this.#file) return;
-    mkdirSync(dirname(this.#file), { recursive: true });
-    writeFileSync(`${this.#file}.new`, JSON.stringify(this.#entries), { mode: 0o600 });
-    renameSync(`${this.#file}.new`, this.#file);
+    this.#file.write(this.#entries);
   }
 }

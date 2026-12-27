@@ -15,12 +15,13 @@ export interface Mind {
 const CERTAIN = 0.8;
 
 /** Adds what only this device knows: watched, saved and the viewer's lists. */
-async function carryOut(mind: Mind, library: LibraryService, plan: QueryPlan, sure: boolean): Promise<Answer> {
+async function carryOut(mind: Mind, library: LibraryService, plan: QueryPlan, sure: boolean, within?: readonly string[]): Promise<Answer> {
   const { unwatchedOnly, savedOnly, list: listName } = plan.filters;
   const titles = library.titles();
   const list = library.lists.find((l) => l.title === listName);
   const saved = savedOnly ? titles.filter((c) => c.favourite).map((c) => c.id) : undefined;
-  const only = saved && list ? saved.filter((id) => list.items.includes(id)) : (saved ?? list?.items);
+  const limits = [saved, list?.items, within].filter((x) => x !== undefined);
+  const only = limits.length ? limits.reduce((a, b) => a.filter((id) => b.includes(id))) as string[] : undefined;
   const found = await mind.find(plan, { only, not: unwatchedOnly ? titles.filter((c) => c.played).map((c) => c.id) : undefined });
   const cards = await library.cards([...found.titles.map((f) => f.id), ...found.episodes.map((f) => f.id), ...(found.reference ? [found.reference.id] : [])]);
   const matches = (all: Found[]): Match[] => all.flatMap((f) => {
@@ -42,18 +43,18 @@ async function carryOut(mind: Mind, library: LibraryService, plan: QueryPlan, su
 
 const names = (library: LibraryService) => library.lists.map((l) => l.title);
 
-export async function ask(mind: Mind, library: LibraryService, text: string, { before, plan }: { before?: QueryPlan | undefined; plan?: QueryPlan | undefined } = {}): Promise<Answer> {
-  if (plan) return carryOut(mind, library, plan, true);
+export async function ask(mind: Mind, library: LibraryService, text: string, { before, plan, within }: { before?: QueryPlan | undefined; plan?: QueryPlan | undefined; /** Only these titles. */ within?: readonly string[] | undefined } = {}): Promise<Answer> {
+  if (plan) return carryOut(mind, library, plan, true, within);
   const read = await mind.read(text, names(library));
-  return carryOut(mind, library, before ? refine(before, read.plan) : read.plan, read.sure || !mind.thinks);
+  return carryOut(mind, library, before ? refine(before, read.plan) : read.plan, read.sure || !mind.thinks, within);
 }
 
-export async function think(mind: Mind, library: LibraryService, text: string, before?: QueryPlan): Promise<Answer | undefined> {
+export async function think(mind: Mind, library: LibraryService, text: string, before?: QueryPlan, within?: readonly string[]): Promise<Answer | undefined> {
   const lists = names(library);
   const read = await mind.read(text, lists);
   if (read.sure || !mind.thinks) return undefined;
   const plan = await mind.plan(text, lists);
   // A different wording of the same thing would only shuffle what the viewer is looking at.
   if (!plan || !differs(plan, read.plan)) return undefined;
-  return carryOut(mind, library, before ? refine(before, plan) : plan, true);
+  return carryOut(mind, library, before ? refine(before, plan) : plan, true, within);
 }

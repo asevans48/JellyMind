@@ -76,6 +76,7 @@ packages/
   store-duckdb/
   store-postgres/
   jellyfin/         thin wrapper over @jellyfin/sdk: auth, items, playback, reporting
+  agents/           jobs for the console: list drafts, reading a job, tasks and agents
   ai/               AI server client, the built-in embeddings model, and the fake provider for tests
   jellyfin-mock/    mock Jellyfin server for everything that writes (section 3.3)
   client/           typed client for the Core API
@@ -101,7 +102,7 @@ Checked against the stable OpenAPI spec, which is at 12.4.0
 | Library sync and hydration | `GET /Items` with `recursive`, `includeItemTypes`, `fields`, `startIndex`, `limit`, `ids`, `minDateLastSaved`, `userId`, `enableUserData`, plus native filters (`genres`, `years`, `isPlayed`, `isFavorite`, `person`, `sortBy`) |
 | Home shelves | `GET /UserItems/Resume`, `GET /Shows/NextUp`, `GET /Items` sorted by date added, `GET /Library/VirtualFolders` for the list of libraries. Not `/UserViews` or `/Items/Latest`, which can write (section 3.2) |
 | Favourites | Read: `GET /Items` with `isFavorite=true`, one library at a time. Save and remove: `POST` and `DELETE /UserFavoriteItems/{itemId}` |
-| Collections and playlists | Read only. The exact requests are still to be reviewed (section 3.4) |
+| Collections and playlists | Exact requests for reading and changing them: section 3.4 |
 | Playback negotiation | None needed for direct play: `GET /Items` with `MediaSources` has the codecs. `POST /Items/{itemId}/PlaybackInfo` only when `allowTranscode` is on (section 3.2) |
 | Direct play | `GET /Videos/{itemId}/stream` with `static=true` and `mediaSourceId` |
 | Transcoding | Use `TranscodingUrl` from the PlaybackInfo response |
@@ -212,7 +213,7 @@ change the library as a side effect, so "GET only" is not enough by itself:
 | Images | Allowed once item data shows the image is stored on the server |
 | Direct play, `GET /Videos/{itemId}/stream` with `static=true` | Allowed once item data shows an ordinary local file with a known video stream |
 | WebSocket: receive library changes, send keep-alives | Allowed |
-| Every request that is not a GET | Blocked: sign-in, playback reporting, played, favourite, rating |
+| Every request that is not a GET | Blocked: playback reporting, played, favourite, rating, playlists and collections. The one exception is signing in, when the viewer does so in the app |
 | Transcoding, remuxing and `PlaybackInfo` | Blocked unless `allowTranscode` is set. The app converts on the viewer's own machine instead (section 5) |
 | Metadata, library and admin routes | Blocked in every mode |
 | Anything else | Blocked until someone reviews it |
@@ -250,10 +251,10 @@ Limits worth knowing:
   client can avoid that. It does not touch the library, metadata or anyone's watch state.
 
 Read-only mode is lifted only by setting `jellyfin.readOnly: false` deliberately. In normal use
-with it off, the only writes JellyMind makes are sign-in, playback reporting, and the viewer's
-own played, favourite and rating state. It never edits metadata and never adds, updates or
-deletes library content in any mode: those routes are not on the allowlist with read-only on or
-off.
+with it off, the only writes JellyMind makes are sign-in, playback reporting, the viewer's own
+played, favourite and rating state, and changes to playlists and collections that the viewer
+approved (section 3.4). It never edits metadata and never adds, updates or deletes media in any
+mode: those routes are not on the allowlist with read-only on or off.
 
 ### 3.3 Mock Jellyfin for anything that writes
 
@@ -261,7 +262,7 @@ off.
 would write. No real Jellyfin server, the owner's or a throwaway one, is written to.
 
 - **What it implements.** The write routes JellyMind uses (sign-in, Quick Connect, playback
-  start, progress and stop, played, favourite and rating) and the reads needed to see their
+  start, progress and stop, played, favourite and rating, playlists and collections) and the reads needed to see their
   effect (resume list, next up, item user data), over an in-memory library.
 - **Synthetic library.** A small set of invented movies and series with made-up titles. Nothing
   is copied from the owner's library into the repo.
@@ -338,15 +339,29 @@ requests above and nothing else: everything else, including the check of which p
 may open, goes with their own sign-in. A user's token given in its place is refused. Without a key,
 My list says how to add one.
 
-**Creating lists in JellyMind.** Second choice, and not planned. If it is wanted later:
+**Making and changing lists.** The owner asked for this on 2026-12-26. It is done in the Console
+(section 5.1), and only after the viewer approved the exact changes.
 
-| Option | Effect | Status |
+| | Read-only on | Read-only off |
 |---|---|---|
-| Lists kept by JellyMind Core | Nothing on Jellyfin changes. Other Jellyfin apps cannot see them | The fallback that fits the current rules |
-| Real Jellyfin playlists (`POST /Playlists` and its item routes) | Visible in every Jellyfin app. Adds content to the server, which this plan does in no mode today | Needs the owner's explicit decision, read-only mode off, and the mock first |
-| Real collections, or SmartLists rules through its API | Server-wide and needs administrator rights | Not planned |
+| New playlist | Kept on this device | Private playlist on the server |
+| New collection | Kept on this device | On the server, if it already has a collections library; else on this device |
+| Lists on the server | Not changed. They can be copied to a list on this device | Playlists: add, take out, rename, reorder, delete. Collections: add and take out |
+| Smart lists | Never changed: the plugin's rules would undo it | The same |
 
-See decisions 13 to 15 in section 8.
+The write routes, reviewed in the 12.4 source, form a group of their own in the policy and are off in
+read-only mode. What was found there decides what is offered:
+
+- `DELETE /Items/{id}` deletes the item's folder from disk, whatever the item is. It is allowed only for an
+  id that the server itself said is a playlist. **Collections on the server are never deleted**: on some
+  set-ups their folder holds films.
+- Making the first collection adds a library and starts a scan, so none is made where there is none.
+- Renaming a collection means editing its metadata, so it is not offered.
+- A playlist made here is never public or shared.
+- A series put in a playlist becomes its episodes, so the viewer is shown the episodes before saving.
+- Changing a collection needs that permission on the viewer's account. If it is missing, the console says so.
+
+A sign-in without an API key still sees the playlists JellyMind made, because it remembers their ids.
 
 ## 4. JellyMind Core
 
@@ -668,6 +683,24 @@ Finish watching row for movies.
 
 Core runs in an Electron utility process so indexing never stalls the UI.
 
+### 5.1 Console, tasks and agents
+
+- **Console.** A page to type or speak a job for playlists and collections. A job typed or spoken in the
+  search box goes there too.
+- **Tasks.** Each job becomes a task that shows what it did and exactly which titles would come and go.
+  Nothing is changed until the viewer saves it. A reply corrects it or goes on from there. When it is saved,
+  the changes are worked out again on the lists as they are at that moment.
+- **Reading a job.** Fixed patterns first, which are instant and need no model. A language model, if there is
+  one, gets what they do not cover and may try three times. It can only suggest the same steps as the
+  patterns, and the same rules refuse what is not allowed. Titles are always found by JellyMind's own search,
+  so a model cannot add one that is not in the library.
+- **Agents.** A finished task can be kept as an agent, which does the same steps again every day, when titles
+  are added, or on request. It updates the lists it made instead of making new ones. It asks before saving,
+  unless told otherwise, and then it may only add, take out and reorder in its own lists. Finding nothing never
+  empties a list, and if its list is deleted it switches itself off.
+- Agents run while the desktop app is open. Running them on the JellyMind server would need a sign-in kept
+  there, and is left for later.
+
 ## 6. Phases
 
 Each phase ends in something usable. Phases 4, 5 and 6 need only Phase 2 and are independent of
@@ -821,6 +854,18 @@ Still to do before a public release:
 - Intel Macs, Windows and Linux: not built. There is no built-in search model for Intel Macs.
 - An accessibility review with a screen reader. Keyboard use is covered by the app tests.
 
+### 6.9 Console results
+
+| Item | Result |
+|---|---|
+| Plain reading of jobs | Create, add, take out, keep, rename, delete and sort, several in one sentence, without a language model |
+| With the owner's `fast` model (`pnpm eval:jobs`) | 20 of 20 invented jobs that the plain reading does not cover or should refuse, 6 of them written after the instructions were settled. About 2.6 seconds each |
+| Against the mock | Playlists and collections made, changed and deleted through the app; nothing sent before approval; nothing at all sent in read-only mode |
+| Against the live server, read-only | A list made on this device from the real library. 403 requests in the whole check, all GET |
+
+Changing lists on a real server has not been tried: tests write to the mock only. Watch the first time
+it is used with read-only mode off.
+
 ## 7. Risks
 
 | Risk | Mitigation |
@@ -857,8 +902,8 @@ Still to do before a public release:
 | 10 | Should the packaged app start in read-only mode? | Yes. It is a switch on the connect screen, on by default. A server that the environment settings mark read-only cannot be signed in to |
 | 11 | How are features and tests that write exercised? | Settled: against the mock Jellyfin server (section 3.3). No real Jellyfin server is written to, and no throwaway Jellyfin container is used |
 | 12 | How does the desktop app play files Chromium cannot? | Local conversion with ffmpeg, proven in Phase 0. The alternative is an embedded mpv player: better quality and no conversion, but harder to place inside an Electron window |
-| 13 | Collections and playlists: use what the server has, or make them in JellyMind? | Use what the server has, including everything SmartLists produces. JellyMind creates none (section 3.4) |
-| 14 | If making lists in JellyMind is wanted later, where do they live? | Open, and nothing is built until it is answered. Real Jellyfin playlists are visible in every app but add content to the server; lists kept by JellyMind change nothing on the server but exist only in JellyMind |
+| 13 | Collections and playlists: use what the server has, or make them in JellyMind? | Settled by the owner: both. Lists are made and changed in the Console (section 3.4) |
+| 14 | If making lists in JellyMind is wanted later, where do they live? | Settled: on the server when read-only mode is off, on this device when it is on (section 3.4) |
 | 15 | Do titles saved in JellyMind become Jellyfin favourites? | Yes once read-only mode is off, so they appear in other Jellyfin apps. While it is on they stay on this device |
 | 16 | Which model is built in? | Settled by the owner: EmbeddingGemma, for its search quality. 213 MB, under Google's Gemma terms (section 4.9) |
 

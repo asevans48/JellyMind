@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, Menu, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
+import { Refusal, type Runner } from '@jellymind/agents';
 import { tasteOf } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
@@ -12,6 +13,9 @@ import { OpenAiCompatibleProvider } from '@jellymind/ai';
 import type { AiChoice, AiServer, Api, IndexView, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
 import { ask, think } from './ask.ts';
+import { openDesk } from './desk.ts';
+import { LocalLists } from './local-lists.ts';
+import { JsonFile } from './store-file.ts';
 import { CoreHost, type Index } from './core-host.ts';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
@@ -26,7 +30,7 @@ const data = (name: string) => join(app.getPath('userData'), name);
 class Friendly extends Error {}
 function explain(e: unknown): string {
   const err = e as { name?: string; message?: string; code?: string; response?: { status?: number } };
-  if (e instanceof Friendly) return e.message;
+  if (e instanceof Friendly || e instanceof Refusal) return e.message;
   if (err.name === 'UnreviewedServerVersion' || err.name === 'ConfigError') return err.message ?? '';
   if (err.name === 'ReadOnlyViolation') return 'Read-only mode stopped that request';
   if (err.response?.status === 401 || err.response?.status === 403) return 'The server did not accept those details';
@@ -112,6 +116,14 @@ function findFfmpeg(): string {
   return 'ffmpeg';
 }
 
+/** For a task: what it could not reach or was refused, in the words of the console. */
+function explainTask(e: unknown): string {
+  const { response, name } = e as { response?: { status?: number }; name?: string };
+  if (response?.status === 401 || response?.status === 403) return 'Your account on the server may not change that list';
+  if (name === 'AiError') return 'The AI server did not give a usable answer. Try again, or put it more simply';
+  return explain(e);
+}
+
 let window: BrowserWindow | undefined;
 const send = (channel: string, ...args: unknown[]) => {
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
@@ -122,6 +134,7 @@ interface Connected {
   library: LibraryService;
   media: MediaServer;
   core: Index;
+  desk: Runner;
   /** Opens the index on a JellyMind server, or on this computer. */
   openIndex(server: string | undefined): Index;
   tryServer(server: string): Promise<void>;
@@ -173,7 +186,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const info = await client.serverInfo();
   setStatus({ phase: 'loading' });
   const who = createHash('sha256').update(`${client.baseUrl} ${userId}`).digest('hex').slice(0, 16);
-  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)));
+  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)), new LocalLists(data(`lists-${who}.json`)));
   await library.load();
   const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
 
@@ -185,7 +198,8 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     timer = setTimeout(() => {
       library.load().then(() => {
         send('library-changed');
-        if (titlesChanged) connected?.core.sync().catch(() => {});
+        // Agents that wait for new titles look once those can be found.
+        if (titlesChanged) connected?.core.sync().then(() => connected?.desk.tick({ library: true }), () => {});
         titlesChanged = false;
       }).catch(() => {});
     }, 4000);
@@ -206,10 +220,25 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai: aiSettings().ai, embeddingsSource: aiSettings().embeddingsSource,
     ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
   }, () => library.indexItems(), changed, () => send('home-changed'));
+  const desk = openDesk({
+    library, file: new JsonFile(data(`tasks-${who}.json`)), explain: explainTask,
+    mind: () => live().core,
+    llm: () => {
+      const { ai } = aiSettings();
+      return ai?.llm && new OpenAiCompatibleProvider(ai, { timeoutMs: 120_000 });
+    },
+    changed: () => connected?.desk === desk && send('desk', desk.view()),
+    listsChanged: () => send('library-changed'),
+  });
+  const clock = setInterval(() => desk.tick(), 5 * 60_000);
+  const first = setTimeout(() => desk.tick(), 60_000);
   connected = {
-    client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
+    desk, client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
     stop: () => {
       clearTimeout(timer);
+      clearTimeout(first);
+      clearInterval(clock);
+      desk.close();
       unwatch();
       media.stop();
       void connected?.core.close();
@@ -298,6 +327,8 @@ async function readyToSignIn(o: Options): Promise<JellyfinClient> {
   return client;
 }
 
+const TaskId = z.uuid();
+const AgentChange = z.object({ name: z.string().trim().max(100).optional(), when: z.enum(['manual', 'daily', 'library']).optional(), auto: z.boolean().optional(), enabled: z.boolean().optional() });
 const Prompt = z.string().trim().max(500);
 const AskOptions = z.object({ before: QueryPlanSchema.optional(), plan: QueryPlanSchema.optional() });
 
@@ -356,6 +387,20 @@ const handlers: Handlers = {
     if (status.phase === 'ready') setStatus({ ...status, hasApiKey: !!key });
     send('library-changed');
   },
+  desk: async () => live().desk.view(),
+  startTask: async (text) => live().desk.start(Prompt.parse(text)),
+  replyTask: async (id, text) => live().desk.reply(TaskId.parse(id), Prompt.parse(text)),
+  approveTask: async (id) => live().desk.approve(TaskId.parse(id)),
+  discardTask: async (id) => live().desk.discard(TaskId.parse(id)),
+  stopTask: async (id) => live().desk.stop(TaskId.parse(id)),
+  removeTask: async (id) => live().desk.remove(TaskId.parse(id)),
+  addAgent: async (id, options) => live().desk.addAgent(TaskId.parse(id), AgentChange.required({ when: true, auto: true }).parse(options)),
+  changeAgent: async (id, change) => {
+    const { name, when, auto, enabled } = AgentChange.parse(change);
+    live().desk.changeAgent(TaskId.parse(id), { ...(name ? { name } : {}), ...(when ? { when } : {}), ...(auto === undefined ? {} : { auto }), ...(enabled === undefined ? {} : { enabled }) });
+  },
+  runAgent: async (id) => live().desk.runAgent(TaskId.parse(id)),
+  removeAgent: async (id) => live().desk.removeAgent(TaskId.parse(id)),
   signOut: async () => {
     quick++;
     connected?.stop();

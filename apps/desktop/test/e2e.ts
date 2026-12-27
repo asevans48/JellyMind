@@ -50,6 +50,13 @@ const connectReadOnly = async () => {
   await page.getByLabel('API key', { exact: true }).fill('mock-api-key');
   await button('Sign in').click();
 };
+const job = async (text: string) => {
+  await tab('Console');
+  await page.getByLabel('What should be done').fill(text);
+  await page.keyboard.press('Enter');
+  return page.getByRole('article', { name: text, exact: true }).first();
+};
+const state = (task: ReturnType<typeof page.locator>, words: string) => task.getByRole('status').filter({ hasText: words }).waitFor();
 const writes = (route: string) => mock.writes.filter((r) => r.route === route);
 
 try {
@@ -209,6 +216,22 @@ try {
     await page.getByRole('radio', { name: /Playlists/ }).click();
     await page.locator('.tiles .tile').first().waitFor();
   });
+  await step('a job typed in the search box makes a playlist on the server, once it is approved', async () => {
+    const text = 'create a playlist called Laughs with comedy movies';
+    await page.getByLabel('Search', { exact: true }).fill(text);
+    await page.keyboard.press('Enter');
+    const task = page.getByRole('article', { name: text });
+    await state(task, 'Waiting for you');
+    assert.equal(mock.contents('Laughs'), undefined, 'it was made without asking');
+    await task.getByRole('button', { name: 'Save changes' }).click();
+    await state(task, 'Done');
+    assert.equal(mock.contents('Laughs')?.length, 4);
+    const gone = await job('delete Laughs');
+    await state(gone, 'Waiting for you');
+    await gone.getByRole('button', { name: 'Save changes' }).click();
+    await state(gone, 'Done');
+    assert.equal(mock.contents('Laughs'), undefined);
+  });
   all.push(...problems);
   await app.close();
   await step('reopening remembers the sign-in', async () => {
@@ -273,6 +296,31 @@ try {
     await page.locator('.band', { hasText: 'Themes in your library' }).locator('.tile').first().click();
     await page.locator('.grid .card').first().waitFor();
     await shot('theme');
+    assert.equal(mock.writes.length, before);
+  });
+  await step('the console makes a list on this device, and an agent of it', async () => {
+    const task = await job('create a playlist called Evenings with drama movies under 2 hours');
+    await state(task, 'Waiting for you');
+    await task.getByLabel('Change this task').fill('add Night Ferry and call it Quiet evenings');
+    await page.keyboard.press('Enter');
+    await task.getByRole('heading', { name: 'Quiet evenings' }).waitFor();
+    await state(task, 'Waiting for you');
+    await shot('console-waiting');
+    await task.getByRole('button', { name: 'Save changes' }).click();
+    await state(task, 'Done');
+    await task.getByRole('button', { name: 'Keep doing this' }).click();
+    await button('Add agent').click();
+    const agent = page.getByRole('region', { name: 'Agents' }).getByRole('article', { name: 'Quiet evenings' });
+    await agent.getByRole('button', { name: 'Run now' }).click();
+    await agent.getByText('Nothing needed changing').waitFor();
+    const refused = await job('add Night Ferry to Lost at Sea');
+    await refused.getByText('read-only mode is on').waitFor();
+    await shot('console');
+    await task.getByRole('button', { name: 'Open' }).click();
+    await page.getByText('Kept on this device').waitFor();
+    await page.locator('.episode').first().waitFor();
+    await button('Change').click();
+    await page.locator('.tries .pill', { hasText: 'Sort Quiet evenings by rating' }).waitFor();
     assert.equal(mock.writes.length, before);
   });
   await step('a prompt becomes chips, which can be narrowed and removed', async () => {

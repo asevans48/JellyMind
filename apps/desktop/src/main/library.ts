@@ -3,6 +3,8 @@ import type { IndexItem } from '@jellymind/core';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import { indexPages, watchable as ofVideos } from '@jellymind/sync';
 import type { Details } from '../api.ts';
+import type { ListChange, Rules } from '@jellymind/agents';
+import { LocalLists } from './local-lists.ts';
 import { Overlay } from './overlay.ts';
 
 const TICKS = 10_000_000;
@@ -19,16 +21,18 @@ export class LibraryService {
   readonly #overlay: Overlay;
   /** Not interested. Jellyfin has no place for it, so it always stays on this device. */
   readonly #hidden: Overlay;
+  readonly #here: LocalLists;
   readonly #items = new Map<string, BaseItemDto>();
   #titles: BaseItemDto[] = [];
   #lists: ListCard[] = [];
   #playlistsAvailable = false;
   #libraries: { id: string; type: string | undefined }[] = [];
 
-  constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay()) {
+  constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists()) {
     this.#client = client;
     this.#overlay = overlay;
     this.#hidden = hidden;
+    this.#here = here;
   }
   get #local(): boolean {
     return this.#client.mode.readOnly;
@@ -59,13 +63,13 @@ export class LibraryService {
     }
     // A film in two libraries is one film.
     this.#titles = [...new Map(titles.map((t) => [t.Id, t])).values()];
-    await this.#loadLists();
+    await this.reloadLists();
   }
   #watchable() {
     return ofVideos(this.#libraries);
   }
 
-  async #loadLists(): Promise<void> {
+  async reloadLists(): Promise<void> {
     const lists: ListCard[] = [];
     const add = (kind: ListCard['kind'], list: BaseItemDto, items: BaseItemDto[]) => {
       this.#keep(items);
@@ -84,13 +88,70 @@ export class LibraryService {
     }
     const playlists = await this.#client.playlists();
     this.#playlistsAvailable = playlists !== undefined;
-    for (const p of playlists ?? []) if (p.Id) add('playlist', p, (await this.#client.playlistItems(p.Id)) ?? []);
+    // Without the list of them, those JellyMind made can still be read one by one.
+    const made = playlists ? [] : (await this.#client.itemsById([...this.#here.onServer])).filter((p) => p.Type === 'Playlist');
+    for (const p of [...(playlists ?? []), ...made]) if (p.Id) add('playlist', p, (await this.#client.playlistItems(p.Id)) ?? []);
+    const here = this.#here.all();
+    const unknown = [...new Set(here.flatMap((l) => l.items))].filter((id) => !this.#items.has(id));
+    for (let i = 0; i < unknown.length; i += 100) this.#keep(await this.#client.itemsById(unknown.slice(i, i + 100), ['Overview', 'Genres']));
+    for (const l of here) {
+      // Titles that left the library are skipped, and come back if they do.
+      const items = l.items.filter((id) => this.#items.has(id));
+      lists.push({ id: l.id, kind: l.kind, title: l.title, smart: false, local: true, items, art: items.flatMap((id) => this.known(id)?.poster ?? this.known(id)?.wide ?? []).slice(0, 4) });
+    }
     this.#lists = lists;
   }
 
   /** Everything worth indexing, in pages. Nothing about the viewer. */
   indexItems(): AsyncGenerator<IndexItem[]> {
-    return indexPages(this.#client, this.#libraries, this.#lists.filter((l) => l.kind === 'collection'));
+    return indexPages(this.#client, this.#libraries, this.#lists.filter((l) => l.kind === 'collection' && !l.local));
+  }
+  /** From memory only. */
+  known(id: string): Card | undefined {
+    const item = this.#items.get(id);
+    return item && this.card(item);
+  }
+
+  /** What may be done to the server's lists. */
+  get rules(): Rules {
+    return { readOnly: this.#local, collections: this.#libraries.some((l) => l.type === 'boxsets') };
+  }
+  /** Carries out an approved change and answers the list's id. Read the lists again afterwards. */
+  async applyChange(c: ListChange): Promise<string> {
+    const added = c.added.map((e) => e.id);
+    const removed = c.removed.map((e) => e.id);
+    if (c.local) {
+      const list = this.#here.all().find((l) => l.id === c.id);
+      if (c.deleted) this.#here.delete(c.id);
+      else if (c.created) return this.#here.put({ kind: c.kind, title: c.title, items: added });
+      else if (list) {
+        const items = [...list.items.filter((id) => !removed.includes(id)), ...added.filter((id) => !list.items.includes(id))];
+        const place = new Map(c.order?.map((id, i) => [id, i]));
+        this.#here.put({ kind: c.kind, title: c.title, items: c.order ? items.toSorted((a, b) => (place.get(a) ?? Infinity) - (place.get(b) ?? Infinity) || 0) : items }, c.id);
+      } else throw new Error('That list is not on this device any more');
+      return c.id;
+    }
+    if (c.kind === 'collection') {
+      if (c.created) return this.#client.createCollection(c.title, added);
+      if (removed.length) await this.#client.removeFromCollection(c.id, removed);
+      if (added.length) await this.#client.addToCollection(c.id, added);
+      return c.id;
+    }
+    if (c.created) {
+      const id = await this.#client.createPlaylist(c.title, added);
+      this.#here.knows(id, true);
+      return id;
+    }
+    if (c.deleted) {
+      await this.#client.deletePlaylist(c.id);
+      this.#here.knows(c.id, false);
+      return c.id;
+    }
+    if (removed.length) await this.#client.removeFromPlaylist(c.id, removed);
+    if (c.order) await this.#client.updatePlaylist(c.id, { ids: c.order });
+    else if (added.length) await this.#client.addToPlaylist(c.id, added);
+    if (c.renamedFrom !== undefined) await this.#client.updatePlaylist(c.id, { name: c.title });
+    return c.id;
   }
   /** Cards for ids from the index, in that order. Ids that are gone are left out. */
   async cards(ids: readonly string[]): Promise<Map<string, Card>> {
@@ -247,7 +308,7 @@ export class LibraryService {
 
   async listItems(id: string): Promise<Card[]> {
     const list = this.#lists.find((l) => l.id === id);
-    if (!list) throw new Error('That list is not on the server any more');
+    if (!list) throw new Error('That list is not there any more');
     return list.items.flatMap((i) => {
       const item = this.#items.get(i);
       return item ? [this.card(item)] : [];
