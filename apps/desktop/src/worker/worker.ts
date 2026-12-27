@@ -11,10 +11,11 @@ const port = process.parentPort;
 // oxlint-disable-next-line unicorn/require-post-message-target-origin
 const send = (reply: Reply) => port.postMessage(reply);
 
-let core: Core | undefined;
-const live = (): Core => {
-  if (!core) throw new Error('The index is not open');
-  return core;
+/** Questions that arrive while the index is opening wait for it. */
+let opening: Promise<Core> | undefined;
+const live = async (): Promise<Core> => {
+  if (!opening) throw new Error('The index is not open');
+  return opening;
 };
 
 async function openStore({ path, vendor }: OpenOptions): Promise<DuckDbStore> {
@@ -44,19 +45,24 @@ async function builtIn(models: string): Promise<Embedder | undefined> {
 const calls: CoreCalls = {
   open: async (o) => {
     const { ai, embeddingsSource } = o;
-    const [store, embedders] = await Promise.all([openStore(o), embeddersFor({ ai, embeddingsSource }, () => builtIn(o.models))]);
-    core = await Core.open({
-      store, embedders, llm: ai?.llm ? new OpenAiCompatibleProvider(ai) : undefined, onStatus: (status) => send({ status }),
-    });
-    return core.status();
+    opening = (async () => {
+      const [store, embedders] = await Promise.all([openStore(o), embeddersFor({ ai, embeddingsSource }, () => builtIn(o.models))]);
+      return Core.open({
+        store, embedders, llm: ai?.llm ? new OpenAiCompatibleProvider(ai) : undefined, onStatus: (status) => send({ status }),
+        onThemes: () => send({ themes: true }),
+      });
+    })();
+    return (await opening).status();
   },
-  put: (items) => live().put(items),
-  settle: (ids) => live().settle(ids),
-  search: (text, options) => live().search(text, options),
-  similar: (id, limit) => live().similar(id, limit),
+  put: async (items) => (await live()).put(items),
+  settle: async (ids) => (await live()).settle(ids),
+  search: async (text, options) => (await live()).search(text, options),
+  similar: async (id, limit) => (await live()).similar(id, limit),
+  home: async (taste) => (await live()).home(taste),
   close: async () => {
+    const core = await opening?.catch(() => undefined);
+    opening = undefined;
     await core?.close();
-    core = undefined;
   },
 };
 

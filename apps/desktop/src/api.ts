@@ -1,4 +1,4 @@
-import type { Card, Cue, Library, ListCard } from '@jellymind/app-logic';
+import type { Card, Cue, HomeParts, Library, ListCard } from '@jellymind/app-logic';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
@@ -53,6 +53,8 @@ export interface SearchResult {
 export interface IndexView {
   state: 'starting' | 'reading' | 'learning' | 'ready' | 'failed';
   items: number;
+  /** Search by meaning and recommendations work. Episodes may still be on their way. */
+  usable: boolean;
   /** How many of them the model in use has covered. */
   learned: number;
   model?: string;
@@ -76,15 +78,22 @@ export interface Api {
   clearLocalChanges(): Promise<void>;
   search(text: string): Promise<SearchResult>;
   similar(id: string): Promise<Card[]>;
+  /** Undefined until the library has been learned. */
+  home(): Promise<HomeParts | undefined>;
+  setHidden(id: string, on: boolean): Promise<void>;
   index(): Promise<IndexView>;
+  /** A similar movie, or an episode of a similar show, to start when this one is over. */
+  after(id: string): Promise<Card | undefined>;
   play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
   progress(key: string, position: number, event: 'start' | 'tick' | 'stop'): Promise<void>;
   onStatus(f: (status: Status) => void): () => void;
   onLibraryChanged(f: () => void): () => void;
+  /** Themes changed or got better names. */
+  onHomeChanged(f: () => void): () => void;
   onIndex(f: (index: IndexView) => void): () => void;
   onCues(f: (key: string, run: number, cues: Cue[]) => void): () => void;
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'search', 'similar', 'index', 'play', 'progress',
+  'clearPosition', 'clearLocalChanges', 'search', 'similar', 'home', 'setHidden', 'index', 'after', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];

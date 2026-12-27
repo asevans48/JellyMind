@@ -2,7 +2,7 @@ import { cleanGenres, settle, withOverlay, type Card, type Library, type ListCar
 import type { IndexItem } from '@jellymind/core';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import type { Details } from '../api.ts';
-import type { Overlay } from './overlay.ts';
+import { Overlay } from './overlay.ts';
 
 const TICKS = 10_000_000;
 const PAGE = 500;
@@ -32,15 +32,18 @@ function indexItem(i: BaseItemDto, collections: string[]): IndexItem {
 export class LibraryService {
   readonly #client: JellyfinClient;
   readonly #overlay: Overlay;
+  /** Not interested. Jellyfin has no place for it, so it always stays on this device. */
+  readonly #hidden: Overlay;
   readonly #items = new Map<string, BaseItemDto>();
   #titles: BaseItemDto[] = [];
   #lists: ListCard[] = [];
   #playlistsAvailable = false;
   #libraries: { id: string; type: string | undefined }[] = [];
 
-  constructor(client: JellyfinClient, overlay: Overlay) {
+  constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay()) {
     this.#client = client;
     this.#overlay = overlay;
+    this.#hidden = hidden;
   }
   get #local(): boolean {
     return this.#client.mode.readOnly;
@@ -163,6 +166,7 @@ export class LibraryService {
       season: item.ParentIndexNumber ?? undefined,
       episode: item.IndexNumber ?? undefined,
       unwatched: u?.UnplayedItemCount ?? undefined,
+      ...(this.#hidden.get(id)?.hidden ? { hidden: true } : {}),
     };
   }
 
@@ -295,6 +299,10 @@ export class LibraryService {
     }
     this.#store(item, { played, position: 0 });
     if (item.Type === 'Series') for (const e of await this.episodes(id)) this.#store(e, { played, position: 0 });
+  }
+
+  setHidden(id: string, hidden: boolean): void {
+    this.#hidden.change(id, { hidden });
   }
 
   /** Take a title off Finish watching without marking it watched. */

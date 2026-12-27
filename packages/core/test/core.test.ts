@@ -1,25 +1,11 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { FakeEmbedder } from '@jellymind/ai';
-import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
+import { DuckDbStore } from '@jellymind/store-duckdb';
 import { describe, expect, it, vi } from 'vitest';
 import { Core, TitleIndex, documentText, type IndexItem } from '../src/index.ts';
+import { ftsExtension, LIBRARY } from './library.ts';
 
-export const ftsExtension = ftsExtensionIn(join(import.meta.dirname, '../../../vendor'));
-export const item = (id: string, title: string, more: Partial<IndexItem> = {}): IndexItem => ({
-  id, type: 'Movie', title, genres: [], tags: [], people: [], studios: [], overview: '', collections: [], ...more,
-});
-export const LIBRARY = [
-  item('orbit', 'The Long Orbit', { year: 2021, genres: ['Sci-fi', 'Drama'], people: ['Mara Voss'], overview: 'A relay engineer decodes a signal from an abandoned space probe.' }),
-  item('sun', 'Second Sun', { year: 2018, genres: ['Sci-fi'], overview: 'Surveyors in space map a desert world and lose the signal home.' }),
-  item('ferry', 'Night Ferry', { year: 2019, genres: ['Mystery'], people: ['Mara Voss'], overview: 'A passenger vanishes between two harbours.' }),
-  item('tide', 'Low Tide', { year: 2020, genres: ['Mystery'], people: ['Ivo Lind'], overview: 'A lighthouse keeper finds a passenger boat with no crew near the harbours.' }),
-  item('keys', 'Spare Keys', { year: 2022, genres: ['Comedy'], overview: 'Flatmates keep locking each other out.' }),
-  item('pines', 'Hollow Pines', { type: 'Series', year: 2022, genres: ['Mystery'], overview: 'A ranger reopens an old case.' }),
-  item('frost', 'Frost Line', { type: 'Episode', seriesId: 'pines', seriesTitle: 'Hollow Pines', season: 1, episode: 3, overview: 'Footprints lead to the quarry.' }),
-];
-
-export async function core(options: { embedders?: FakeEmbedder[]; items?: IndexItem[]; llm?: never } = {}) {
+async function core(options: { embedders?: FakeEmbedder[]; items?: IndexItem[]; llm?: never } = {}) {
   const c = await Core.open({ store: await DuckDbStore.open({ path: ':memory:', ftsExtension }), embedders: options.embedders ?? [new FakeEmbedder()] });
   const items = options.items ?? LIBRARY;
   await c.put(items);

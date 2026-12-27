@@ -1,5 +1,5 @@
 import { facts } from './format.ts';
-import type { Card, Library, Row } from './types.ts';
+import type { Card, HomeParts, Library, Row } from './types.ts';
 
 const GENRE_NAMES: Record<string, string> = {
   'science fiction': 'Sci-fi', 'sci-fi': 'Sci-fi', scifi: 'Sci-fi', 'sci fi': 'Sci-fi', 'sf': 'Sci-fi',
@@ -119,42 +119,97 @@ export function topGenres(titles: readonly Card[]): string[] {
   return [...weight].toSorted((a, b) => b[1] - a[1]).map(([g]) => g);
 }
 
-/** The home page from Jellyfin data alone. Each title appears at most twice. */
-export function homeRows(library: Library, now: number): { hero: Card | undefined; rows: Row[] } {
-  const { titles } = library;
-  const unwatched = titles.filter((c) => !c.played && !c.position);
+const NOTHING: HomeParts = { picks: [], because: [], themes: [], fit: {} };
+
+/**
+ * The home page. `parts` comes from Core once the library has been learned; without it the rows come
+ * from Jellyfin data alone. No title appears more than twice, apart from the viewer's own rows.
+ */
+export function homeRows(library: Library, now: number, parts: HomeParts = NOTHING): { hero: Card | undefined; heroWhy: string; rows: Row[] } {
+  const titles = library.titles.filter((c) => !c.hidden);
+  const byId = new Map(titles.map((c) => [c.id, c]));
+  const cardsOf = (ids: readonly string[]) => ids.flatMap((id) => byId.get(id) ?? []);
+  const fresh = (cards: Card[]) => cards.filter((c) => !c.played && !c.position);
+  const unwatched = fresh(titles);
   const favourites = topGenres(titles);
-  const taste = (c: Card) =>
-    (c.rating ?? 5) + favourites.slice(0, 3).filter((g) => c.genres.includes(g)).length * 0.7 + (c.favourite ? 2 : 0);
+  const taste = (c: Card) => {
+    const fit = parts.fit[c.id];
+    if (fit !== undefined) return fit * 10 + (c.rating ?? 5) * 0.3;
+    return (c.rating ?? 5) + favourites.slice(0, 3).filter((g) => c.genres.includes(g)).length * 0.7 + (c.favourite ? 2 : 0);
+  };
   const best = unwatched.toSorted((a, b) => taste(b) - taste(a));
+  const picks = fresh(cardsOf(parts.picks.map((p) => p.id)));
   // Changes daily, not on every visit.
   const day = Math.floor(now / DAY);
-  const pool = best.filter((c) => c.wide && c.overview).slice(0, 10);
+  const pool = (picks.length ? picks : best).filter((c) => c.wide && c.overview).slice(0, picks.length ? 5 : 10);
   const hero = pool[day % (pool.length || 1)];
+  const seed = byId.get(parts.picks.find((p) => p.id === hero?.id)?.because ?? '');
+  const heroWhy = !picks.length ? 'Not watched yet' : seed ? `Top pick for you, because you ${seed.favourite && !seed.played ? 'saved' : 'watched'} ${seed.title}` : 'Top pick for you';
 
-  const genreRows = (favourites.length ? favourites : genreList(titles).map((g) => g.name)).slice(0, 4);
-  const plan: Row[] = [
+  const started = library.lists.filter((l) => l.kind === 'collection').flatMap((l) => {
+    const cards = cardsOf(l.items);
+    const seen = cards.filter((c) => c.played);
+    return seen.length && seen.length < cards.length ? [{ l, cards, seen, last: seen.map((c) => c.lastPlayed ?? '').toSorted().at(-1) ?? '' }] : [];
+  }).toSorted((a, b) => b.last.localeCompare(a.last));
+
+  const own: Row[] = [
     { id: 'finish', title: 'Finish watching', reason: 'Movies you started', shape: 'wide', cards: finishRow(library.finish, now) },
     { id: 'next', title: 'Continue watching', reason: 'Next episodes in series you follow', shape: 'wide', cards: library.next.slice(0, 20) },
+    { id: 'picks', title: 'Top picks for you', reason: 'Based on what you watch and save', ai: true, shape: 'poster', cards: picks },
     { id: 'saved', title: 'From your list', reason: 'Saved, not watched yet', shape: 'poster', cards: titles.filter((c) => c.favourite && !c.played) },
-    { id: 'new-movies', title: 'Recently added movies', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Movie'), 'newest') },
-    { id: 'new-shows', title: 'Recently added shows', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Series'), 'newest') },
-    ...genreRows.map((g, i): Row => ({
-      id: `genre:${g}`, title: g, shape: 'poster', cards: best.filter((c) => c.genres.includes(g)),
-      ...(i === 0 && favourites.length ? { reason: 'Your most-watched genre' } : {}),
-    })),
-    { id: 'rated', title: 'Well rated, not watched', shape: 'poster', cards: sortCards(unwatched.filter((c) => (c.rating ?? 0) >= 7), 'rating') },
-    { id: 'short', title: 'Short on time', reason: 'Under 95 minutes', shape: 'poster', cards: best.filter((c) => c.type === 'Movie' && c.duration && c.duration < 95 * 60) },
   ];
+  const because = parts.because.flatMap((b): Row[] => {
+    const s = byId.get(b.seed);
+    return s ? [{ id: `because:${s.id}`, title: `Because you ${s.favourite && !s.played ? 'saved' : 'watched'} ${s.title}`, ai: true, shape: 'poster', cards: fresh(cardsOf(b.items)) }] : [];
+  });
+  const themes = parts.themes.slice(0, 4).map((t): Row => ({
+    id: `theme:${t.id}`, title: t.name, reason: t.description ?? 'Grouped by JellyMind from your library', ai: true, shape: 'poster',
+    cards: fresh(cardsOf(t.items)).toSorted((a, b) => taste(b) - taste(a)),
+  }));
+  const genreRows = (favourites.length ? favourites : genreList(titles).map((g) => g.name)).slice(0, 4).map((g, i): Row => ({
+    id: `genre:${g}`, title: g, shape: 'poster', cards: best.filter((c) => c.genres.includes(g)),
+    ...(i === 0 && favourites.length ? { reason: 'Your most-watched genre' } : {}),
+  }));
+  const more: Row[] = [
+    { id: 'new-movies', title: 'Recently added movies', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Movie'), 'newest') },
+    ...started.slice(0, 1).map(({ l, cards, seen }): Row => ({
+      id: `collection:${l.id}`, title: `Next in ${l.title}`, reason: `You watched ${seen.length} of ${cards.length}`, shape: 'poster', cards: cards.filter((c) => !c.played),
+    })),
+    { id: 'new-shows', title: 'Recently added shows', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Series'), 'newest') },
+    Object.keys(parts.fit).length
+      ? { id: 'gems', title: 'Hidden gems', reason: 'Well rated, not watched, close to your taste', shape: 'poster', cards: best.filter((c) => (c.rating ?? 0) >= 7) }
+      : { id: 'rated', title: 'Well rated, not watched', shape: 'poster', cards: sortCards(unwatched.filter((c) => (c.rating ?? 0) >= 7), 'rating') },
+    { id: 'short', title: 'Short on time', reason: 'Under 95 minutes', shape: 'poster', cards: best.filter((c) => c.type === 'Movie' && c.duration && c.duration < 95 * 60) },
+    {
+      id: 'again', title: 'Watch again', reason: 'You finished these a while ago', shape: 'poster',
+      cards: titles.filter((c) => c.played && c.lastPlayed && now - Date.parse(c.lastPlayed) > 365 * DAY).toSorted((a, b) => (b.rating ?? 0) - (a.rating ?? 0)),
+    },
+  ];
+  // Taken in turn, so two rows of the same kind are not next to each other.
+  const mixed: Row[] = [];
+  for (let i = 0; i < Math.max(because.length, themes.length, genreRows.length, more.length); i++) {
+    for (const kind of [because, themes, more, genreRows]) if (kind[i]) mixed.push(kind[i] as Row);
+  }
+
   const seen = new Map<string, number>();
-  const rows = plan.flatMap((row) => {
+  let before: Card[] = [];
+  const rows = [...own, ...mixed].flatMap((row) => {
     const personal = row.shape === 'wide' || row.id === 'saved';
-    const cards = row.cards.filter((c) => personal || (seen.get(c.id) ?? 0) < 2).slice(0, 24);
-    if (cards.length < (personal ? 1 : 4)) return [];
+    const small = personal || row.id.startsWith('collection:');
+    let cards = row.cards.filter((c) => small || (seen.get(c.id) ?? 0) < 2);
+    // Neighbouring rows share at most a third of what is shown.
+    if (!small) {
+      const above = new Set(before.map((c) => c.id));
+      let shared = 0;
+      cards = cards.filter((c) => !above.has(c.id) || ++shared <= 3);
+    }
+    cards = cards.slice(0, 24);
+    if (cards.length < (small ? 1 : 4)) return [];
     for (const c of cards) seen.set(c.id, (seen.get(c.id) ?? 0) + 1);
+    before = cards.slice(0, 10);
     return [{ ...row, cards }];
   });
-  return { hero, rows };
+  return { hero, heroWhy, rows: rows.slice(0, 16) };
 }
 
 export const line = (c: Card, ...more: string[]): string => facts(c.year, ...more);

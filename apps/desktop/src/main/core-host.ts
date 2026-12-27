@@ -5,12 +5,16 @@ import type { CoreCalls, OpenOptions, Reply } from '../worker/protocol.ts';
 
 type Phase = 'starting' | 'reading' | 'open' | 'failed';
 
+/** The process before this one, which may still hold the index file. */
+let before: Promise<unknown> = Promise.resolve();
+
 /** Starts the index process and talks to it. The app keeps working without it, on plain word search. */
 export class CoreHost {
   readonly #file: string;
   readonly #options: OpenOptions;
   readonly #read: () => AsyncIterable<IndexItem[]>;
   readonly #changed: (view: IndexView) => void;
+  readonly #themes: () => void;
   #child: UtilityProcess | undefined;
   #waiting = new Map<number, { ok(v: unknown): void; no(e: Error): void }>();
   #next = 0;
@@ -21,12 +25,13 @@ export class CoreHost {
   #syncing: Promise<void> | undefined;
   #again = false;
 
-  constructor(file: string, options: OpenOptions, read: () => AsyncIterable<IndexItem[]>, changed: (view: IndexView) => void) {
+  constructor(file: string, options: OpenOptions, read: () => AsyncIterable<IndexItem[]>, changed: (view: IndexView) => void, themes: () => void) {
     this.#file = file;
     this.#options = options;
     this.#read = read;
     this.#changed = changed;
-    this.#start();
+    this.#themes = themes;
+    void before.then(() => !this.#closed && this.#start());
   }
 
   #start(): void {
@@ -37,23 +42,30 @@ export class CoreHost {
         this.#status = reply.status;
         return this.#tell();
       }
+      if ('themes' in reply) return this.#themes();
       const waiting = this.#waiting.get(reply.id);
       this.#waiting.delete(reply.id);
       if ('problem' in reply) waiting?.no(new Error(reply.problem));
       else waiting?.ok(reply.ok);
     });
-    child.on('exit', () => {
+    child.on('exit', (code) => {
+      if (!this.#closed) console.error('The index process stopped with code', code);
       for (const w of this.#waiting.values()) w.no(new Error('The index stopped'));
       this.#waiting.clear();
       this.#child = undefined;
       if (this.#closed) return;
+      this.#status = undefined;
       this.#set('failed');
       if (++this.#falls <= 3) setTimeout(() => !this.#closed && this.#start(), 2000 * this.#falls);
     });
     this.#ask('open', this.#options).then((status) => {
       this.#status = status;
       return this.sync();
-    }).catch(() => this.#set('failed'));
+    }).catch(() => {
+      // Reading the server can fail and be tried again later. An index that did not open needs a new process.
+      if (this.#status) this.#set('failed');
+      else child.kill();
+    });
   }
   #ask<K extends keyof CoreCalls>(call: K, ...args: Parameters<CoreCalls[K]>): ReturnType<CoreCalls[K]> {
     return new Promise((ok, no) => {
@@ -79,7 +91,7 @@ export class CoreHost {
     const learning = best !== undefined && best.done < items;
     return {
       state: this.#phase === 'open' ? (learning ? 'learning' : 'ready') : this.#phase,
-      items, learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
+      items, usable: this.#phase !== 'failed' && (this.#status?.usable ?? false), learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
       ...(best ? { model: best.name.replace(/^\w+:/, '').replace(/[@:].*$/, '') } : {}),
     };
   }
@@ -108,12 +120,16 @@ export class CoreHost {
     return this.#syncing;
   }
   search: CoreCalls['search'] = (text, options) => this.#ask('search', text, options);
+  home: CoreCalls['home'] = (taste) => this.#ask('home', taste);
   similar: CoreCalls['similar'] = (id, limit) => this.#ask('similar', id, limit);
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
     this.#closed = true;
     const child = this.#child;
-    await Promise.race([this.#ask('close').catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
-    child?.kill();
+    if (!child) return Promise.resolve();
+    const gone = new Promise<void>((done) => child.once('exit', () => done()));
+    before = gone;
+    void Promise.race([this.#ask('close').catch(() => {}), new Promise((r) => setTimeout(r, 2000))]).then(() => child.kill());
+    return gone;
   }
 }

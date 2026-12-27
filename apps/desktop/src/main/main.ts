@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, type IpcMainInvokeEvent } from 'electron';
+import { tasteOf } from '@jellymind/app-logic';
 import { loadConfig, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
 import type { Api, Match, Status } from '../api.ts';
+import { afterTitle } from './after.ts';
 import { CoreHost } from './core-host.ts';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
@@ -117,7 +119,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const { version, userId } = await client.connect();
   const info = await client.serverInfo();
   const who = createHash('sha256').update(`${client.baseUrl} ${userId}`).digest('hex').slice(0, 16);
-  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)));
+  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)));
   await library.load();
   const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
 
@@ -140,7 +142,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const core = new CoreHost(join(import.meta.dirname, 'worker.js'), {
     // One index per server and viewer, so it never holds a title this viewer may not see.
     path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai, embeddingsSource,
-  }, () => library.indexItems(), (view) => send('index', view));
+  }, () => library.indexItems(), (view) => send('index', view), () => send('home-changed'));
   connected = {
     client, library, media, core, playing: new Map(),
     stop: () => {
@@ -276,7 +278,17 @@ const handlers: Handlers = {
     const ids = (await core.similar(Id.parse(id), 14)).map((f) => f.id);
     return [...(await library.cards(ids)).values()];
   },
+  home: async () => {
+    const { core, library } = live();
+    if (!core.view().usable) return undefined;
+    return core.home(tasteOf(await library.view(), Date.now()));
+  },
+  setHidden: async (id, on) => live().library.setHidden(Id.parse(id), on === true),
   index: async () => live().core.view(),
+  after: (id) => {
+    const { core, library } = live();
+    return afterTitle(library, async (about) => (await core.similar(about, 40)).map((f) => f.id), Id.parse(id));
+  },
   play: async (id, options) => {
     const { client, library, media, playing } = live();
     const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean() }).parse(options);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cleanGenres, clock, CueReader, filterCards, finishRow, homeRows, runtime, search, settle, withOverlay,
+  cleanGenres, clock, CueReader, filterCards, finishRow, homeRows, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -62,7 +62,64 @@ describe('home', () => {
     }
   });
   it('copes with an empty library', () =>
-    expect(homeRows({ titles: [], finish: [], next: [], lists: [], playlistsAvailable: true }, NOW)).toEqual({ hero: undefined, rows: [] }));
+    expect(homeRows({ titles: [], finish: [], next: [], lists: [], playlistsAvailable: true }, NOW)).toMatchObject({ hero: undefined, rows: [] }));
+});
+
+describe('home with recommendations', () => {
+  const titles = Array.from({ length: 90 }, (_, i) => card(`m${i}`, {
+    genres: [i % 2 ? 'Drama' : 'Comedy'], rating: 6 + (i % 4), wide: 'w', overview: 'o', duration: 100 * 60,
+    ...(i < 3 ? { played: true, lastPlayed: daysAgo(i + 1) } : {}), ...(i === 5 ? { hidden: true } : {}), ...(i === 6 ? { favourite: true } : {}),
+  }));
+  const library: Library = {
+    titles, finish: [], next: [], playlistsAvailable: true,
+    lists: [{ id: 'c', kind: 'collection', title: 'Set', smart: false, items: ['m0', 'm7'], art: [] }],
+  };
+  const all = (from: number, n: number) => Array.from({ length: n }, (_, i) => `m${from + i}`);
+  const parts = {
+    picks: all(5, 12).map((id) => ({ id, because: 'm1' })), because: [{ seed: 'm0', items: all(20, 8) }, { seed: 'm6', items: all(28, 8) }],
+    themes: [{ id: 't', name: 'Lost at sea', items: all(10, 10) }], fit: Object.fromEntries(titles.map((t, i) => [t.id, i / 90])),
+  };
+  const { hero, heroWhy, rows } = homeRows(library, NOW, parts);
+  it('says why for everything it chose', () => {
+    expect(hero?.id).toMatch(/^m\d+$/);
+    expect(heroWhy).toBe('Top pick for you, because you watched m1');
+    expect(rows.map((r) => r.title)).toEqual(expect.arrayContaining(['Top picks for you', 'Because you watched m0', 'Because you saved m6', 'Lost at sea', 'Next in Set', 'Hidden gems']));
+    for (const r of rows.filter((x) => x.ai && !x.id.startsWith('because:'))) expect(r.reason).toBeTruthy();
+  });
+  it('never shows a title marked Not interested', () => expect(rows.flatMap((r) => ids(r.cards))).not.toContain('m5'));
+  it('keeps rows of one kind apart and mostly different from their neighbours', () => {
+    const kind = (id: string) => id.split(':')[0];
+    rows.slice(1).forEach((r, i) => {
+      const above = rows[i];
+      if (r.id.includes(':')) expect(kind(r.id)).not.toBe(kind(above?.id ?? ''));
+      if (r.id === 'saved' || above?.id === 'saved') return;
+      const shown = new Set(ids(above?.cards.slice(0, 10) ?? []));
+      expect(r.cards.slice(0, 10).filter((c) => shown.has(c.id)).length).toBeLessThanOrEqual(3);
+    });
+  });
+});
+
+describe('taste', () => {
+  const titles = [
+    card('new', { played: true, lastPlayed: daysAgo(1) }), card('old', { played: true, lastPlayed: daysAgo(180) }), card('love', { favourite: true }),
+    card('no', { hidden: true, played: true }), card('left', { position: 300, duration: 6000, lastPlayed: daysAgo(60) }),
+    card('show', { type: 'Series' }), card('listed'), card('ruled'),
+  ];
+  const t = tasteOf({
+    titles, finish: [], next: [card('e', { type: 'Episode', seriesId: 'show' })],
+    lists: [{ id: 'p', kind: 'playlist', title: '', smart: false, items: ['listed'], art: [] }, { id: 's', kind: 'playlist', title: '', smart: true, items: ['ruled'], art: [] }],
+  }, NOW);
+  const weight = (id: string) => t.liked.find((l) => l.id === id)?.weight ?? 0;
+  it('weighs favourites most, then recent titles', () => {
+    expect(weight('love')).toBeGreaterThan(weight('new'));
+    expect(weight('new')).toBeGreaterThan(weight('old'));
+    expect(weight('show')).toBeGreaterThan(0);
+    expect(weight('listed')).toBeGreaterThan(0);
+    expect(weight('ruled')).toBe(0);
+  });
+  it('turns away from what was turned down or given up on', () => expect(t.disliked).toEqual([{ id: 'no', weight: 1 }, { id: 'left', weight: 0.3 }]));
+  it('does not offer what was seen, but still offers what was saved', () => expect(t.exclude.toSorted()).toEqual(['left', 'new', 'no', 'old', 'show']));
+  it('starts rows from what was watched lately and what was saved', () => expect(t.seeds).toEqual(['new', 'love', 'old']));
 });
 
 describe('watched state on this device', () => {

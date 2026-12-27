@@ -3,6 +3,7 @@ export interface OverlayEntry {
   position?: number;
   played?: boolean;
   favourite?: boolean;
+  hidden?: boolean;
   at: string;
   /** Set for episodes, so the series can be found again. */
   seriesId?: string;

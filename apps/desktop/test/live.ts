@@ -63,10 +63,10 @@ try {
   });
   await step('the index fills', async () => {
     const from = Date.now();
-    type View = { state: string; items: number; learned: number; builtIn: boolean };
+    type View = { state: string; items: number; learned: number; usable: boolean; builtIn: boolean };
     let view = await ask<View>('index');
     // Movies and shows are learned first. The episodes can finish while the rest is checked.
-    while (view.state === 'starting' || view.state === 'reading' || view.learned < library.titles.length) {
+    while (view.state === 'starting' || view.state === 'reading' || !view.usable) {
       if (view.state === 'failed' || Date.now() - from > 90_000) throw new Error('at 0');
       await page.waitForTimeout(500);
       view = await ask<View>('index');
@@ -95,6 +95,15 @@ try {
       break;
     }
   }
+  await step('recommended rows', async () => {
+    type Parts = { picks: { because?: string }[]; because: unknown[]; themes: { items: string[] }[] };
+    const from = Date.now();
+    const home = await ask<Parts | undefined>('home');
+    if (!home?.picks.length || !home.themes.length) throw new Error('at 0');
+    const ms = Date.now() - from;
+    await page.getByRole('region', { name: 'Top picks for you' }).waitFor();
+    return `${home.picks.length} picks (${home.picks.filter((p) => p.because).length} with a reason), ${home.because.length} "because" rows, ${home.themes.length} themes in ${ms} ms, ${await page.locator('.home .shelf').count()} rows on the page`;
+  });
   await step('a DVD-rip movie plays', async () => {
     if (!film) throw new Error('none found');
     await find(film.card.title);
@@ -116,7 +125,8 @@ try {
     await page.mouse.move(400, 300);
     await page.mouse.click(bar.x + 8 + (bar.width - 16) * (1 - 5 / length), bar.y + bar.height / 2);
     await page.locator('.end').waitFor({ timeout: 40_000 });
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.locator('.up-next', { hasText: /Starts in/ }).waitFor();
+    await page.locator('.end').getByRole('button', { name: 'Back', exact: true }).click();
   });
 
   let direct: { series: string; season: number; index: number } | undefined;

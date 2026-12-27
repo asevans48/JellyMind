@@ -720,6 +720,19 @@ Mobile and Fire TV both require Phase 3, since they only work against a remote C
 | Live server, read-only (`pnpm live:app`) | 2,802 titles read. Search by meaning is usable after 27 seconds on first run; episodes take a few minutes more. 410 requests, all GET |
 | Not covered | The description queries were written by the AI server's chat model, not by a person. The owner's own searches can be added in `.eval/searches.json`. The HTTP routes of section 4.7 come with the server in Phase 3 |
 
+### 6.4 Phase 4 results
+
+| Item | Result |
+|---|---|
+| Built | Taste profile, Top picks, "Because you watched/saved" rows, themes with names, Next in a collection, Hidden gems, Watch again, Not interested with undo, themes on the Genres screen, a reason for every recommended row. Taste is worked out in the app and sent with each question; Core does not keep it |
+| Playing on | A similar movie starts 10 seconds after a movie, the next episode after an episode, and a similar show after the last episode. Back leaves the wait. Asked for by the owner on 2026-12-26 |
+| Held-out history (`pnpm eval:taste`) | Of the 6 most recently finished titles, hidden from it, 4 came back in the top 24 of 343. Picking by rating finds 0, chance 0.4. Six titles is a small sample |
+| Held-out favourites | Not measured. The owner has 2 on the server, too few |
+| Themes | 20, holding 379 of 384 titles. The AI server's `fast` model named all of them. Without a chat model they are named by genre and decade |
+| Not covered | The owner's review of the themes |
+
+`JELLYMIND_LLM_MODEL` is empty in the owner's settings, so the app uses genre names until it is set to `fast`.
+
 The eval data comes from the owner's library, so it stays in `.eval/` on this machine and out of git.
 
 Left from Phase 1 for the phase that supplies them: AI themes, match reasons and Not interested (Phase 4), the

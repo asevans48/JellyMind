@@ -1,6 +1,8 @@
 import { embedQuery, type AiProvider, type Embedder } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
+import { recommend, type Recommendations, type Taste } from './recommend.ts';
 import { TitleIndex, toStored } from './text.ts';
+import { findThemes, nameTheme, type Theme, type ThemeState } from './themes.ts';
 import { diversify, dot } from './vectors.ts';
 
 export interface CoreOptions {
@@ -10,12 +12,21 @@ export interface CoreOptions {
   llm?: AiProvider | undefined;
   wordsWeight?: number;
   onStatus?: (status: IndexStatus) => void;
+  /** Themes were found again or got better names. */
+  onThemes?: () => void;
+}
+/** What the home page needs beyond the viewer's own Jellyfin rows. */
+export interface Home extends Recommendations {
+  because: { seed: string; items: string[] }[];
+  themes: Theme[];
 }
 export interface IndexStatus {
   items: number;
   /** In order of preference. */
   embedders: { name: string; done: number; working: boolean }[];
   llm: boolean;
+  /** Movies and series are covered, so meaning, similar titles and recommendations work. */
+  usable: boolean;
 }
 
 /** Why a title was found, strongest first. */
@@ -53,6 +64,11 @@ export class Core {
   #working = new Map<string, Promise<void>>();
   /** Vectors of movies and series, kept while they do not change. */
   #vectors: { key: string; map: Promise<Map<string, number[]>> } | undefined;
+  #themes: ThemeState | undefined;
+  #naming: Promise<void> | undefined;
+  /** Themes the model could not name, not to be asked again until the next start. */
+  readonly #tried = new Set<string>();
+  readonly #onThemes: (() => void) | undefined;
   readonly #stop = new AbortController();
 
   private constructor(o: CoreOptions) {
@@ -61,6 +77,7 @@ export class Core {
     this.llm = o.llm;
     this.#wordsWeight = o.wordsWeight ?? WORDS_WEIGHT;
     this.#onStatus = o.onStatus;
+    this.#onThemes = o.onThemes;
   }
 
   static async open(options: CoreOptions): Promise<Core> {
@@ -68,12 +85,13 @@ export class Core {
     await core.#store.keepOnly(core.#embedders.map((e) => e.fingerprint));
     core.#hashes = await core.#store.hashes();
     core.#items = new Map((await core.#store.all()).map((i) => [i.id, i]));
+    core.#themes = JSON.parse((await core.#store.getState('themes')) ?? 'null') as ThemeState | null ?? undefined;
     for (const e of core.#embedders) core.#done.set(e.fingerprint, (await core.#store.coverage(e.fingerprint)).done);
     return core;
   }
   async close(): Promise<void> {
     this.#stop.abort();
-    await Promise.allSettled(this.#working.values());
+    await Promise.allSettled([...this.#working.values(), this.#naming]);
     await this.#store.close();
   }
 
@@ -92,7 +110,7 @@ export class Core {
 
   status(): IndexStatus {
     return {
-      items: this.#items.size, llm: this.llm !== undefined,
+      items: this.#items.size, llm: this.llm !== undefined, usable: this.#ready().length > 0,
       embedders: this.#embedders.map((e) => ({
         name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0, working: this.#working.has(e.fingerprint),
       })),
@@ -184,6 +202,61 @@ export class Core {
     if (!e) return undefined;
     if (this.#vectors?.key !== e.fingerprint) this.#vectors = { key: e.fingerprint, map: this.#store.vectors(e.fingerprint, TITLES) };
     return { fingerprint: e.fingerprint, map: await this.#vectors.map };
+  }
+
+  // ---- Themes and recommendations ----
+
+  /** Groups the library again when there is no grouping, or when more than 5% of it has changed. */
+  async themes(): Promise<Theme[]> {
+    const vectors = await this.titleVectors();
+    if (!vectors) return [];
+    const { fingerprint, map } = vectors;
+    const old = this.#themes;
+    const known = new Set(old?.themes.flatMap((t) => t.items));
+    const gone = [...known].filter((id) => !map.has(id)).length;
+    const change = old ? Math.abs(map.size - old.titles) + gone : Infinity;
+    if (!old || old.fingerprint !== fingerprint || change > Math.max(1, map.size * 0.05)) {
+      this.#themes = { fingerprint, titles: map.size, themes: findThemes(this.#items, map, old?.themes) };
+      await this.#store.setState('themes', JSON.stringify(this.#themes));
+    }
+    this.#naming ??= this.#nameThemes().catch(() => {}).finally(() => (this.#naming = undefined));
+    return (this.#themes?.themes ?? []).map((t) => ({ ...t, items: t.items.filter((id) => this.#items.has(id)) }));
+  }
+  /** One at a time, since the model is slow and nobody is waiting. */
+  async #nameThemes(): Promise<void> {
+    const state = this.#themes;
+    if (!state || !this.llm) return;
+    let better = false;
+    for (const [i, theme] of state.themes.entries()) {
+      if (theme.written || this.#tried.has(theme.id)) continue;
+      this.#tried.add(theme.id);
+      const taken = state.themes.filter((t) => t.written).map((t) => t.name);
+      const named = await nameTheme(theme, this.#items, this.llm, taken, this.#stop.signal);
+      if (this.#themes !== state) return;
+      if (!named) continue;
+      state.themes[i] = named;
+      better = true;
+      await this.#store.setState('themes', JSON.stringify(state));
+    }
+    if (better) this.#onThemes?.();
+  }
+
+  /** Undefined until the library has been learned. */
+  async home(taste: Taste): Promise<Home | undefined> {
+    const vectors = await this.titleVectors();
+    if (!vectors) return undefined;
+    const { picks, fit } = recommend(taste, this.#items, vectors.map);
+    const out = new Set(taste.exclude);
+    const because: Home['because'] = [];
+    for (const seed of taste.seeds) {
+      if (because.length === 3) break;
+      const items = (await this.similar(seed, 24)).map((f) => f.id).filter((id) => !out.has(id)).slice(0, 14);
+      // Two rows about the same thing are one too many.
+      if (items.length < 4 || because.some((b) => b.items.filter((i) => items.includes(i)).length > items.length / 3)) continue;
+      because.push({ seed, items });
+    }
+    const liking = (t: Theme) => t.items.reduce((s, id) => s + (fit[id] ?? 0), 0) / t.items.length;
+    return { picks, fit, because, themes: (await this.themes()).toSorted((a, b) => liking(b) - liking(a)) };
   }
 
   // ---- Asking it ----

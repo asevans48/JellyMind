@@ -26,11 +26,15 @@
     "model": "node scripts/fetch-model.ts && node packages/store-duckdb/scripts/fetch-fts.ts",
     "eval:prepare": "scripts/with-env.sh node spikes/embeddings.ts prepare .eval",
     "eval": "node evals/search.ts",
+    "eval:taste": "scripts/with-env.sh node evals/taste.ts",
     "spike:model": "pnpm model && node spikes/desktop/model-package.ts"
   },
   "devDependencies": {
     "@jellymind/ai": "workspace:*",
+    "@jellymind/app-logic": "workspace:*",
+    "@jellymind/contracts": "workspace:*",
     "@jellymind/core": "workspace:*",
+    "@jellymind/jellyfin": "workspace:*",
     "@jellymind/store-duckdb": "workspace:*",
     "@types/node": "^24.0.0",
     "oxlint": "1.99.0",

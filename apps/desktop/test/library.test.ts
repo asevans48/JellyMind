@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterTitle } from '../src/main/after.ts';
 import { LibraryService } from '../src/main/library.ts';
 import { Overlay } from '../src/main/overlay.ts';
 
@@ -104,5 +105,31 @@ describe('what goes into the index', () => {
     expect(tide?.collections).toHaveLength(1);
     expect(JSON.stringify(items)).not.toMatch(/favou?rite|played|position/i);
     expect(items.at(-1)).toMatchObject({ type: 'Episode', seriesTitle: 'Signal North', season: 1 });
+  });
+});
+
+describe('what starts after a title is over', () => {
+  const none = async (): Promise<string[]> => [];
+  const failing = () => Promise.reject(new Error('not running'));
+  it('is the most similar movie not yet watched', async () => {
+    const lib = await service(true);
+    const similar = async () => [id('Hollow Pines'), id('Night Ferry'), id('Cold Pier'), id('Glass Harbor')];
+    expect((await afterTitle(lib, similar, id('Low Tide')))?.title).toBe('Night Ferry');
+    await lib.setPlayed(id('Night Ferry'), true);
+    lib.setHidden(id('Cold Pier'), true);
+    expect((await afterTitle(lib, similar, id('Low Tide')))?.title).toBe('Glass Harbor');
+  });
+  it('is the first unwatched episode of a similar show', async () => {
+    const lib = await service(true);
+    const similar = async () => [id('Night Ferry'), id('Signal North')];
+    await lib.setPlayed(id('Icebound'), true);
+    expect(await afterTitle(lib, similar, id('Frost Line'))).toMatchObject({ title: 'Static', seriesTitle: 'Signal North' });
+  });
+  it('falls back to shared genres without the index, and to nothing when nothing fits', async () => {
+    const lib = await service(true);
+    const next = await afterTitle(lib, failing, id('Low Tide'));
+    expect(next?.type).toBe('Movie');
+    expect(next?.genres).toContain('Thriller');
+    expect(await afterTitle(lib, none, id('Frost Line'))).toBeUndefined();
   });
 });

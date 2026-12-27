@@ -5,18 +5,18 @@ import {
 } from '@jellymind/app-logic';
 import type { Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Art, Bar, Collage, Grid, IconButton, ListTile, RowShelf, SaveButton, Shelf, stars, TitleCard } from './cards.tsx';
+import { Art, Bar, Collage, Grid, IconButton, ListTile, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { sized, useStore } from './store.tsx';
 
 const useHome = () => {
-  const { library } = useStore();
-  return useMemo(() => homeRows(library, Date.now()), [library]);
+  const { library, parts } = useStore();
+  return useMemo(() => homeRows(library, Date.now(), parts), [library, parts]);
 };
 
 export function Home() {
   const { library, playCard, open, go } = useStore();
-  const { hero, rows } = useHome();
+  const { hero, heroWhy, rows } = useHome();
   const lists = (kind: string) => library.lists.filter((l) => l.kind === kind);
   if (!library.titles.length) return <main className="page"><p className="empty">There are no movies or shows in this library yet.</p></main>;
   return (
@@ -25,7 +25,7 @@ export function Home() {
         <section className="hero" aria-label={hero.title}>
           <img className="hero-art" src={sized(hero.wide, 1920)} alt="" />
           <div className="hero-text">
-            <p className="hero-why">Not watched yet</p>
+            <p className={heroWhy.startsWith('Top pick') ? 'hero-why ai' : 'hero-why'}>{heroWhy.startsWith('Top pick') && <Spark />}{heroWhy}</p>
             <h1>{hero.title}</h1>
             <p className="meta strong">{facts(hero.year, runtime(hero.duration), hero.genres.slice(0, 2).join(', '), stars(hero))}</p>
             <p className="clamp3">{hero.overview}</p>
@@ -48,6 +48,18 @@ export function Home() {
           )}
         </div>
       ))}
+    </main>
+  );
+}
+
+export function ThemePage({ id }: { id: string }) {
+  const { theme, library, back } = useStore();
+  const found = theme(id);
+  const inside = new Set(found?.items);
+  return (
+    <main className="page">
+      <Heading title={found?.name ?? 'This theme is gone'} sub={found && (found.description ?? 'Grouped by JellyMind from your library')} back={back} />
+      {found && <Browse cards={library.titles.filter((c) => inside.has(c.id))} fixed={{}} kinds />}
     </main>
   );
 }
@@ -125,7 +137,7 @@ export function TypePage({ type }: { type: 'Movie' | 'Series' }) {
 }
 
 export function Genres() {
-  const { library, go } = useStore();
+  const { library, parts, go } = useStore();
   const [kind, setKind] = useState<Kind>('all');
   const [picked, setPicked] = useState<string[]>([]);
   const titles = kind === 'all' ? library.titles : library.titles.filter((c) => c.type === kind);
@@ -150,6 +162,9 @@ export function Genres() {
           );
         })}
       </div>
+      {!!parts?.themes.length && !picked.length && (
+        <section className="band"><h2><Spark />Themes in your library</h2><p className="meta">Grouped by JellyMind from what your titles are about</p><div className="tiles">{parts.themes.map((t) => <ThemeTile key={t.id} theme={t} />)}</div></section>
+      )}
       {collections.length > 0 && (
         <section className="band"><h2>Collections</h2><p className="meta">From your server</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
       )}
@@ -273,7 +288,7 @@ function EpisodeRow({ card, number, line, next, onPlay }: { card: Card; number: 
 }
 
 export function TitlePage({ id }: { id: string }) {
-  const { library, back, play, setPlayed, go, toast } = useStore();
+  const { library, back, play, setPlayed, go, toast, hide } = useStore();
   const [details, setDetails] = useState<Details>();
   const [season, setSeason] = useState<number>();
   const [alike, setAlike] = useState<Card[]>();
@@ -323,6 +338,7 @@ export function TitlePage({ id }: { id: string }) {
             {card.position > 0 && <button type="button" className="secondary" onClick={() => play({ id, fromStart: true })}>Start over</button>}
             <SaveButton card={card} />
             <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
+            <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => hide(card)} />
           </div>
           {d?.collections.map((l) => <button key={l.id} type="button" className="text-button" onClick={() => go({ name: 'list', id: l.id })}>Part of {l.title}</button>)}
         </div>

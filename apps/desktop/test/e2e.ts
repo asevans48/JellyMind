@@ -1,7 +1,7 @@
 /**
  * Drives the built app against the mock server.
- *   node test/e2e.ts [signed-in|read-only|all] [screenshot folder]
- * The two halves share nothing, so they can run at the same time.
+ *   node test/e2e.ts [signed-in|read-only|endings|all] [screenshot folder]
+ * The parts share nothing, so they can run at the same time.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
 const [, , part = 'all', shots] = process.argv;
-assert(['signed-in', 'read-only', 'all'].includes(part));
+assert(['signed-in', 'read-only', 'endings', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
 let { app, page, data, problems } = await launch({});
@@ -35,10 +35,21 @@ const button = (name: string | RegExp, exact = true) => page.getByRole('button',
 const tab = (name: string) => page.locator('.nav-tabs').getByRole('button', { name }).click();
 const positionText = async () => (await page.locator('.scrub span').first().textContent()) ?? '';
 const secondsShown = async () => (await positionText()).split(':').reduce((s, x) => s * 60 + Number(x), 0);
+const toTheEnd = async () => {
+  const bar = await page.getByLabel('Position').boundingBox();
+  assert(bar);
+  await page.mouse.click(bar.x + bar.width * 0.992, bar.y + bar.height / 2);
+};
+const connectReadOnly = async () => {
+  await page.getByLabel('Server address').fill(mock.url);
+  await page.getByLabel('Username').fill('demo');
+  await page.getByLabel('API key').fill('mock-api-key');
+  await button('Connect').click();
+};
 const writes = (route: string) => mock.writes.filter((r) => r.route === route);
 
 try {
-  if (part !== 'read-only') {
+  if (part === 'signed-in' || part === 'all') {
   await step('a wrong password is explained', async () => {
     await page.getByLabel('Server address').fill(mock.url);
     await page.getByLabel('Username').fill('demo');
@@ -157,25 +168,9 @@ try {
     assert.equal(writes('POST /Sessions/Playing').length, 2);
     assert.equal(writes('POST /Sessions/Playing/Stopped').length, 2);
   });
-  await step('an episode plays to its end and offers the next', async () => {
-    await tab('Shows');
-    await page.locator('.grid .card-main').first().click();
-    await page.locator('.episode').first().waitFor();
-    await shot('series');
-    await page.locator('.episode-main').first().click();
-    await moving(page);
-    const bar = await page.getByLabel('Position').boundingBox();
-    assert(bar);
-    await page.mouse.click(bar.x + bar.width * 0.992, bar.y + bar.height / 2);
-    await page.locator('.up-next').waitFor({ timeout: 25_000 });
-    await shot('end');
-    await button('Cancel').click();
-    await button('Close').click();
-    await page.locator('.episode.done').first().waitFor();
-  });
   await step('collections and playlists open', async () => {
     await tab('Genres');
-    await page.locator('.band .tile').first().click();
+    await page.locator('.band', { hasText: 'From your server' }).locator('.tile').first().click();
     await page.locator('.list-head h1').waitFor();
     await page.locator('.grid .card').first().waitFor();
     await shot('collection');
@@ -192,13 +187,10 @@ try {
     await button('Disconnect').click();
   });
   }
-  if (part !== 'signed-in') {
+  if (part === 'read-only' || part === 'all') {
   const before = mock.writes.length;
   await step('read-only: playlists open, saving stays on this device', async () => {
-    await page.getByLabel('Server address').fill(mock.url);
-    await page.getByLabel('Username').fill('demo');
-    await page.getByLabel('API key').fill('mock-api-key');
-    await button('Connect').click();
+    await connectReadOnly();
     await page.locator('.hero').getByRole('button', { name: /(Add to|Remove from) list/ }).click();
     await page.locator('.toast').waitFor();
     await tab('My list');
@@ -212,6 +204,29 @@ try {
     await button('Settings').click();
     await button(/^Clear \d+ change/).waitFor();
     await shot('settings');
+    assert.equal(mock.writes.length, before);
+  });
+  await step('recommended rows, themes and Not interested', async () => {
+    await tab('Home');
+    const picks = page.getByRole('region', { name: 'Top picks for you' });
+    await picks.waitFor({ timeout: 40_000 });
+    await page.getByRole('region', { name: /^Because you saved/ }).waitFor();
+    await shot('home-picks');
+    const card = picks.locator('.card').first();
+    const title = (await card.locator('strong').textContent()) ?? '';
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await card.hover();
+    await page.locator('.preview').getByRole('button', { name: 'Not interested' }).click();
+    await page.mouse.move(5, 300);
+    await page.locator('.toast', { hasText: 'will not be suggested' }).waitFor();
+    await page.waitForFunction((t) => ![...document.querySelectorAll('.home .card strong')].some((e) => e.textContent === t), title);
+    await page.locator('.toast', { hasText: 'will not be suggested' }).getByRole('button', { name: 'Undo' }).click();
+    await page.locator('.home .card strong').getByText(title, { exact: true }).first().waitFor();
+    await tab('Genres');
+    await page.locator('.band', { hasText: 'Themes in your library' }).locator('.tile').first().click();
+    await page.locator('.grid .card').first().waitFor();
+    await shot('theme');
     assert.equal(mock.writes.length, before);
   });
   await step('arrow keys and the hover preview', async () => {
@@ -230,6 +245,55 @@ try {
     await page.locator('.shelf .card.poster').nth(1).hover();
     await page.locator('.preview').waitFor();
     await shot('preview');
+  });
+  }
+  if (part === 'endings' || part === 'all') {
+  if (part === 'endings') await connectReadOnly();
+  await step('an episode plays to its end and offers the next', async () => {
+    await tab('Shows');
+    await page.locator('.grid .card-main').first().click();
+    await page.locator('.episode').first().waitFor();
+    await shot('series');
+    await page.locator('.episode-main').first().click();
+    await moving(page);
+    await toTheEnd();
+    await page.locator('.up-next').waitFor({ timeout: 25_000 });
+    await page.locator('.up-next', { hasText: /Starts in \d+ s/ }).waitFor();
+    await shot('end');
+    // Left alone, the next episode starts by itself.
+    const from = Date.now();
+    await page.locator('.end').waitFor({ state: 'detached', timeout: 15_000 });
+    assert(Date.now() - from > 7000, 'it did not wait');
+    await moving(page);
+    await page.getByText(/S1 E2/).first().waitFor();
+  });
+  await step('after the last episode a similar show is offered, and Back leaves', async () => {
+    await page.keyboard.press('Escape');
+    await page.locator('.episode.done').first().waitFor();
+    await page.locator('.episode-main').last().click();
+    await moving(page);
+    await toTheEnd();
+    await page.locator('.up-next', { hasText: 'No episodes left' }).waitFor({ timeout: 25_000 });
+    await page.locator('.up-next', { hasText: /S1 E1/ }).waitFor();
+    await shot('end-show');
+    await page.locator('.end').getByRole('button', { name: 'Back' }).click();
+    await page.locator('.player').waitFor({ state: 'detached' });
+    await page.waitForTimeout(11_000);
+    assert.equal(await page.locator('.player').count(), 0, 'something started after leaving');
+  });
+  await step('after a movie a similar one starts by itself', async () => {
+    await tab('Movies');
+    await page.locator('.grid .card-main', { hasText: 'Low Tide' }).click();
+    await page.locator('.hero').getByRole('button', { name: 'Play', exact: true }).click();
+    await moving(page);
+    await toTheEnd();
+    await page.locator('.up-next', { hasText: 'Like Low Tide' }).waitFor({ timeout: 25_000 });
+    const name = (await page.locator('.up-next h2').textContent()) ?? '';
+    await shot('end-movie');
+    await page.locator('.end').waitFor({ state: 'detached', timeout: 15_000 });
+    await moving(page);
+    assert.equal(await page.locator('.player-top strong').textContent(), name);
+    await page.keyboard.press('Escape');
   });
   all.push(...problems);
   }

@@ -33,3 +33,74 @@ export function diversify<T extends { id: string; score: number }>(
   }
   return out;
 }
+
+/** The same numbers on every run, so rows do not shuffle between launches. */
+function random(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export interface Cluster { centre: number[]; members: number[] }
+/**
+ * K-means on directions. Vectors must have length 1. Empty clusters are left out.
+ * One run can settle badly, depending on where it starts, so the best of several is kept.
+ */
+export function cluster(vectors: readonly (readonly number[])[], k: number, weights?: readonly number[], tries = 4): Cluster[] {
+  let best: Cluster[] = [];
+  let top = -Infinity;
+  for (let i = 0; i < (k > 1 ? tries : 1); i++) {
+    const found = attempt(vectors, k, weights, i);
+    const fit = found.reduce((s, c) => s + c.members.reduce((m, j) => m + dot(vectors[j] as number[], c.centre) * (weights?.[j] ?? 1), 0), 0);
+    if (fit > top) [top, best] = [fit, found];
+  }
+  return best;
+}
+function attempt(vectors: readonly (readonly number[])[], k: number, weights: readonly number[] | undefined, seed: number): Cluster[] {
+  const size = vectors[0]?.length ?? 0;
+  const count = Math.min(k, vectors.length);
+  if (!count) return [];
+  const next = random(vectors.length * 31 + k + seed * 7919);
+  const weight = (i: number) => weights?.[i] ?? 1;
+  // Each new centre is far from the ones before it.
+  const centres = [[...(vectors[Math.floor(next() * vectors.length)] as number[])]];
+  const far = vectors.map(() => Infinity);
+  while (centres.length < count) {
+    const last = centres.at(-1) as number[];
+    vectors.forEach((v, i) => (far[i] = Math.min(far[i] as number, Math.max(0, 1 - dot(v, last)) * weight(i))));
+    let at = next() * far.reduce((a, b) => a + b, 0);
+    let pick = far.findIndex((f) => (at -= f) <= 0);
+    if (pick < 0) pick = far.indexOf(Math.max(...far));
+    centres.push([...(vectors[pick] as number[])]);
+  }
+  let belongs = vectors.map(() => -1);
+  for (let round = 0; round < 30; round++) {
+    const now = vectors.map((v) => {
+      let best = 0;
+      let top = -Infinity;
+      centres.forEach((c, i) => {
+        const s = dot(v, c);
+        if (s > top) [top, best] = [s, i];
+      });
+      return best;
+    });
+    if (now.every((c, i) => c === belongs[i])) break;
+    belongs = now;
+    centres.forEach((_, c) => {
+      const sum = Array.from({ length: size }, () => 0);
+      let any = false;
+      vectors.forEach((v, i) => {
+        if (now[i] !== c) return;
+        any = true;
+        for (let d = 0; d < size; d++) sum[d] = (sum[d] as number) + (v[d] as number) * weight(i);
+      });
+      const length = Math.hypot(...sum);
+      if (any && length) centres[c] = sum.map((x) => x / length);
+    });
+  }
+  return centres.map((centre, c) => ({ centre, members: belongs.flatMap((b, i) => (b === c ? [i] : [])) })).filter((c) => c.members.length);
+}

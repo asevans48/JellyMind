@@ -1,10 +1,10 @@
 import { createContext, useContext } from 'react';
-import type { Card, Library, ListCard } from '@jellymind/app-logic';
+import type { Card, HomeParts, Library, ListCard, ThemeCard } from '@jellymind/app-logic';
 import type { Status } from '../api.ts';
 
 export type View =
   | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist' } | { name: 'settings' }
-  | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string };
+  | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string } | { name: 'theme'; id: string };
 
 export interface PlayRequest {
   id: string;
@@ -14,6 +14,8 @@ export interface PlayRequest {
 }
 export interface Store {
   library: Library;
+  /** Missing until the library has been learned. */
+  parts: HomeParts | undefined;
   status: Extract<Status, { phase: 'ready' }>;
   view: View;
   go(view: View): void;
@@ -23,6 +25,8 @@ export interface Store {
   /** Plays a movie or episode, or the right episode of a series. */
   playCard(card: Card): void;
   save(card: Card): void;
+  hide(card: Card): void;
+  theme(id: string): ThemeCard | undefined;
   setPlayed(card: Card, on: boolean): Promise<void>;
   clearPosition(card: Card): void;
   toast(text: string, undo?: () => void): void;

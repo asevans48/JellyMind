@@ -188,9 +188,18 @@ importers:
       '@jellymind/ai':
         specifier: workspace:*
         version: link:packages/ai
+      '@jellymind/app-logic':
+        specifier: workspace:*
+        version: link:packages/app-logic
+      '@jellymind/contracts':
+        specifier: workspace:*
+        version: link:packages/contracts
       '@jellymind/core':
         specifier: workspace:*
         version: link:packages/core
+      '@jellymind/jellyfin':
+        specifier: workspace:*
+        version: link:packages/jellyfin
       '@jellymind/store-duckdb':
         specifier: workspace:*
         version: link:packages/store-duckdb

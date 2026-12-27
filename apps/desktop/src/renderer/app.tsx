@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { search, type Card, type Library } from '@jellymind/app-logic';
+import { search, type Card, type HomeParts, type Library } from '@jellymind/app-logic';
 import type { Match, SearchResult, Status } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { TitleCard } from './cards.tsx';
 import { Connect } from './connect.tsx';
 import { moveFocus } from './focus.ts';
 import { Icon } from './icons.tsx';
-import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, TitlePage, TypePage } from './pages.tsx';
+import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, ThemePage, TitlePage, TypePage } from './pages.tsx';
 import { Player } from './player.tsx';
 import { StoreContext, useStore, type PlayRequest, type Store, type View } from './store.tsx';
 
@@ -32,6 +32,7 @@ const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], 
 
 function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const [library, setLibrary] = useState<Library>();
+  const [parts, setParts] = useState<HomeParts>();
   const [places, setPlaces] = useState<Place[]>([{ view: { name: 'home' }, scroll: 0 }]);
   const [playing, setPlaying] = useState<PlayRequest>();
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -47,14 +48,26 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   }, []);
   const refresh = useCallback(async () => {
     try {
-      setLibrary(await api.library());
+      const [now, home] = await Promise.all([api.library(), api.home().catch(() => undefined)]);
+      setLibrary(now);
+      if (home) setParts(home);
     } catch (e) {
       toast(message(e));
     }
   }, [toast]);
   useEffect(() => {
     void refresh();
-    return api.onLibraryChanged(() => void refresh());
+    const learn = () => void api.home().then((home) => home && setParts(home), () => {});
+    // Recommended rows appear as soon as movies and shows have been learned.
+    let usable = false;
+    const off = [
+      api.onLibraryChanged(() => void refresh()), api.onHomeChanged(learn),
+      api.onIndex((i) => {
+        if (i.usable && !usable) learn();
+        usable = i.usable;
+      }),
+    ];
+    return () => off.forEach((f) => f());
   }, [refresh]);
 
   const go = useCallback((to: View) => {
@@ -115,7 +128,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
     };
     const open = (card: Card) => go({ name: 'title', id: card.type === 'Episode' && card.seriesId ? card.seriesId : card.id });
     return {
-      library, status, view, go, back, open, toast, refresh, setPlayed,
+      library, parts, status, view, go, back, open, toast, refresh, setPlayed,
       play: setPlaying,
       playCard: (card) => {
         if (card.type !== 'Series') return setPlaying({ id: card.id });
@@ -132,13 +145,22 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
         void favourite(card, on);
         toast(on ? `${card.title} added to your list` : `${card.title} removed from your list`, () => void favourite(card, !on));
       },
+      hide: (card) => {
+        const set = (on: boolean) => {
+          setLibrary((l) => l && { ...l, titles: l.titles.map((c) => (c.id === card.id ? { ...c, hidden: on } : c)) });
+          void attempt(() => api.setHidden(card.id, on));
+        };
+        set(!card.hidden);
+        toast(card.hidden ? `${card.title} may be suggested again` : `${card.title} will not be suggested`, () => set(!!card.hidden));
+      },
+      theme: (id) => parts?.themes.find((t) => t.id === id),
       clearPosition: (card) => void attempt(async () => {
         await api.clearPosition(card.id);
         toast(`${card.title} removed`);
       }),
       list: (id) => library.lists.find((l) => l.id === id),
     };
-  }, [library, status, view, go, back, toast, refresh]);
+  }, [library, parts, status, view, go, back, toast, refresh]);
   if (!store) return <Loading />;
 
   const words = text.trim();
@@ -216,6 +238,7 @@ function Page({ view }: { view: View }) {
     case 'genre': return <GenrePage key={view.genres.join()} genres={view.genres} />;
     case 'row': return <RowPage id={view.id} />;
     case 'title': return <TitlePage key={view.id} id={view.id} />;
+    case 'theme': return <ThemePage key={view.id} id={view.id} />;
     case 'list': return <ListPage key={view.id} id={view.id} />;
   }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ago, episodeCode, facts, left, progress, runtime, type Card, type ListCard, type Row } from '@jellymind/app-logic';
+import { ago, episodeCode, facts, left, progress, runtime, type Card, type ListCard, type Row, type ThemeCard } from '@jellymind/app-logic';
 import { Icon, type IconName } from './icons.tsx';
 import { sized, useStore } from './store.tsx';
 
@@ -34,7 +34,7 @@ function caption(c: Card, wide: boolean): string {
 
 /** The larger panel shown after resting on a card. */
 function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }) {
-  const { open, playCard } = useStore();
+  const { open, playCard, hide } = useStore();
   const width = 340;
   const x = Math.max(16, Math.min(at.left + at.width / 2 - width / 2, innerWidth - width - 16));
   const y = Math.max(72, Math.min(at.top - 20, innerHeight - 430));
@@ -52,6 +52,10 @@ function Preview({ card, at, close }: { card: Card; at: DOMRect; close(): void }
         <div className="actions">
           <button type="button" className="round-play" aria-label={card.position ? 'Resume' : 'Play'} onClick={() => playCard(card)}><Icon name="play" fill /></button>
           <SaveButton card={card} />
+          <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => {
+            hide(card);
+            close();
+          }} />
           <span className="spacer" />
           <IconButton icon="right" label="Details" onClick={() => open(card)} />
         </div>
@@ -133,7 +137,19 @@ export function ListTile({ list }: { list: ListCard }) {
   );
 }
 
-export function Shelf({ title, reason, onAll, wide = false, children }: { title: string; reason?: string | undefined; onAll?: (() => void) | undefined; wide?: boolean; children: ReactNode }) {
+export const Spark = () => <span className="spark"><Icon name="spark" fill size={16} /></span>;
+export function ThemeTile({ theme }: { theme: ThemeCard }) {
+  const { go, library } = useStore();
+  const inside = new Set(theme.items.slice(0, 12));
+  return (
+    <button type="button" className="tile" onClick={() => go({ name: 'theme', id: theme.id })}>
+      <Collage art={library.titles.flatMap((c) => (inside.has(c.id) && c.poster ? [c.poster] : []))} />
+      <span className="tile-text"><strong><Spark />{theme.name}</strong><span className="meta">{theme.items.length} titles</span></span>
+    </button>
+  );
+}
+
+export function Shelf({ title, reason, onAll, wide = false, ai = false, children }: { title: string; ai?: boolean; reason?: string | undefined; onAll?: (() => void) | undefined; wide?: boolean; children: ReactNode }) {
   const track = useRef<HTMLDivElement>(null);
   const [scrolls, setScrolls] = useState(false);
   const move = (by: number) => track.current?.scrollBy({ left: by * track.current.clientWidth * 0.85, behavior: 'smooth' });
@@ -143,7 +159,7 @@ export function Shelf({ title, reason, onAll, wide = false, children }: { title:
       onMouseEnter={() => setScrolls(!!track.current && track.current.scrollWidth > track.current.clientWidth + 4)}
     >
       <header>
-        <div><h2>{title}</h2>{reason && <p className="meta">{reason}</p>}</div>
+        <div><h2>{ai && <Spark />}{title}</h2>{reason && <p className="meta">{reason}</p>}</div>
         {onAll && <button type="button" className="text-button" onClick={onAll}>See all</button>}
       </header>
       <div className="track" ref={track}>{children}</div>
@@ -158,9 +174,10 @@ export function RowShelf({ row }: { row: Row }) {
   const { go } = useStore();
   const all = row.id.startsWith('genre:')
     ? () => go({ name: 'genre', genres: [row.id.slice(6)] })
+    : row.id.startsWith('theme:') ? () => go({ name: 'theme', id: row.id.slice(6) })
     : row.cards.length > 6 ? () => go({ name: 'row', id: row.id }) : undefined;
   return (
-    <Shelf title={row.title} reason={row.reason} onAll={all} wide={row.shape === 'wide'}>
+    <Shelf title={row.title} reason={row.reason} onAll={all} ai={row.ai ?? false} wide={row.shape === 'wide'}>
       {row.cards.map((c) => <TitleCard key={c.id} card={c} wide={row.shape === 'wide'} />)}
     </Shelf>
   );

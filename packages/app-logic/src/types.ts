@@ -23,6 +23,8 @@ export interface Card {
   season?: number;
   episode?: number;
   unwatched?: number;
+  /** Marked Not interested on this device. */
+  hidden?: boolean;
 }
 
 export interface ListCard {
@@ -40,8 +42,25 @@ export interface Row {
   id: string;
   title: string;
   reason?: string;
+  /** Put together by JellyMind, so it carries the spark. */
+  ai?: boolean;
   shape: 'poster' | 'wide';
   cards: Card[];
+}
+
+/** What Core adds to the home page. Ids, best first. */
+export interface HomeParts {
+  picks: { id: string; because?: string }[];
+  because: { seed: string; items: string[] }[];
+  themes: ThemeCard[];
+  /** How well a title fits this viewer, 0 to 1. */
+  fit: Record<string, number>;
+}
+export interface ThemeCard {
+  id: string;
+  name: string;
+  description?: string | undefined;
+  items: string[];
 }
 
 export interface Library {

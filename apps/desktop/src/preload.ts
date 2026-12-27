@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('jellymind', {
   ...Object.fromEntries(CALLS.map((name) => [name, (...args: unknown[]) => ipcRenderer.invoke(name, ...args)])),
   onStatus: listen('status'),
   onLibraryChanged: listen('library-changed'),
+  onHomeChanged: listen('home-changed'),
   onIndex: listen('index'),
   onCues: listen('cues'),
 });

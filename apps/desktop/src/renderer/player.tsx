@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { clock, episodeCode, facts, related, runtime, type Card, type Cue } from '@jellymind/app-logic';
 import type { Playback, Track } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Art, IconButton, TitleCard } from './cards.tsx';
+import { Art, IconButton, Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { useStore, type PlayRequest } from './store.tsx';
 
@@ -250,43 +250,58 @@ function TrackList({ title, tracks, chosen, off, onChoose }: { title: string; tr
   );
 }
 
+const WAIT = 10;
+
+/** Starts what comes next after a short wait. Back leaves at any time. */
 function EndScreen({ p, nextId, playNext, close }: { p: Playback; nextId: string | undefined; playNext: (() => void) | undefined; close(): void }) {
-  const { library, open } = useStore();
+  const { library, open, play } = useStore();
   const [next, setNext] = useState<Card | undefined>(p.next?.id === nextId ? p.next : undefined);
-  const [seconds, setSeconds] = useState(12);
+  const [seconds, setSeconds] = useState(WAIT);
   const [waiting, setWaiting] = useState(true);
+  const similar = !nextId;
   useEffect(() => {
-    if (nextId && next?.id !== nextId) api.details(nextId).then((d) => setNext(d.card), () => {});
-  }, [nextId, next?.id]);
+    let current = true;
+    const found = nextId ? (p.next?.id === nextId ? undefined : api.details(nextId).then((d) => d.card)) : api.after(p.itemId);
+    found?.then((card) => current && setNext(card), () => {});
+    return () => {
+      current = false;
+    };
+  }, [nextId, p.itemId, p.next]);
+  const go = useCallback(() => {
+    if (playNext) playNext();
+    else if (next) play({ id: next.id });
+  }, [playNext, next, play]);
   useEffect(() => {
-    if (!playNext || !waiting) return;
-    if (seconds <= 0) return playNext();
+    if (!next || !waiting) return;
+    if (seconds <= 0) return go();
     const t = setTimeout(() => setSeconds(seconds - 1), 1000);
     return () => clearTimeout(t);
-  }, [seconds, waiting, playNext]);
+  }, [seconds, waiting, next, go]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    const onKey = (e: KeyboardEvent) => (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') && close();
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
   }, [close]);
   const card = library.titles.find((c) => c.id === p.itemId) ?? library.titles.find((c) => c.title === p.title);
-  const more = card ? related(library.titles, card, 6) : [];
+  const more = card ? related(library.titles, card, 7).filter((c) => c.id !== next?.id && c.id !== next?.seriesId).slice(0, 6) : [];
   return (
     <div className="player end">
+      <div className="end-back"><IconButton icon="back" label="Back" onClick={close} /></div>
       <div className="end-inner">
         <p className="meta"><Icon name="check" size={16} /> Finished</p>
         <h1>{p.title}</h1>
         {p.subtitle && <p className="meta">{p.subtitle}</p>}
-        {playNext && next && (
-          <section className="panel up-next">
+        {next && (
+          <section className="panel up-next" aria-label="Up next">
             <span className="episode-art"><Art src={next.wide ?? next.poster} width={500} label={next.title} /></span>
             <div>
-              <p className="meta">Up next{waiting && ` in ${seconds} s`}</p>
-              <h2>{next.title}</h2>
-              <p className="meta">{facts(next.seriesTitle, episodeCode(next), runtime(next.duration))}</p>
+              <p className="meta" role="timer">{waiting ? `Starts in ${seconds} s` : 'Up next'}</p>
+              <h2>{next.seriesTitle && similar ? next.seriesTitle : next.title}</h2>
+              <p className="meta">{next.seriesTitle && similar ? facts(episodeCode(next), next.title, runtime(next.duration)) : facts(next.seriesTitle, episodeCode(next), next.type === 'Movie' && next.year, runtime(next.duration))}</p>
+              {similar && <p className="why"><Spark />{p.subtitle ? `No episodes left. This show is like ${p.title}` : `Like ${p.title}`}</p>}
               <div className="actions">
-                <button type="button" className="primary" autoFocus onClick={playNext}><Icon name="play" fill size={18} />Play now</button>
-                {waiting && <button type="button" className="secondary" onClick={() => setWaiting(false)}>Cancel</button>}
+                <button type="button" className="primary" autoFocus onClick={go}><Icon name="play" fill size={18} />Play now</button>
+                {waiting && <button type="button" className="secondary" onClick={() => setWaiting(false)}>Don't start</button>}
               </div>
             </div>
           </section>
@@ -295,7 +310,6 @@ function EndScreen({ p, nextId, playNext, close }: { p: Playback; nextId: string
           close();
           open(c);
         }} />)}</div></>}
-        <button type="button" className="secondary" onClick={close}>Close</button>
       </div>
     </div>
   );

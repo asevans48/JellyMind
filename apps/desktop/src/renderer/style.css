@@ -118,6 +118,9 @@ select.pill { appearance: none; }
 .card-text { display: grid; padding-top: 10px; }
 .card-text strong, .tile-text strong { font-size: 14px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-text .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.spark { display: inline-block; vertical-align: -2px; margin-right: 8px; color: var(--violet); }
+.hero-why.ai { color: var(--violet); }
 .why { font-size: 12px; color: var(--violet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .no-art { display: grid; place-items: center; width: 100%; height: 100%; padding: 12px; text-align: center; color: var(--dim); font-size: 14px; }
 .bar { position: absolute; inset: auto 0 0; height: 4px; background: rgb(255 255 255 / 0.22); overflow: hidden; }
@@ -232,6 +235,7 @@ select.pill { appearance: none; }
 .tracks button[aria-checked='true'] { color: var(--text); }
 .tick { width: 16px; color: var(--teal); }
 .end { background: var(--bg); overflow: auto; }
+.end-back { position: fixed; z-index: 1; top: 44px; left: var(--margin); }
 .end-inner { max-width: 1120px; margin: 0 auto; padding: 88px var(--margin) 60px; display: grid; gap: 18px; justify-items: start; }
 .end-inner .grid { width: 100%; }
 .end-inner > .meta { display: flex; gap: 6px; align-items: center; }

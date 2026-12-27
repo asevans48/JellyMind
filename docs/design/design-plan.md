@@ -223,7 +223,9 @@ collections, so they appear without special handling, with a small "Smart" tag.
 | Other actions | Start over · Mark as watched · Remove from row. Remove clears the resume position, with an Undo toast |
 | Staleness | After 30 days untouched a card moves to the end of the row. After 90 days it leaves home but stays under My list → In progress |
 | Size | Up to twelve cards. The row is hidden when empty |
-| At the credits | When playback reaches the outro segment, the title is marked finished and the end screen offers More like this |
+| At the credits | When playback reaches the outro segment, the title is marked finished |
+| When a movie is over | The end screen shows a similar movie, not yet watched, and starts it after 10 seconds. Back leaves, at any time |
+| When an episode is over | The same with the next episode. After the last one, with the first unwatched episode of a similar show. In a playlist, with the next title in it |
 | By prompt | "What was I watching", "finish that movie", "resume" |
 
 Continue watching is the sibling row for shows. Its cards show the next episode ("S2 E5"), and
