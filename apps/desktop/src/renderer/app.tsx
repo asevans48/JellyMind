@@ -8,6 +8,7 @@ import { Icon } from './icons.tsx';
 import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, ThemePage, TitlePage, TypePage } from './pages.tsx';
 import { Player } from './player.tsx';
 import { PromptPanel, Results } from './prompt.tsx';
+import { useVoice, VoiceButton } from './voice.tsx';
 import { StoreContext, type PlayRequest, type Store, type View } from './store.tsx';
 
 export function App() {
@@ -39,6 +40,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const [text, setText] = useState('');
   const [enter, setEnter] = useState(0);
   const [asking, setAsking] = useState(false);
+  const [hears, setHears] = useState(false);
   const prompt = useRef<HTMLInputElement>(null);
   const place = places.at(-1) ?? { view: { name: 'home' }, scroll: 0 };
   const { view } = place;
@@ -59,6 +61,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   }, [toast]);
   useEffect(() => {
     void refresh();
+    void api.index().then((i) => setHears(i.hears), () => {});
     const learn = () => void api.home().then((home) => home && setParts(home), () => {});
     // Recommended rows appear as soon as movies and shows have been learned.
     let usable = false;
@@ -67,6 +70,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
       api.onIndex((i) => {
         if (i.usable && !usable) learn();
         usable = i.usable;
+        setHears(i.hears);
       }),
     ];
     return () => off.forEach((f) => f());
@@ -105,6 +109,15 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
   }, [playing, text, places.length, back]);
+
+  useEffect(() => {
+    if (!text) setEnter(0);
+  }, [text]);
+  // Speaking is as deliberate as pressing Enter.
+  const voice = useVoice((said) => {
+    setText(said);
+    setEnter((n) => n + 1);
+  }, toast, hears && !playing);
 
   const store = useMemo((): Store | undefined => {
     if (!library) return undefined;
@@ -187,9 +200,10 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           <div className="prompt-box">
           <label className="prompt">
             <Icon name="spark" size={18} />
-            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask for anything to watch" aria-label="Search"
+            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder={voice.state === 'listening' ? 'Listening…' : voice.state === 'reading' ? 'One moment…' : 'Ask for anything to watch'} aria-label="Search"
               onFocus={() => setAsking(true)} onBlur={() => setAsking(false)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && setEnter((n) => n + 1)} spellCheck={false} />
-            {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : <kbd>/</kbd>}
+            {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : voice.state === 'off' && <kbd>/</kbd>}
+            {hears && <VoiceButton voice={voice} />}
           </label>
           {asking && !words && <PromptPanel use={(t) => {
             setText(t);
@@ -209,7 +223,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           ))}
         </div>
       </div>
-      {playing && <Player request={playing} close={closePlayer} />}
+      {playing && <Player request={playing} close={closePlayer} hears={hears} />}
     </StoreContext.Provider>
   );
 

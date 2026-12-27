@@ -7,12 +7,12 @@ import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 const root = join(import.meta.dirname, '..');
 
 /** Starts the built app with its own empty data folder, away from the user's settings and keychain. */
-export async function launch(env: Record<string, string>, data = mkdtempSync(join(tmpdir(), 'jellymind-app-'))): Promise<{ app: ElectronApplication; page: Page; data: string; problems: string[] }> {
+export async function launch(env: Record<string, string>, data = mkdtempSync(join(tmpdir(), 'jellymind-app-')), flags: string[] = []): Promise<{ app: ElectronApplication; page: Page; data: string; problems: string[] }> {
   if (!existsSync(join(root, 'dist/main.js'))) throw new Error('Build the app first: node apps/desktop/build.ts');
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !k.startsWith('JELLYMIND_') && k !== 'ELECTRON_RUN_AS_NODE')) as Record<string, string>;
   const app = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron') as string,
-    args: [root, '--use-mock-keychain'], env: { ...clean, ...env, JELLYMIND_DATA_DIR: data },
+    args: [root, '--use-mock-keychain', ...flags], env: { ...clean, ...env, JELLYMIND_DATA_DIR: data },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(15_000);

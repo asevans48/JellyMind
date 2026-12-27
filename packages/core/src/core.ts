@@ -1,6 +1,7 @@
-import { embedQuery, type AiProvider, type Embedder } from '@jellymind/ai';
+import { embedQuery, type AiProvider, type Embedder, type Recogniser } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
 import type { QueryPlan } from '@jellymind/contracts';
+import { correct } from './hearing.ts';
 import { planPrompt, readPrompt, type Reading, type Vocabulary } from './prompt.ts';
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
 import { TitleIndex, toStored } from './text.ts';
@@ -12,6 +13,7 @@ export interface CoreOptions {
   /** Best first. None means full text only. */
   embedders: readonly Embedder[];
   llm?: AiProvider | undefined;
+  recogniser?: Recogniser | undefined;
   wordsWeight?: number;
   onStatus?: (status: IndexStatus) => void;
   /** Themes were found again or got better names. */
@@ -27,6 +29,8 @@ export interface IndexStatus {
   /** In order of preference. */
   embedders: { name: string; done: number; working: boolean }[];
   llm: boolean;
+  /** Speech can be turned into text. */
+  hears: boolean;
   /** Movies and series are covered, so meaning, similar titles and recommendations work. */
   usable: boolean;
 }
@@ -63,6 +67,7 @@ export class Core {
   readonly #store: SearchStore;
   readonly #embedders: readonly Embedder[];
   readonly llm: AiProvider | undefined;
+  readonly #recogniser: Recogniser | undefined;
   readonly #wordsWeight: number;
   readonly #onStatus: ((status: IndexStatus) => void) | undefined;
   #items = new Map<string, IndexItem>();
@@ -85,6 +90,7 @@ export class Core {
     this.#store = o.store;
     this.#embedders = o.embedders;
     this.llm = o.llm;
+    this.#recogniser = o.recogniser;
     this.#wordsWeight = o.wordsWeight ?? WORDS_WEIGHT;
     this.#onStatus = o.onStatus;
     this.#onThemes = o.onThemes;
@@ -120,7 +126,7 @@ export class Core {
 
   status(): IndexStatus {
     return {
-      items: this.#items.size, llm: this.llm !== undefined, usable: this.#ready().length > 0,
+      items: this.#items.size, llm: this.llm !== undefined, hears: this.#recogniser !== undefined, usable: this.#ready().length > 0,
       embedders: this.#embedders.map((e) => ({
         name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0, working: this.#working.has(e.fingerprint),
       })),
@@ -311,6 +317,13 @@ export class Core {
   /** What a prompt means, without a language model. `lists` are the viewer's own, by name. */
   read(text: string, lists: readonly string[] = []): Reading {
     return readPrompt(text, this.#vocabulary(lists));
+  }
+  /** What was said, with names from the library put right. Empty when nothing was. */
+  async hear(audio: Float32Array, visible?: Visible, signal?: AbortSignal): Promise<string> {
+    if (!this.#recogniser) throw new Error('There is no speech model');
+    const text = await this.#recogniser.transcribe(audio, signal);
+    const titles = visible ? new TitleIndex([...this.#items.values()].filter((i) => i.type !== 'Episode' && visible.has(i.id))) : this.titles;
+    return correct(text, { titles, people: this.people });
   }
   /** What the language model makes of it. Undefined without one, or when it fails. */
   async plan(text: string, lists: readonly string[] = [], signal?: AbortSignal): Promise<QueryPlan | undefined> {

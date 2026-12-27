@@ -1,10 +1,10 @@
 /**
  * Drives the built app against the mock server.
- *   node test/e2e.ts [signed-in|read-only|endings|remote|all] [screenshot folder]
+ *   node test/e2e.ts [signed-in|read-only|endings|remote|voice|all] [screenshot folder]
  * The parts share nothing, so they can run at the same time.
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { MockJellyfin } from '@jellymind/jellyfin-mock';
@@ -12,7 +12,7 @@ import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
 const [, , part = 'all', shots] = process.argv;
-assert(['signed-in', 'read-only', 'endings', 'remote', 'all'].includes(part));
+assert(['signed-in', 'read-only', 'endings', 'remote', 'voice', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
 let { app, page, data, problems } = await launch({});
@@ -404,6 +404,57 @@ try {
     } finally {
       server.kill();
     }
+    all.push(...problems);
+  }
+  if (process.platform === 'darwin' && (part === 'voice' || part === 'all')) {
+    // A made-up voice stands in for the microphone.
+    const speak = async (text: string) => {
+      const file = join(data, `${text.replaceAll(' ', '-')}.wav`);
+      execFileSync('say', ['-v', 'Samantha', '-o', file, '--file-format=WAVE', '--data-format=LEI16@48000', `[[slnc 400]] ${text} [[slnc 4000]]`]);
+      await app.close();
+      ({ app, page, problems } = await launch({}, data, ['--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${file}%noloop`,
+        // Its sound process may not read files otherwise.
+        '--disable-features=AudioServiceSandbox,AudioServiceOutOfProcess']));
+      const address = page.getByLabel('Server address');
+      await page.locator('.hero h1').or(address).first().waitFor();
+      if (await address.isVisible()) await connectReadOnly();
+      await page.locator('.hero h1').waitFor();
+      await button('Speak').waitFor({ timeout: 40_000 });
+    };
+    await step('a spoken request starts a movie', async () => {
+      await speak('play night ferry');
+      await button('Speak').click();
+      await button('Stop listening').waitFor();
+      await shot('listening');
+      await page.locator('.player-top strong', { hasText: 'Night Ferry' }).waitFor({ timeout: 20_000 });
+      await moving(page);
+    });
+    await step('a spoken description finds something', async () => {
+      await speak('unwatched drama under two hours');
+      await page.keyboard.press('v');
+      await button('Remove Unwatched').waitFor({ timeout: 20_000 });
+      await button('Remove Drama').waitFor();
+      await button('Remove Under 2 hours').waitFor();
+    });
+    await step('the player takes spoken commands', async () => {
+      await speak('go forward two minutes');
+      await tab('Movies');
+      await page.locator('.grid .card-main', { hasText: 'Low Tide' }).click();
+      await page.locator('.hero').getByRole('button', { name: /^(Play|Resume)$/ }).click();
+      await moving(page);
+      const from = await secondsShown();
+      await page.keyboard.press('v');
+      await page.locator('.heard', { hasText: 'Listening' }).waitFor();
+      assert(await page.evaluate(() => document.querySelector('video')?.muted), 'the film kept talking');
+      await page.locator('.heard', { hasText: '120 seconds forward' }).waitFor({ timeout: 20_000 });
+      await moving(page);
+      assert((await secondsShown()) >= from + 119);
+      assert(!(await page.evaluate(() => document.querySelector('video')?.muted)));
+      await page.keyboard.press('v');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
+      assert.equal(await page.locator('.player').count(), 1, 'Escape closed the player and not only the microphone');
+    });
     all.push(...problems);
   }
   assert.deepEqual(all, [], 'the window reported errors');

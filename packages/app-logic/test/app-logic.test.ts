@@ -1,7 +1,7 @@
 import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, homeRows, readControl, runtime, search, settle, tasteOf, withOverlay,
+  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, homeRows, Listening, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -182,4 +182,22 @@ describe('what the app understood', () => {
     expect(differs(plan({}, { semanticQuery: 'a heist' }), plan({}, { semanticQuery: 'heists' }))).toBe(false);
     expect(differs(plan({}), plan({ genres: ['Crime'] }))).toBe(true);
   });
+});
+
+describe('listening', () => {
+  const piece = (loud: number) => Float32Array.from({ length: 1600 }, (_, i) => loud * Math.sin(i / 5));
+  const run = (all: number[]) => {
+    const l = new Listening();
+    const at = all.findIndex((loud) => l.add(piece(loud)).done);
+    return { at, heard: l.heardAnything, bytes: l.pcm().length };
+  };
+  const times = (n: number, x: number) => Array.from({ length: n }, () => x);
+  it('ends a moment after the last word, not in a short pause', () => {
+    expect(run([...times(5, 0), ...times(10, 0.3), ...times(6, 0), ...times(10, 0.3), ...times(30, 0)])).toEqual({ at: 42, heard: true, bytes: 43 * 3200 });
+  });
+  it('gives up when nobody speaks, also in a noisy room', () => {
+    expect(run(times(100, 0))).toMatchObject({ at: 59, heard: false });
+    expect(run(times(100, 0.012))).toMatchObject({ at: 59, heard: false });
+  });
+  it('does not listen for ever', () => expect(run(times(300, 0.3))).toMatchObject({ at: 199, heard: true }));
 });

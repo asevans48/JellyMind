@@ -1,8 +1,11 @@
-import { existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BUILT_IN } from '../src/index.ts';
+import { BUILT_IN, fromPcm, SPEECH_BUILT_IN } from '../src/index.ts';
 import { LocalEmbedder } from '../src/local.ts';
+import { LocalRecogniser } from '../src/speech-local.ts';
 
 const folder = join(import.meta.dirname, '../../../models', BUILT_IN.name);
 
@@ -30,5 +33,23 @@ describe.skipIf(!existsSync(folder))('the built-in model (needs `pnpm model`)', 
     // Far longer than the model reads.
     expect((await e.embed(['space '.repeat(5000)], 'document'))[0]).toHaveLength(BUILT_IN.dimensions);
     await e.close();
+  });
+});
+
+const speech = join(import.meta.dirname, '../../../models', SPEECH_BUILT_IN.name);
+describe.skipIf(!existsSync(speech))('the built-in speech model (needs `pnpm model`)', () => {
+  it('stays quiet for silence, and stops by itself on a sound that is not speech', async () => {
+    const r = await LocalRecogniser.open(speech, SPEECH_BUILT_IN);
+    expect(await r.transcribe(new Float32Array(16_000))).toBe('');
+    expect((await r.transcribe(Float32Array.from({ length: 32_000 }, (_, i) => 0.3 * Math.sin(i / 10)))).length).toBeLessThan(120);
+    await r.close();
+  });
+  it.skipIf(process.platform !== 'darwin')('writes down a spoken sentence', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'jellymind-say-')), 'a.wav');
+    execFileSync('say', ['-v', 'Samantha', '-o', file, '--file-format=WAVE', '--data-format=LEI16@16000', 'Something funny for tonight']);
+    const wav = readFileSync(file);
+    const r = await LocalRecogniser.open(speech, SPEECH_BUILT_IN);
+    expect((await r.transcribe(fromPcm(wav.subarray(wav.indexOf('data') + 8)))).toLowerCase()).toContain('something funny for tonight');
+    await r.close();
   });
 });

@@ -47,3 +47,44 @@ export const LOCAL_MODELS = {
 
 /** The one built into the app. Changing it re-indexes the library. */
 export const BUILT_IN: LocalModel = LOCAL_MODELS['embeddinggemma-300m'];
+
+/** Moonshine models, which take sound as it is and write English. */
+export interface SpeechModel {
+  name: string;
+  repository: string;
+  revision: string;
+  licence: string;
+  encoder: string;
+  decoder: string;
+  layers: number;
+  heads: number;
+  headSize: number;
+  files: Record<string, string>;
+}
+const TOKENIZER = {
+  'tokenizer.json': '7b913404bdd039af4756783218af4440bc07fb7d6d8258d677e34f95b3ec416f',
+  'tokenizer_config.json': 'edaee394565d428ea98a663ae7209cdcfeefc5585c42d7a570ff7c986df2cd15',
+};
+const PARTS = { encoder: 'onnx/encoder_model_quantized.onnx', decoder: 'onnx/decoder_model_merged_quantized.onnx' };
+/** Compared in evals/voice.ts; results in docs/PLAN.md, section 6.7. */
+export const SPEECH_MODELS = {
+  'moonshine-base': {
+    name: 'moonshine-base', repository: 'onnx-community/moonshine-base-ONNX', revision: 'b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad', licence: 'MIT',
+    ...PARTS, layers: 8, heads: 8, headSize: 52,
+    files: {
+      ...TOKENIZER,
+      'onnx/encoder_model_quantized.onnx': '1dd9ab0a7f987113d30affcba5a068d11c8f90fa0223caa3e491ade431ad9751',
+      'onnx/decoder_model_merged_quantized.onnx': 'cc9f3cd6698a369c6008b41aa60aa3fb3322e7f03c9bdf19d8e6b7200afca4f3',
+    },
+  },
+  'moonshine-tiny': {
+    name: 'moonshine-tiny', repository: 'onnx-community/moonshine-tiny-ONNX', revision: 'a6da1241cd305dcd64eab1edbd615f2bb9aabb95', licence: 'MIT',
+    ...PARTS, layers: 6, heads: 8, headSize: 36,
+    files: {
+      ...TOKENIZER,
+      'onnx/encoder_model_quantized.onnx': 'c6fc4b7bc5af75c0591fd157a1f3829b533d18e9769a888fd95a62e470dd4f4a',
+      'onnx/decoder_model_merged_quantized.onnx': 'eed87831c3a6103534aae7d47a5d485025c659a1323901513961c39fe8a1a367',
+    },
+  },
+} as const satisfies Record<string, SpeechModel>;
+export const SPEECH_BUILT_IN: SpeechModel = SPEECH_MODELS['moonshine-base'];

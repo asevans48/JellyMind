@@ -44,10 +44,16 @@ export class TitleIndex {
     }));
   }
 
+  get names(): string[] {
+    return this.#entries.map((e) => e.item.title);
+  }
+
   /** 1 is the exact name, 0.9 and up a clear prefix, 0.5 a plausible slip. */
   find(text: string, options: { limit?: number; atLeast?: number; keep?: (i: IndexItem) => boolean } = {}): { item: IndexItem; score: number }[] {
     const wanted = key(text);
     if (!wanted) return [];
+    // "Final Destination" and "The Final Destination" are two films.
+    const typed = plain(text);
     const grams = trigrams(wanted);
     const size = [...grams.values()].reduce((a, b) => a + b, 0);
     const score = (k: Entry['keys'][number]) => {
@@ -64,7 +70,7 @@ export class TitleIndex {
       .filter((e) => options.keep?.(e.item) ?? true)
       .map((e) => ({ item: e.item, score: Math.max(0, ...e.keys.map(score)) }))
       .filter((x) => x.score >= (options.atLeast ?? 0.5))
-      .toSorted((a, b) => b.score - a.score || (b.item.rating ?? 0) - (a.item.rating ?? 0))
+      .toSorted((a, b) => b.score - a.score || Number(plain(b.item.title) === typed) - Number(plain(a.item.title) === typed) || (b.item.rating ?? 0) - (a.item.rating ?? 0))
       .slice(0, options.limit ?? 10);
   }
 }

@@ -26,7 +26,7 @@ const GENRE_WORDS: Record<string, string[]> = {
   Mystery: ['mysteries'], Western: ['westerns'], Documentary: ['documentaries', 'docs'], Animation: ['animated', 'cartoon', 'cartoons'],
   Family: ['kids movies', 'kids movie', 'family friendly'], Crime: ['crimes'], Music: ['musical', 'musicals'], War: ['war movies', 'war movie'],
 };
-const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an': 1, 'a': 1 };
+const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an': 1, 'a': 1, thirty: 30, forty: 40, 'forty five': 45, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, 'a hundred': 100, 'one hundred': 100 };
 const DECADES: Record<string, number> = { twenties: 1920, thirties: 1930, forties: 1940, fifties: 1950, sixties: 1960, seventies: 1970, eighties: 1980, nineties: 1990 };
 /** What is left when everything else was understood. Alone they mean nothing. */
 const FILLER = new Set(
@@ -68,7 +68,7 @@ export function readPrompt(text: string, vocabulary: Vocabulary, now = new Date(
     take(/ (?:unwatched|unseen|not watched|new to me)(?= )/, () => (filters.unwatchedOnly = true)));
 
   // Times
-  void (take(/ (?:that(?:'s| is| are) )?(?:under|less than|shorter than|no more than|at most|within|up to|max) (\d+|an?|one|two|three|four)(?: and a half)? ?(hours?|hrs?|h|minutes?|mins?|m)( and a half)?(?= )/, (m) => {
+  void (take(/ (?:that(?:'s| is| are) )?(?:under|less than|shorter than|no more than|at most|within|up to|max) (\d+|a hundred|one hundred|an?|one|two|three|four|thirty|forty five|forty|fifty|sixty|seventy|eighty|ninety)(?: and a half)? ?(hours?|hrs?|h|minutes?|mins?|m)( and a half)?(?= )/, (m) => {
     const n = NUMBERS[m[1] as string] ?? Number(m[1]);
     filters.maxRuntimeMinutes = m[2]?.startsWith('h') ? n * 60 + (m[0].includes(' and a half') ? 30 : 0) : n;
   }) || take(/ short (?=(?:movies?|films?|ones?|something) )/, () => (filters.maxRuntimeMinutes = 95)));

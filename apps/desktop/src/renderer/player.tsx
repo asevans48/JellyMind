@@ -5,13 +5,14 @@ import { api, message } from './bridge.ts';
 import { Art, IconButton, Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { useStore, type PlayRequest } from './store.tsx';
+import { useVoice, VoiceButton } from './voice.tsx';
 
 const hevc = document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.B0"') !== '';
 
 /** One load of the video. Converted video cannot be searched, so moving starts another run. */
 interface Run { n: number; from: number; direct: boolean; audio: number; subtitle: number | undefined }
 
-export function Player({ request, close }: { request: PlayRequest; close(): void }) {
+export function Player({ request, close, hears }: { request: PlayRequest; close(): void; hears: boolean }) {
   const [playback, setPlayback] = useState<Playback>();
   const [problem, setProblem] = useState('');
   const { id, fromStart } = request;
@@ -29,10 +30,10 @@ export function Player({ request, close }: { request: PlayRequest; close(): void
   }, [id, fromStart]);
   if (problem) return <div className="player"><div className="player-message"><p role="alert">{problem}</p><button type="button" className="secondary" onClick={close}>Back</button></div></div>;
   if (!playback) return <div className="player"><div className="player-message"><span className="spinner" /></div></div>;
-  return <Screen key={playback.key} p={playback} request={request} close={close} />;
+  return <Screen key={playback.key} p={playback} request={request} close={close} hears={hears} />;
 }
 
-function Screen({ p, request, close }: { p: Playback; request: PlayRequest; close(): void }) {
+function Screen({ p, request, close, hears }: { p: Playback; request: PlayRequest; close(): void; hears: boolean }) {
   const { play } = useStore();
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -198,10 +199,20 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
   };
   const answered = useRef<ReturnType<typeof setTimeout>>(undefined);
   const tell = (text: string) => {
-    setHeard(obey(text));
+    const answer = obey(text);
+    setHeard(answer.startsWith('Try ') ? `Heard “${text}”. ${answer}` : answer);
     clearTimeout(answered.current);
     answered.current = setTimeout(() => setHeard(''), 3000);
   };
+  const voice = useVoice(tell, (problem) => {
+    setHeard(problem);
+    clearTimeout(answered.current);
+    answered.current = setTimeout(() => setHeard(''), 3000);
+  }, hears && !ended);
+  // The film would talk over the viewer.
+  useEffect(() => {
+    if (video.current) video.current.muted = muted || voice.state === 'listening';
+  }, [muted, voice.state]);
   const shown = drag ?? at;
   const inIntro = p.intro && at >= p.intro.start && at < p.intro.end - 1;
   const credits = playNext && at >= (p.creditsAt ?? p.duration - 30);
@@ -250,7 +261,8 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
             }} />
         </form>
       )}
-      {heard && <p className="heard" role="status">{heard}</p>}
+      {voice.state !== 'off' && <p className="heard" role="status">{voice.state === 'listening' ? 'Listening…' : 'One moment…'}</p>}
+      {voice.state === 'off' && heard && <p className="heard" role="status">{heard}</p>}
       <div className="player-side">
         {inIntro && <button type="button" className="secondary" onClick={() => p.intro && seek(p.intro.end)}>Skip intro</button>}
         {credits && <button type="button" className="primary" onClick={playNext}><Icon name="next" size={18} />Next</button>}
@@ -282,6 +294,7 @@ function Screen({ p, request, close }: { p: Playback; request: PlayRequest; clos
               setMuted(false);
             }} />
           <span className="spacer" />
+          {hears && <VoiceButton voice={voice} size={20} />}
           {playNext && <IconButton icon="next" label="Next" onClick={playNext} />}
           <IconButton icon="captions" on={run.subtitle !== undefined} label="Audio and subtitles" onClick={() => setMenu(!menu)} />
           <IconButton icon="full" label="Full screen" onClick={full} />

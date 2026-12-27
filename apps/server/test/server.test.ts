@@ -24,7 +24,7 @@ beforeAll(async () => {
   mock = await new MockJellyfin().start();
   server = await run({
     config: loadConfig({ JELLYMIND_JELLYFIN_URL: mock.url, JELLYMIND_JELLYFIN_API_KEY: MOCK_API_KEY, JELLYMIND_JELLYFIN_USERNAME: 'demo' }),
-    host: '127.0.0.1', port: 0, file: ':memory:', vendor: '', builtIn: async () => new FakeEmbedder(), store: await PostgresStore.open({ db: await pglite() }),
+    host: '127.0.0.1', port: 0, file: ':memory:', vendor: '', builtIn: async () => new FakeEmbedder(), speech: async () => ({ name: 'fake', transcribe: async () => 'Place night fairy.' }), store: await PostgresStore.open({ db: await pglite() }),
   });
   await server.synced;
   await server.core.embedded();
@@ -96,6 +96,16 @@ describe('somebody with parental limits', () => {
     expect(await as(USER_ID)).toContain(id('Night Ferry'));
     expect(await as(CHILD_USER_ID)).not.toContain(id('Night Ferry'));
   });
+});
+
+it('hears, without naming what the caller may not see', async () => {
+  const pcm = new Uint8Array(new Int16Array(16_000).map((_, i) => 9000 * Math.sin(i / 10)).buffer);
+  const said = async (who: string) => {
+    const r = await fetch(`${server.url}/v1/hear`, { method: 'POST', headers: { Authorization: `Bearer ${tokens[who]}` }, body: pcm });
+    return ((await r.json()) as { ok: string }).ok;
+  };
+  expect(await said('demo')).toBe('play Night Ferry');
+  expect(await said('child')).toBe('Place night fairy');
 });
 
 it('turns away everything else', async () => {

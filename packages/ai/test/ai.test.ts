@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { FakeAiProvider, OpenAiCompatibleProvider } from '../src/index.ts';
+import { FakeAiProvider, fromPcm, hasSpeech, OpenAiCompatibleProvider, recogniserFor, toWav, type Recogniser } from '../src/index.ts';
 
 const KEY = 'sk-test-not-real';
 let server: Server;
@@ -18,7 +18,7 @@ beforeEach(async () => {
     let text = '';
     req.on('data', (c) => (text += String(c)));
     req.on('end', () => {
-      seen = { path: req.url, auth: req.headers.authorization, body: text ? JSON.parse(text) : undefined };
+      seen = { path: req.url, auth: req.headers.authorization, body: text ? (text.startsWith('{') ? JSON.parse(text) : { form: text }) : undefined };
       res.writeHead(status, { Location: '/elsewhere' }).end(typeof reply === 'string' ? reply : JSON.stringify(reply));
     });
   });
@@ -105,5 +105,44 @@ describe('FakeAiProvider', () => {
   it('returns canned replies', async () => {
     const fake = new FakeAiProvider({ replies: { u: { year: 1 } } });
     expect(await fake.chatJson({ system: '', user: 'u', name: 's', schema: Shape })).toEqual({ year: 1 });
+  });
+});
+
+describe('speech', () => {
+  const tone = Float32Array.from({ length: 16_000 }, (_, i) => 0.3 * Math.sin(i / 10));
+  const saying = (text: string | Error): Recogniser => ({ name: 'x', transcribe: async () => {
+    if (text instanceof Error) throw text;
+    return text;
+  } });
+  it('sends a sound file and reads the text', async () => {
+    reply = { text: ' Play Night Ferry. ' };
+    const p = new OpenAiCompatibleProvider({ baseUrl: url, apiKey: KEY, stt: { model: 'whisper' } });
+    expect(await p.recogniser?.transcribe(tone)).toBe('Play Night Ferry.');
+    expect(seen.path).toBe('/v1/audio/transcriptions');
+    expect(seen.body?.['form']).toMatch(/name="model"\r\n\r\nwhisper[^]*filename="speech.wav"[^]*RIFF/);
+    expect(new OpenAiCompatibleProvider({ baseUrl: url }).recogniser).toBeUndefined();
+  });
+  it('writes and reads 16-bit samples', () => {
+    const wav = toWav(new Float32Array([0, 0.5, -1, 2]));
+    expect(new TextDecoder('latin1').decode(wav.subarray(0, 4))).toBe('RIFF');
+    expect([...fromPcm(wav.subarray(44))].map((x) => Math.round(x * 100) / 100)).toEqual([0, 0.5, -1, 1]);
+  });
+  it('knows silence and clicks from speech', () => {
+    expect(hasSpeech(tone)).toBe(true);
+    expect(hasSpeech(new Float32Array(16_000))).toBe(false);
+    expect(hasSpeech(Float32Array.from({ length: 16_000 }, (_, i) => (i < 200 ? 0.9 : 0)))).toBe(false);
+  });
+  it('falls back to the built-in model, loads it once, and only when needed', async () => {
+    let loaded = 0;
+    const local = async () => {
+      loaded++;
+      return saying('local');
+    };
+    expect(await recogniserFor(saying('server'), local)?.transcribe(tone)).toBe('server');
+    expect(loaded).toBe(0);
+    const failing = recogniserFor(saying(new Error('down')), local);
+    expect([await failing?.transcribe(tone), await failing?.transcribe(tone), loaded]).toEqual(['local', 'local', 1]);
+    expect(await failing?.transcribe(new Float32Array(16_000))).toBe('');
+    expect(recogniserFor(undefined, undefined)).toBeUndefined();
   });
 });

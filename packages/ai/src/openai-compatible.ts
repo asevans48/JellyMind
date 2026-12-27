@@ -1,11 +1,13 @@
 import type { AiConfig } from '@jellymind/contracts';
 import { z } from 'zod';
+import { LONGEST_SECONDS, SAMPLE_RATE, toWav, type Recogniser } from './speech.ts';
 import { AiError, type AiProvider, type ChatJsonRequest } from './provider.ts';
 
 const ModelsReply = z.object({ data: z.array(z.object({ id: z.string() })) });
 const EmbeddingsReply = z.object({
   data: z.array(z.object({ index: z.number().int(), embedding: z.array(z.number()) })),
 });
+const SpeechReply = z.object({ text: z.string() });
 const ChatReply = z.object({
   choices: z
     .array(z.object({ finish_reason: z.string().nullish(), message: z.object({ content: z.string().nullish() }) }))
@@ -34,10 +36,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
         // A redirect could carry the key to another host.
         redirect: 'error',
         headers: {
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          // A form writes its own type, with the mark between its parts.
+          ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
           ...(this.#config.apiKey ? { Authorization: `Bearer ${this.#config.apiKey}` } : {}),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       reply = response.ok ? await response.json() : undefined;
@@ -75,6 +78,22 @@ export class OpenAiCompatibleProvider implements AiProvider {
       throw new AiError('bad-reply', `/embeddings returned a vector that is not ${size} long`);
     }
     return vectors.map((v) => v.embedding);
+  }
+
+  /** Undefined when no speech model is named. */
+  get recogniser(): Recogniser | undefined {
+    const { stt } = this.#config;
+    if (!stt) return undefined;
+    return {
+      name: `server:${stt.model}`,
+      transcribe: async (audio, signal) => {
+        const form = new FormData();
+        form.set('model', stt.model);
+        form.set('response_format', 'json');
+        form.set('file', new Blob([toWav(audio.slice(0, LONGEST_SECONDS * SAMPLE_RATE))], { type: 'audio/wav' }), 'speech.wav');
+        return (await this.#call('/audio/transcriptions', SpeechReply, form, signal)).text.trim();
+      },
+    };
   }
 
   async chatJson<T>(request: ChatJsonRequest<T>): Promise<T> {

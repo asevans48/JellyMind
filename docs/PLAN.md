@@ -454,14 +454,17 @@ Planner implementation: the planner sits behind an interface with two providers.
 
 ### 4.6 Speech
 
-Core exposes `POST /v1/stt` and proxies to a configured provider, so clients never hold keys. First
-provider: any OpenAI-compatible `/v1/audio/transcriptions` endpoint, which covers self-hosted
-Whisper servers and hosted APIs. The default is the owner's AI server, once a speech-to-text
-model has been added to it. Mobile can use the platform's on-device recogniser instead.
+Speech is read by a small model built in to JellyMind: Moonshine base (MIT, about 67 MB, English only). It
+runs on the CPU, and the sound never leaves the machine. With `JELLYMIND_STT_MODEL` set, the owner's AI server
+is asked first through `/v1/audio/transcriptions`, and the built-in model takes over when that fails. Mobile
+can use the platform's on-device recogniser instead.
 
-Titles and names are where speech recognition fails. Two mitigations: bias the recogniser with a
-short vocabulary hint drawn from the library, and correct the transcript against the fuzzy title
-index before planning.
+- The microphone is open only while listening. A tap on the button or V listens until the speaker stops;
+  holding V listens until it is let go; Escape cancels. A film is muted meanwhile.
+- Titles and names are where speech recognition fails. What was heard is compared by sound with the
+  titles and people in the library, after words such as "play", "something like" and "movies with".
+  Anything that reads as a description is left alone.
+- On a shared server, only titles the caller may see are used to correct what was heard.
 
 ### 4.7 Core API
 
@@ -470,6 +473,7 @@ index before planning.
 | `GET /health` | Whether it is running. The only route without a sign-in |
 | `GET /v1/status` | How much is indexed, which embedders are in use, whether there is a language model |
 | `POST /v1/read` | A prompt read by the rules, at once |
+| `POST /v1/hear` | Speech to text: 16-bit samples at 16 kHz, up to 4 MB |
 | `POST /v1/plan` | A prompt read by the language model, in seconds |
 | `POST /v1/find` | Carries out a plan |
 | `GET /v1/similar?id=` | Similar titles |
@@ -477,7 +481,7 @@ index before planning.
 
 Every answer is `{ "ok": ... }` or `{ "problem": "..." }`. Send `Authorization: Bearer <Jellyfin token>`.
 An API key belongs to no user, so it also needs `X-JellyMind-User: <user id>`; with a user's own token
-that header is ignored. Speech-to-text is added in Phase 6.
+that header is ignored.
 
 The server speaks plain HTTP. Outside the home network, put it behind a proxy with TLS, because the
 token is sent with every request.
@@ -514,9 +518,8 @@ proxy on the local network. JellyMind uses it like this:
 - Library text sent for embedding, prompts and audio go to this server and nowhere else, unless
   the owner turns on a provider outside the network.
 - As of 2026-12-26 the server offers three model names (`coder`, `critic`, `fast`) that all
-  point at one chat model. It has no embeddings model and no speech-to-text model. An
-  embeddings model there is optional, since JellyMind has its own. A speech-to-text model is needed
-  before Phase 6.
+  point at one chat model. It has no embeddings model and no speech-to-text model. Both
+  are optional there, since JellyMind has its own.
 - `GET /v1/capabilities` reports which of the three jobs has a model configured, and the app
   hides what is missing: if no embedder is available at all, search falls back to full text only.
 - Tests and CI use a fake AI provider with deterministic embeddings and canned plans, since CI
@@ -737,7 +740,7 @@ Mobile and Fire TV both require Phase 3, since they only work against a remote C
 The eval data comes from the owner's library, so it stays in `.eval/` on this machine and out of git.
 
 Left from Phase 1 for the phase that supplies them: AI themes, match reasons and Not interested (Phase 4), the
-prompt as more than a search box (Phase 5), voice (Phase 6), and trickplay thumbnails. The Who's
+prompt as more than a search box (Phase 5), voice (Phase 6, now built), and trickplay thumbnails. The Who's
 watching screen is skipped: one connection is one viewer.
 
 ### 6.5 Phase 5 results
@@ -769,6 +772,24 @@ watching screen is skipped: one connection is one viewer.
 - Themes, prompts read by the rules and the total count come from the whole library. A theme that is
   mostly hidden from a viewer is left out.
 
+### 6.7 Phase 6 results
+
+Measured with invented titles spoken by the Mac's own voices, which are clearer than real people in a
+living room. `pnpm eval:voice` repeats it. The second set was not used while tuning.
+
+| Spoken | Tuning set | Second set | Second set, uncorrected |
+|---|---|---|---|
+| "Play ..." with an awkward title | 56 of 60 | 53 of 60 | 44 |
+| "Something like ..." | 30 of 30 | 27 of 30 | 19 |
+| "Movies with ..." | 29 of 30 | 26 of 30 | 12 |
+| Conditions, such as "unwatched comedies from the 90s" | 8 of 8 | 8 of 8 | 7 |
+
+- Descriptions are not mistaken for titles: 85 of 85 left alone. Reading a sentence takes about 60 ms.
+- Counts move by one or two between runs, because the voices do.
+- The app test speaks into a stand-in microphone: it starts a movie, finds titles by description, and skips
+  forward in the player.
+- Not tested: real voices, accents, a noisy room, and a speech model on the owner's AI server, which has none.
+
 ## 7. Risks
 
 | Risk | Mitigation |
@@ -778,7 +799,7 @@ watching screen is skipped: one connection is one viewer.
 | Chromium cannot play most of this library | The desktop app converts locally with ffmpeg (section 5). Mobile and Fire TV need their own check in Phases 8 and 9: a device that cannot decode MPEG-2 would need server transcoding, or conversion on the machine running Core. |
 | Jellyfin API changes between versions | Use the official SDK, pin a minimum server version, run read-only tests against the live server, and re-pin the mock's OpenAPI spec when the server is upgraded. |
 | The mock accepts a write the real server would handle differently | The mock validates against the real server's OpenAPI spec. Writes reach a real server only when the owner turns read-only mode off, and the first such run is watched. |
-| The AI server has no embeddings or speech-to-text model yet | Embeddings are built in (section 4.9). Voice waits for a speech-to-text model |
+| The built-in speech model knows only English and was measured with synthetic voices | Try it with real voices. `JELLYMIND_STT_MODEL` moves speech to a larger model on the AI server |
 | Index leaks items a user should not see | Results always pass through Jellyfin with the caller's token. Explicit test with a restricted user. |
 | Reading collections or playlists makes the server write | No such request is sent until its path through the 12.4 source has been reviewed; the type-only query that is already known to be unsafe gets refused by the guard first (section 3.4) |
 | SmartLists is not installed, or changes how it names lists | Nothing depends on the plugin. Its lists are ordinary playlists and collections; only the "Smart" tag would be lost |
@@ -796,7 +817,7 @@ watching screen is skipped: one connection is one viewer.
 | 1 | Which embeddings API, model and dimension? | Settled: a small model built into JellyMind, with offloading to the owner's AI server when it has one (section 4.9) |
 | 2 | Does "same box" mean the desktop machine, the Jellyfin server, or both? | Both: embedded in the desktop app, or Core beside Jellyfin with a DuckDB file |
 | 3 | Is an LLM allowed for prompt understanding, and which one? | Yes, optional. Default: a chat model on the owner's AI server, so prompts stay on the local network. Still open: which of its model names to use. Claude through the Anthropic API is an opt-in alternative |
-| 4 | Which speech-to-text endpoint? | The owner's AI server, `/v1/audio/transcriptions`. Still open: it has no speech-to-text model yet; needed before Phase 6 |
+| 4 | Which speech-to-text endpoint? | Built in (Moonshine base), with the owner's AI server first when `JELLYMIND_STT_MODEL` is set |
 | 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | Fire OS first, Vega second |
 | 6 | Electron or Tauri for desktop? | Electron |
 | 7 | Minimum Jellyfin version? | 12.x only |

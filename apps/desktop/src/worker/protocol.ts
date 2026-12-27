@@ -19,6 +19,8 @@ export interface CoreCalls {
   put(items: IndexItem[]): Promise<number>;
   settle(ids: string[]): Promise<void>;
   read(text: string, lists: string[]): Promise<Reading>;
+  /** 16-bit samples, 16,000 a second. */
+  hear(pcm: Uint8Array): Promise<string>;
   /** A newer call cancels the one before it. */
   plan(text: string, lists: string[]): Promise<QueryPlan | undefined>;
   find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer>;

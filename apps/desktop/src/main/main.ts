@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, safeStorage, session, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { tasteOf } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
@@ -297,6 +297,12 @@ const handlers: Handlers = {
     const { before } = AskOptions.parse(options ?? {});
     return think(core, library, Prompt.parse(text), before);
   },
+  microphone: async () => {
+    if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone'))) {
+      throw new Friendly('JellyMind may not use the microphone. Allow it in System Settings, under Privacy & Security');
+    }
+  },
+  hear: async (pcm) => live().core.hear(z.instanceof(Uint8Array).refine((b) => b.length <= 2_000_000 && b.length % 2 === 0).parse(pcm)),
   similar: async (id) => {
     const { core, library } = live();
     const ids = (await core.similar(Id.parse(id), 14)).map((f) => f.id);
@@ -417,7 +423,10 @@ else {
       const media = connected?.media.base;
       done({ cancel: !(url.startsWith('jm://') || url.startsWith('devtools://') || (media && url.startsWith(`${media}/`))) });
     });
-    session.defaultSession.setPermissionRequestHandler((_, permission, done) => done(permission === 'fullscreen'));
+    session.defaultSession.setPermissionRequestHandler((_, permission, done, details) => {
+      const sound = permission === 'media' && 'mediaTypes' in details && details.mediaTypes?.every((t) => t === 'audio') === true;
+      done(permission === 'fullscreen' || sound);
+    });
     for (const [name, handler] of Object.entries(handlers) as [string, (...a: unknown[]) => Promise<unknown>][]) {
       ipcMain.handle(name, async (event: IpcMainInvokeEvent, ...args) => {
         if (!event.senderFrame?.url.startsWith('jm://app/')) throw new Error('Unknown sender');

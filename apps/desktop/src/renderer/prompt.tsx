@@ -50,7 +50,7 @@ export function PromptPanel({ use }: { use(text: string): void }) {
   );
 }
 
-/** Answers appear as the viewer types. `enter` counts presses of Enter, which start what a command names. */
+/** Answers appear as the viewer types. `enter` counts presses of Enter since the box was empty; they start what a command names. A spoken prompt arrives with its first already counted. */
 export function Results({ words: q, enter }: { words: string; enter: number }) {
   const { library, go, playCard, playList, toast } = useStore();
   const [answer, setAnswer] = useState<{ q: string; found: Answer }>();
@@ -82,7 +82,7 @@ export function Results({ words: q, enter }: { words: string; enter: number }) {
       // Without the index, the plain matches below stay.
     }, () => {});
   };
-  const pressed = useRef(enter);
+  const pressed = useRef(0);
   useEffect(() => {
     const now = enter !== pressed.current;
     pressed.current = enter;
@@ -103,7 +103,7 @@ export function Results({ words: q, enter }: { words: string; enter: number }) {
   }, [library]);
 
   const fresh = answer?.q === q ? answer.found : undefined;
-  const started = useRef(enter);
+  const started = useRef(0);
   useEffect(() => {
     if (!fresh || enter === started.current) return;
     started.current = enter;

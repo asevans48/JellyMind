@@ -64,6 +64,8 @@ export interface IndexView {
   items: number;
   /** Search by meaning and recommendations work. Episodes may still be on their way. */
   usable: boolean;
+  /** Speech can be turned into text. */
+  hears: boolean;
   /** How many of them the model in use has covered. */
   learned: number;
   model?: string;
@@ -96,6 +98,10 @@ export interface Api {
   ask(text: string, options?: { before?: QueryPlan; plan?: QueryPlan }): Promise<Answer>;
   /** The language model's reading, which takes seconds. Undefined when it adds nothing. A newer question cancels it. */
   think(text: string, options?: { before?: QueryPlan }): Promise<Answer | undefined>;
+  /** Asks the system for the microphone, the first time. */
+  microphone(): Promise<void>;
+  /** What was said. 16-bit samples, 16,000 a second. */
+  hear(pcm: Uint8Array): Promise<string>;
   similar(id: string): Promise<Card[]>;
   /** Undefined until the library has been learned. */
   home(): Promise<HomeParts | undefined>;
@@ -116,5 +122,5 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'similar', 'home', 'setHidden', 'index', 'useServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'index', 'useServer', 'after', 'play', 'progress',
 ] as const satisfies readonly (keyof Api)[];

@@ -1,8 +1,9 @@
 /** Holds the search index and the embeddings model, away from the window and the main process. */
 import { mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { embeddersFor, OpenAiCompatibleProvider } from '@jellymind/ai';
+import { embeddersFor, fromPcm, OpenAiCompatibleProvider, recogniserFor } from '@jellymind/ai';
 import { openBuiltIn } from '@jellymind/ai/local';
+import { builtInSpeech } from '@jellymind/ai/speech-local';
 import { Core } from '@jellymind/core';
 import type { SearchStore } from '@jellymind/store';
 import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
@@ -42,7 +43,8 @@ const calls: CoreCalls = {
     opening = (async () => {
       const [store, embedders] = await Promise.all([openStore(o), embeddersFor({ ai, embeddingsSource }, () => openBuiltIn(o.models))]);
       return Core.open({
-        store, embedders, llm: ai?.llm ? new OpenAiCompatibleProvider(ai) : undefined, onStatus: (status) => send({ status }),
+        store, embedders, llm: ai?.llm ? new OpenAiCompatibleProvider(ai) : undefined, 
+        recogniser: recogniserFor(ai && new OpenAiCompatibleProvider(ai).recogniser, builtInSpeech(o.models)), onStatus: (status) => send({ status }),
         onThemes: () => send({ themes: true }),
       });
     })();
@@ -51,6 +53,7 @@ const calls: CoreCalls = {
   put: async (items) => (await live()).put(items),
   settle: async (ids) => (await live()).settle(ids),
   read: async (text, lists) => (await live()).read(text, lists),
+  hear: async (pcm) => (await live()).hear(fromPcm(pcm)),
   plan: async (text, lists) => {
     thinking.abort();
     thinking = new AbortController();

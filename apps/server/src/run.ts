@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname } from 'node:path';
-import { embeddersFor, OpenAiCompatibleProvider, type Embedder } from '@jellymind/ai';
+import { embeddersFor, OpenAiCompatibleProvider, recogniserFor, type Embedder, type Recogniser } from '@jellymind/ai';
 import type { AppConfig } from '@jellymind/contracts';
 import { Core } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
@@ -20,6 +20,7 @@ export interface RunOptions {
   file: string;
   vendor: string;
   builtIn: () => Promise<Embedder | undefined>;
+  speech?: (() => Promise<Recogniser | undefined>) | undefined;
   /** Instead of the store the settings describe. */
   store?: SearchStore;
   log?: (line: string) => void;
@@ -62,7 +63,8 @@ export async function run(options: RunOptions): Promise<Running> {
   await client.connect();
   const store = options.store ?? (await openStore(options));
   const embedders = await embeddersFor(config, options.builtIn);
-  const core = await Core.open({ store, embedders, llm: config.ai?.llm ? new OpenAiCompatibleProvider(config.ai) : undefined });
+  const ai = config.ai && new OpenAiCompatibleProvider(config.ai);
+  const core = await Core.open({ store, embedders, llm: config.ai?.llm ? ai : undefined, recogniser: recogniserFor(ai?.recogniser, options.speech) });
   const viewers = new Viewers(lookupIn(config));
 
   const closed = new AbortController();

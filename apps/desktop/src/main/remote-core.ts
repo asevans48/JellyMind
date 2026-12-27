@@ -27,7 +27,7 @@ export class RemoteCore implements Index {
 
   async #ask<T>(method: 'GET' | 'POST', route: string, body?: unknown, signal?: AbortSignal, wait = 15_000): Promise<T> {
     const response = await fetch(`${this.#url}/v1/${route}`, {
-      method, headers: this.#headers, redirect: 'error', ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      method, headers: this.#headers, redirect: 'error', ...(body === undefined ? {} : { body: body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body) }),
       signal: AbortSignal.any([this.#closed.signal, AbortSignal.timeout(wait), ...(signal ? [signal] : [])]),
     });
     const reply = (await response.json().catch(() => ({}))) as { ok?: T; problem?: string };
@@ -63,6 +63,7 @@ export class RemoteCore implements Index {
   /** The server follows Jellyfin by itself. */
   async sync(): Promise<void> {}
   read = (text: string, lists: string[]): Promise<Reading> => this.#ask('POST', 'read', { text, lists });
+  hear = (pcm: Uint8Array): Promise<string> => this.#ask('POST', 'hear', pcm, undefined, 60_000);
   plan = (text: string, lists: string[]): Promise<QueryPlan | undefined> => {
     this.#thinking.abort();
     this.#thinking = new AbortController();

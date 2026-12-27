@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { fromPcm } from '@jellymind/ai';
 import { QueryPlanSchema } from '@jellymind/contracts';
 import type { Core } from '@jellymind/core';
 import { z } from 'zod';
@@ -21,16 +22,22 @@ class Refused extends Error {
   }
 }
 
-async function bodyOf(req: IncomingMessage): Promise<unknown> {
+async function bytesOf(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MOST_BYTES) throw new Refused(413, 'Too large');
-    chunks.push(c as Buffer);
+    // Read on without keeping it: a caller cut off while sending never sees the answer. Not for ever, though.
+    if (size > 4 * MOST_BYTES) break;
+    if (size <= MOST_BYTES) chunks.push(c as Buffer);
   }
+  if (size > MOST_BYTES) throw new Refused(413, 'Too large');
+  return Buffer.concat(chunks);
+}
+async function bodyOf(req: IncomingMessage): Promise<unknown> {
+  const bytes = await bytesOf(req);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(bytes.toString('utf8'));
   } catch {
     throw new Refused(400, 'Not JSON');
   }
@@ -39,12 +46,17 @@ async function bodyOf(req: IncomingMessage): Promise<unknown> {
 /** `Bearer <token>`, or the header Jellyfin's own apps send. */
 const tokenOf = (header = ''): string | undefined => /^Bearer (\S+)$/i.exec(header)?.[1] ?? /^MediaBrowser .*\bToken="([^"]+)"/i.exec(header)?.[1];
 
-interface Call { core: Core; viewer: Viewer; url: URL; body: () => Promise<unknown>; signal: AbortSignal }
+interface Call { core: Core; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
 const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
   'GET /v1/status': async ({ core }) => core.status(),
   'POST /v1/read': async ({ core, body }) => {
     const { text, lists } = Prompt.parse(await body());
     return core.read(text, lists);
+  },
+  // The sound itself: 16-bit samples, 16,000 a second.
+  'POST /v1/hear': async ({ core, viewer: { visible }, bytes, signal }) => {
+    if (!core.status().hears) throw new Refused(501, 'This server has no speech model');
+    return core.hear(fromPcm(await bytes()), visible, signal);
   },
   'POST /v1/plan': async ({ core, body, signal }) => {
     const { text, lists } = Prompt.parse(await body());
@@ -81,7 +93,7 @@ export function createApi(ready: () => Core | undefined, viewers: Viewers): Serv
     if (!handler) throw new Refused(404, 'No such route');
     const core = ready();
     if (!core) throw new Refused(503, 'The index is still opening');
-    return handler({ core, viewer, url, body: () => bodyOf(req), signal });
+    return handler({ core, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
   };
   const server = createServer((req, res) => {
     const gone = new AbortController();
