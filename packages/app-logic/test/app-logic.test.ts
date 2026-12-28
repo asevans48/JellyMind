@@ -1,7 +1,7 @@
 import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  chipsOf, cleanGenres, clock, genresInTags, CueReader, differs, filterCards, finishRow, historyOf, homeRows, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
+  chipsOf, cleanGenres, clock, genresInTags, CueReader, differs, facetsOf, filterCards, finishRow, historyOf, homeRows, letterOf, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -29,13 +29,40 @@ describe('filters', () => {
   ];
   it('combines genres', () => expect(ids(filterCards(cards, { genres: ['Sci-fi', 'Comedy'] }))).toEqual(['a']));
   it('leaves out titles with no year or runtime when filtering by them', () => {
-    expect(ids(filterCards(cards, { decade: 1990 }))).toEqual(['a']);
-    expect(ids(filterCards(cards, { maxMinutes: 100 }))).toEqual(['a']);
+    expect(ids(filterCards(cards, { decades: [1990] }))).toEqual(['a']);
+    expect(ids(filterCards(cards, { runtimes: [90] }))).toEqual(['a']);
   });
-  it('hides watched titles', () => expect(ids(filterCards(cards, { unwatched: true }))).toEqual(['a', 'c']));
+  it('hides watched titles', () => expect(ids(filterCards(cards, { watched: false }))).toEqual(['a', 'c']));
   it('sorts titles without their article', () => {
     const list = [card('1', { title: 'The Zoo' }), card('2', { title: 'Apple' }), card('3', { title: 'A Bee' })];
     expect(ids(filterCards(list, { sort: 'title' }))).toEqual(['2', '3', '1']);
+    expect(ids(filterCards(list, { sort: 'title', descending: true }))).toEqual(['1', '3', '2']);
+  });
+  it('sorts both ways, with what is not known last either way', () => {
+    const list = [card('none'), card('low', { rating: 4, duration: 60 }), card('high', { rating: 9, duration: 90 }), card('also', { rating: 4, duration: 30 })];
+    expect(ids(filterCards(list, { sort: 'rating' }))).toEqual(['high', 'also', 'low', 'none']);
+    expect(ids(filterCards(list, { sort: 'rating', descending: false }))).toEqual(['also', 'low', 'high', 'none']);
+    expect(ids(filterCards(list, { sort: 'runtime' }))).toEqual(['also', 'low', 'high', 'none']);
+    expect(ids(filterCards(list, { sort: 'runtime', descending: true }))).toEqual(['high', 'low', 'also', 'none']);
+  });
+  it('puts a rating in the range that ends with it', () => {
+    const rated = (r: number | null) => ids(filterCards([0.4, 1, 1.1, 2, 7, 7.1, 8, 10].map((n) => card(String(n), { rating: n })).concat(card('none')), { ratings: [r] }));
+    expect(rated(1)).toEqual(['0.4', '1']);
+    expect(rated(2)).toEqual(['1.1', '2']);
+    expect(rated(8)).toEqual(['7.1', '8']);
+    expect(rated(10)).toEqual(['10']);
+    expect(rated(null)).toEqual(['none']);
+  });
+  it('files titles under a letter, and the rest together', () => {
+    expect(['The Matrix', 'Éclair', '12 Monkeys', 'A Bee', '…And Justice'].map((title) => letterOf(card('x', { title })))).toEqual(['M', 'E', '#', 'B', '#']);
+  });
+  it('takes any of several values, and counts what each would show beside the other filters', () => {
+    const f = { decades: [1990, null], watched: false };
+    expect(ids(filterCards(cards, f))).toEqual(['a', 'c']);
+    const facets = facetsOf(cards, f);
+    expect(facets.decades).toEqual([{ value: 2000, count: 0 }, { value: 1990, count: 1 }, { value: null, count: 1 }]);
+    expect(facets.genres).toEqual([{ value: 'Comedy', count: 2 }, { value: 'Sci-fi', count: 1 }]);
+    expect(facets.watched).toEqual([{ value: false, count: 2 }, { value: true, count: 0 }]);
   });
 });
 

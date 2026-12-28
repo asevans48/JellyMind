@@ -1,39 +1,95 @@
 import { facts } from './format.ts';
 import type { Card, HomeParts, Library, Row, LaterItem } from './types.ts';
 
+/** `null` stands for titles where it is not known. Several values of one kind mean any of them. */
 export interface Filters {
   type?: 'Movie' | 'Series' | undefined;
+  /** Titles that have all of them. */
   genres?: string[];
-  unwatched?: boolean;
-  decade?: number | undefined;
-  maxMinutes?: number | undefined;
-  minRating?: number | undefined;
+  watched?: boolean | undefined;
+  /** "A" to "Z", and "#" for everything else. */
+  letters?: string[];
+  decades?: (number | null)[];
+  /** 1 is a rating from 0 to 1, 2 is above 1 and up to 2, and so on to 10. */
+  ratings?: (number | null)[];
+  /** The upper end of each range in RUNTIMES. */
+  runtimes?: (number | null)[];
   sort?: Sort;
+  /** Without it, the direction that suits the sort. */
+  descending?: boolean | undefined;
 }
-export type Sort = 'title' | 'newest' | 'rating' | 'year' | 'shortest';
+export type Sort = 'title' | 'added' | 'rating' | 'year' | 'runtime';
+/** Best and newest come first; names and lengths go up. */
+export const DESCENDS: Record<Sort, boolean> = { title: false, added: true, rating: true, year: true, runtime: false };
 
 const name = (c: Card) => c.title.replace(/^(the|a|an)\s+/i, '').toLowerCase();
-const ORDER: Record<Sort, (a: Card, b: Card) => number> = {
-  title: (a, b) => name(a).localeCompare(name(b), undefined, { numeric: true }),
-  newest: (a, b) => (b.added ?? '').localeCompare(a.added ?? ''),
-  rating: (a, b) => (b.rating ?? 0) - (a.rating ?? 0),
-  year: (a, b) => (b.year ?? 0) - (a.year ?? 0),
-  shortest: (a, b) => (a.duration ?? Infinity) - (b.duration ?? Infinity),
+const byName = (a: Card, b: Card) => name(a).localeCompare(name(b), undefined, { numeric: true });
+const VALUE: Record<Exclude<Sort, 'title'>, (c: Card) => number | undefined> = {
+  added: (c) => (c.added ? Date.parse(c.added) : undefined), rating: (c) => c.rating, year: (c) => c.year, runtime: (c) => c.duration,
 };
-export const sortCards = (cards: readonly Card[], by: Sort): Card[] => cards.toSorted(ORDER[by]);
+/** Titles with nothing to sort by come last either way, and equal ones go by name. */
+export function sortCards(cards: readonly Card[], by: Sort, descending = DESCENDS[by]): Card[] {
+  const way = descending ? -1 : 1;
+  if (by === 'title') return cards.toSorted((a, b) => way * byName(a, b));
+  const value = VALUE[by];
+  return cards.toSorted((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined) || byName(a, b);
+    return way * (x - y) || byName(a, b);
+  });
+}
 
-/** Several genres mean titles that have all of them. */
+/** Minutes. Each range is above the one before it and up to this. */
+export const RUNTIMES = [60, 90, 120, 150, Infinity];
+/** Where a title is filed. By the name it is sorted under, so "The Matrix" is at M. */
+export const letterOf = (c: Card): string => /^[a-z]/.exec(plain(name(c)))?.[0].toUpperCase() ?? '#';
+const decadeOf = (c: Card) => (c.year ? Math.floor(c.year / 10) * 10 : null);
+const ratingOf = (c: Card) => (c.rating === undefined ? null : Math.min(10, Math.max(1, Math.ceil(c.rating))));
+const runtimeOf = (c: Card) => (c.duration ? (RUNTIMES.find((m) => (c.duration ?? 0) <= m * 60) ?? null) : null);
+
+const among = <T>(wanted: readonly T[] | undefined, value: T) => !wanted?.length || wanted.includes(value);
 export function filterCards(cards: readonly Card[], f: Filters): Card[] {
   const kept = cards.filter(
     (c) =>
       (!f.type || c.type === f.type) &&
       (f.genres ?? []).every((g) => c.genres.includes(g)) &&
-      (!f.unwatched || !c.played) &&
-      (f.decade === undefined || (c.year !== undefined && Math.floor(c.year / 10) * 10 === f.decade)) &&
-      (f.maxMinutes === undefined || (c.duration !== undefined && c.duration <= f.maxMinutes * 60)) &&
-      (f.minRating === undefined || (c.rating ?? 0) >= f.minRating),
+      (f.watched === undefined || c.played === f.watched) &&
+      among(f.letters, letterOf(c)) && among(f.decades, decadeOf(c)) && among(f.ratings, ratingOf(c)) && among(f.runtimes, runtimeOf(c)),
   );
-  return f.sort ? sortCards(kept, f.sort) : kept;
+  return f.sort ? sortCards(kept, f.sort, f.descending) : kept;
+}
+
+export interface Facet<T> { value: T; count: number }
+export interface Facets {
+  watched: Facet<boolean>[];
+  letters: Facet<string>[];
+  genres: Facet<string>[];
+  decades: Facet<number | null>[];
+  ratings: Facet<number | null>[];
+  runtimes: Facet<number | null>[];
+}
+/**
+ * Every value found in `cards`, with how many titles choosing it would show beside the other
+ * filters. Values that would show none stay, with 0, so the list does not jump about.
+ */
+export function facetsOf(cards: readonly Card[], f: Filters): Facets {
+  const count = <T>(without: Filters, valuesOf: (c: Card) => readonly T[], order: (a: T, b: T) => number): Facet<T>[] => {
+    const counts = new Map<T, number>(cards.flatMap(valuesOf).map((v) => [v, 0]));
+    for (const c of filterCards(cards, without)) for (const v of valuesOf(c)) counts.set(v, (counts.get(v) ?? 0) + 1);
+    return [...counts].map(([value, n]) => ({ value, count: n })).toSorted((a, b) => order(a.value, b.value));
+  };
+  // What is not known goes last.
+  const down = (a: number | null, b: number | null) => (b ?? -1) - (a ?? -1);
+  const up = (a: number | null, b: number | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a - b);
+  const plainly = { ...f, sort: undefined } as Filters;
+  return {
+    watched: count({ ...plainly, watched: undefined }, (c) => [c.played], (a, b) => Number(a) - Number(b)),
+    letters: count({ ...plainly, letters: [] }, (c) => [letterOf(c)], (a, b) => (a < b ? -1 : 1)),
+    genres: count(plainly, (c) => c.genres, (a, b) => a.localeCompare(b)),
+    decades: count({ ...plainly, decades: [] }, (c) => [decadeOf(c)], down),
+    ratings: count({ ...plainly, ratings: [] }, (c) => [ratingOf(c)], down),
+    runtimes: count({ ...plainly, runtimes: [] }, (c) => [runtimeOf(c)], up),
+  };
 }
 
 export function genreList(cards: readonly Card[]): { name: string; count: number; art: string[] }[] {
@@ -184,11 +240,11 @@ export function homeRows(library: Library, now: number, parts: HomeParts = NOTHI
     ...(i === 0 && favourites.length ? { reason: 'Your most-watched genre' } : {}),
   }));
   const more: Row[] = [
-    { id: 'new-movies', title: 'Recently added movies', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Movie'), 'newest') },
+    { id: 'new-movies', title: 'Recently added movies', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Movie'), 'added') },
     ...started.slice(0, 1).map(({ l, cards, seen }): Row => ({
       id: `collection:${l.id}`, title: `Next in ${l.title}`, reason: `You watched ${seen.length} of ${cards.length}`, shape: 'poster', cards: cards.filter((c) => !c.played),
     })),
-    { id: 'new-shows', title: 'Recently added shows', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Series'), 'newest') },
+    { id: 'new-shows', title: 'Recently added shows', shape: 'poster', cards: sortCards(titles.filter((c) => c.type === 'Series'), 'added') },
     Object.keys(parts.fit).length
       ? { id: 'gems', title: 'Hidden gems', reason: 'Well rated, not watched, close to your taste', shape: 'poster', cards: best.filter((c) => (c.rating ?? 0) >= 7) }
       : { id: 'rated', title: 'Well rated, not watched', shape: 'poster', cards: sortCards(unwatched.filter((c) => (c.rating ?? 0) >= 7), 'rating') },

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  episodeCode, facts, filterCards, genreList, historyOf, homeRows, left, progress, related, runtime,
-  type Card, type Filters, type HistoryFilters, type Sort,
+  episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, left, progress, related, runtime,
+  DESCENDS, type Card, type Filters, type HistoryFilters, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
@@ -60,7 +60,7 @@ export function ThemePage({ id }: { id: string }) {
   return (
     <main className="page">
       <Heading title={found?.name ?? 'This theme is gone'} sub={found && (found.description ?? 'Grouped by JellyMind from your library')} back={back} />
-      {found && <Browse cards={library.titles.filter((c) => inside.has(c.id))} fixed={{}} kinds />}
+      {found && <Browse page={`theme:${id}`} cards={library.titles.filter((c) => inside.has(c.id))} kinds />}
     </main>
   );
 }
@@ -103,38 +103,105 @@ function Choice({ label, value, options, onChange }: { label: string; value: num
     </select>
   );
 }
-const SORTS: [Sort, string][] = [['title', 'Title'], ['newest', 'Recently added'], ['rating', 'Rating'], ['year', 'Newest release'], ['shortest', 'Shortest']];
+const SORTS: Record<Sort, { label: string; up: string; down: string }> = {
+  title: { label: 'Title', up: 'A to Z', down: 'Z to A' }, added: { label: 'Date added', up: 'Oldest first', down: 'Newest first' },
+  rating: { label: 'Rating', up: 'Lowest first', down: 'Highest first' }, year: { label: 'Release year', up: 'Oldest first', down: 'Newest first' },
+  runtime: { label: 'Runtime', up: 'Shortest first', down: 'Longest first' },
+};
+const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+const RUNTIME_LABELS: Record<number, string> = { 60: '1 hour or less', 90: '1 to 1½ hours', 120: '1½ to 2 hours', 150: '2 to 2½ hours', Infinity: 'Over 2½ hours' };
+/** Ratings have one decimal, so "7.1 – 8" is everything above 7 and up to 8. */
+const ratingLabel = (r: number | null) => (r === null ? 'Not rated' : r === 1 ? '0 – 1' : `${r - 1}.1 – ${r}`);
 
-function Browse({ cards, fixed, kinds }: { cards: Card[]; fixed: Filters; kinds: boolean }) {
-  const [f, setF] = useState<Filters>({ sort: fixed.genres ? 'rating' : 'title' });
-  const [kind, setKind] = useState<Kind>('all');
-  const set = (change: Filters) => setF({ ...f, ...change });
-  const decades = [...new Set(cards.flatMap((c) => (c.year ? [Math.floor(c.year / 10) * 10] : [])))].toSorted((a, b) => b - a);
-  const shown = filterCards(cards, { ...f, ...(kind === 'all' ? {} : { type: kind }), ...fixed });
+type Group = 'watched' | 'letters' | 'genres' | 'decades' | 'ratings' | 'runtimes';
+const NO_FILTERS: Pick<Filters, Group> = { watched: undefined, letters: [], genres: [], decades: [], ratings: [], runtimes: [] };
+const sizeOf = (f: Filters, g: Group): number => (g === 'watched' ? Number(f.watched !== undefined) : (f[g]?.length ?? 0));
+const toggled = <T,>(list: readonly T[] | undefined, value: T): T[] => (list?.includes(value) ? list.filter((v) => v !== value) : [...(list ?? []), value]);
+
+function FilterGroup({ title, count, start = true, children }: { title: string; count: number; start?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(start || count > 0);
   return (
-    <>
-      <div className="filters">
-        {kinds && <Segmented<Kind> label="Type" options={KINDS} value={kind} onChange={setKind} />}
-        <button type="button" className={f.unwatched ? 'pill on' : 'pill'} aria-pressed={!!f.unwatched} onClick={() => set({ unwatched: !f.unwatched })}>
-          {f.unwatched && <Icon name="check" size={14} />}Unwatched
-        </button>
-        <Choice label="Decade" value={f.decade} options={decades.map((d) => [d, `${d}s`])} onChange={(decade) => set({ decade })} />
-        <Choice label="Runtime" value={f.maxMinutes} options={[[95, 'Under 95 min'], [120, 'Under 2 hours'], [150, 'Under 2½ hours']]} onChange={(maxMinutes) => set({ maxMinutes })} />
-        <Choice label="Rating" value={f.minRating} options={[[8, '8 and up'], [7, '7 and up'], [6, '6 and up']]} onChange={(minRating) => set({ minRating })} />
-        <span className="spacer" />
-        <select aria-label="Sort" className="pill" value={f.sort} onChange={(e) => set({ sort: e.target.value as Sort })}>
-          {SORTS.map(([v, text]) => <option key={v} value={v}>Sort: {text}</option>)}
-        </select>
+    <section>
+      <button type="button" className="filter-head" aria-expanded={open} onClick={() => setOpen(!open)}>{title}{count > 0 && <span className="meta">{count}</span>}<span className="spacer" /><Icon name={open ? 'down' : 'right'} size={14} /></button>
+      {open && <div role="group" aria-label={title}>{children}</div>}
+    </section>
+  );
+}
+const Option = ({ label, count, on, onClick }: { label: string; count: number; on: boolean; onClick(): void }) => (
+  <button type="button" role="checkbox" className="option" aria-label={label} aria-checked={on} disabled={!count && !on} onClick={onClick}>
+    <span className="box">{on && <Icon name="check" size={12} />}</span>{label}<span className="spacer" /><span className="meta">{count}</span>
+  </button>
+);
+
+function Sidebar({ cards, f, set, without }: { cards: Card[]; f: Filters; set(change: Filters): void; without: readonly string[] }) {
+  const all = useMemo(() => facetsOf(cards, f), [cards, f]);
+  const letters = new Map(all.letters.map((l) => [l.value, l.count]));
+  const genres = all.genres.filter((g) => !without.includes(g.value));
+  const any = (Object.keys(NO_FILTERS) as Group[]).some((g) => sizeOf(f, g));
+  const options = (g: 'decades' | 'ratings' | 'runtimes', label: (v: number | null) => string) => all[g].map(({ value, count }) => (
+    <Option key={String(value)} label={label(value)} count={count} on={f[g]?.includes(value) ?? false} onClick={() => set({ [g]: toggled(f[g], value) })} />
+  ));
+  return (
+    <aside className="sidebar" aria-label="Filters">
+      <header><h2>Filters</h2><span className="spacer" />{any && <button type="button" className="text-button" onClick={() => set(NO_FILTERS)}>Clear all</button>}</header>
+      {(all.watched.length > 1 || f.watched !== undefined) && <FilterGroup title="Watched" count={sizeOf(f, 'watched')}>
+        {all.watched.map(({ value, count }) => <Option key={String(value)} label={value ? 'Watched' : 'Not watched'} count={count} on={f.watched === value} onClick={() => set({ watched: f.watched === value ? undefined : value })} />)}
+      </FilterGroup>}
+      <FilterGroup title="Title" count={sizeOf(f, 'letters')}>
+        <div className="letters">
+          {LETTERS.map((l) => {
+            const on = f.letters?.includes(l) ?? false;
+            return <button type="button" role="checkbox" key={l} aria-label={l === '#' ? 'Numbers and signs' : l} aria-checked={on} disabled={!letters.get(l) && !on} title={`${letters.get(l) ?? 0} titles`} onClick={() => set({ letters: toggled(f.letters, l) })}>{l}</button>;
+          })}
+        </div>
+      </FilterGroup>
+      {all.decades.length > 1 && <FilterGroup title="Year" count={sizeOf(f, 'decades')}>{options('decades', (d) => (d === null ? 'Not known' : `${d}s`))}</FilterGroup>}
+      {all.ratings.length > 1 && <FilterGroup title="Rating" count={sizeOf(f, 'ratings')}>{options('ratings', ratingLabel)}</FilterGroup>}
+      {all.runtimes.length > 1 && <FilterGroup title="Runtime" count={sizeOf(f, 'runtimes')}>{options('runtimes', (r) => (r === null ? 'Not known' : (RUNTIME_LABELS[r] ?? '')))}</FilterGroup>}
+      {genres.length > 1 && (
+        <FilterGroup title="Genre" count={sizeOf(f, 'genres')} start={false}>
+          {genres.map(({ value, count }) => <Option key={value} label={value} count={count} on={f.genres?.includes(value) ?? false} onClick={() => set({ genres: toggled(f.genres, value) })} />)}
+        </FilterGroup>
+      )}
+    </aside>
+  );
+}
+
+/** What was chosen on each page, so that it is still there on the way back from a title. */
+const remembered = new Map<string, { f: Filters; kind: Kind }>();
+/** Titles with a sidebar of filters. `genres` are those that every title here has. */
+function Browse({ page, cards, kinds, genres = [] }: { page: string; cards: Card[]; kinds: boolean; genres?: readonly string[] }) {
+  const [{ f, kind }, setState] = useState<{ f: Filters; kind: Kind }>(() => remembered.get(page) ?? { f: { sort: genres.length ? 'rating' : 'title' }, kind: 'all' });
+  useEffect(() => void remembered.set(page, { f, kind }), [page, f, kind]);
+  const set = (change: Filters) => setState({ kind, f: { ...f, ...change } });
+  const ofKind = useMemo(() => (kind === 'all' ? cards : cards.filter((c) => c.type === kind)), [cards, kind]);
+  const shown = useMemo(() => filterCards(ofKind, f), [ofKind, f]);
+  const sort = f.sort ?? 'title';
+  const down = f.descending ?? DESCENDS[sort];
+  const way = SORTS[sort][down ? 'down' : 'up'];
+  return (
+    <div className="browse">
+      <Sidebar cards={ofKind} f={f} set={set} without={genres} />
+      <div>
+        <div className="filters">
+          {kinds && <Segmented<Kind> label="Type" options={KINDS} value={kind} onChange={(k) => setState({ f, kind: k })} />}
+          <p className="meta" aria-live="polite">{shown.length} {shown.length === 1 ? 'title' : 'titles'}</p>
+          <span className="spacer" />
+          <select aria-label="Sort" className="pill" value={sort} onChange={(e) => set({ sort: e.target.value as Sort, descending: undefined })}>
+            {Object.entries(SORTS).map(([v, { label }]) => <option key={v} value={v}>Sort: {label}</option>)}
+          </select>
+          <button type="button" className="pill" aria-label={`${way}. Turn the order around`} onClick={() => set({ descending: !down })}><span className={down ? 'way down' : 'way'}><Icon name="up" size={14} /></span>{way}</button>
+        </div>
+        <Grid cards={shown} empty="No titles match these filters. Try removing one." />
       </div>
-      <p className="meta count" aria-live="polite">{shown.length} {shown.length === 1 ? 'title' : 'titles'}</p>
-      <Grid cards={shown} empty="No titles match these filters. Try removing one." />
-    </>
+    </div>
   );
 }
 
 export function TypePage({ type }: { type: 'Movie' | 'Series' }) {
   const { library } = useStore();
-  return <main className="page"><Heading title={type === 'Movie' ? 'Movies' : 'Shows'} /><Browse cards={library.titles} fixed={{ type }} kinds={false} /></main>;
+  const cards = useMemo(() => library.titles.filter((c) => c.type === type), [library, type]);
+  return <main className="page"><Heading title={type === 'Movie' ? 'Movies' : 'Shows'} /><Browse page={type} cards={cards} kinds={false} /></main>;
 }
 
 export function Genres() {
@@ -187,7 +254,7 @@ export function GenrePage({ genres }: { genres: string[] }) {
   return (
     <main className="page">
       <Heading title={genres.join(' + ')} sub={`${cards.length} ${cards.length === 1 ? 'title' : 'titles'} · ${cards.filter((c) => !c.played).length} unwatched${added ? ` · ${added} added by JellyMind` : ''}`} back={back} />
-      <Browse cards={cards} fixed={{ genres }} kinds />
+      <Browse page={`genre:${genres.join()}`} cards={cards} genres={genres} kinds />
     </main>
   );
 }

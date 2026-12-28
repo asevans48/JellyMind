@@ -746,6 +746,14 @@ A title is listed under Jellyfin's genres and under those JellyMind adds. Nothin
   out of the text for the embeddings model, so nothing is learned again.
 - Not built: adding or removing a genre by hand.
 
+### Browsing
+
+Movies, Shows, genre pages and theme pages have a sidebar: watched, first letter, decade, rating,
+runtime and genre. Several values of one kind mean any of them, except genres, where a title must
+have all. Each value shows how many titles it would leave. Rating ranges end with their upper
+number: 7.0 is in "6.1 – 7". Titles are filed without "The", "A" or "An", as they are sorted. Every
+sort runs both ways, with titles that lack the value last. Choices last until the app closes.
+
 ### Fire TV: what the Vega test app showed
 
 `spikes/vega` ran on Amazon's virtual device (SDK 2.0.15159) against the mock server on

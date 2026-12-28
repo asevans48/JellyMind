@@ -128,6 +128,34 @@ try {
     await page.locator('.page h1', { hasText: ' + ' }).waitFor();
     await shot('genre');
   });
+  await step('movies are filtered in the sidebar, sorted both ways, and stay so on the way back', async () => {
+    await tab('Movies');
+    const names = () => page.locator('.grid .card-text strong').allTextContents();
+    const side = page.getByRole('complementary', { name: 'Filters' });
+    const pick = (name: string) => side.getByRole('checkbox', { name, exact: true }).click();
+    const up = await names();
+    await page.getByRole('button', { name: /^A to Z/ }).click();
+    assert.deepEqual(await names(), up.toReversed());
+    await page.getByLabel('Sort', { exact: true }).selectOption('rating');
+    assert.equal((await names())[0], 'Monolith Nine');
+    await page.getByRole('button', { name: /^Highest first/ }).click();
+    assert.equal((await names())[0], 'Raincheck');
+    await shot('sidebar');
+    await pick('7.1 – 8');
+    await pick('2010s');
+    await pick('N');
+    assert.deepEqual(await names(), ['Night Ferry']);
+    await pick('S');
+    assert.deepEqual(await names(), ['Night Ferry', 'Second Sun']);
+    await shot('sidebar-filtered');
+    await page.locator('.grid .card-main').first().click();
+    await page.locator('.hero h1', { hasText: 'Night Ferry' }).waitFor();
+    await button('Back').click();
+    await page.getByRole('button', { name: /^Lowest first/ }).waitFor();
+    assert.deepEqual(await names(), ['Night Ferry', 'Second Sun']);
+    await button('Clear all').click();
+    assert.equal((await names()).length, up.length);
+  });
   let title = '';
   await step('search, open and save a movie', async () => {
     await tab('Movies');
