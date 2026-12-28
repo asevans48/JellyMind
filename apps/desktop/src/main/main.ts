@@ -208,7 +208,28 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(false) });
   connected?.stop();
   const { databaseUrl, serverUrl } = aiSettings();
-  const changed = (view: IndexView) => send('index', view);
+  let known = 0;
+  let next = 0;
+  let later: NodeJS.Timeout | undefined;
+  /** Shows new genres soon, but does not redraw everything for each title. */
+  const readGenres = () => {
+    const c = connected;
+    const count = c?.core.view().matched ?? 0;
+    if (later || !c || c.library !== library || count === known) return;
+    later = setTimeout(() => {
+      later = undefined;
+      next = Date.now() + 15_000;
+      if (connected !== c) return;
+      c.core.genres().then((matched) => {
+        known = count;
+        if (library.setMatched(matched)) send('library-changed');
+      }, () => {});
+    }, Math.max(0, next - Date.now()));
+  };
+  const changed = (view: IndexView) => {
+    send('index', view);
+    if (view.state === 'ready' || view.state === 'learning') readGenres();
+  };
   // Jellyfin itself is only ever asked through the client that checks each request.
   const other = (server: string) => {
     if (new URL(server).host === new URL(client.baseUrl).host) throw new Friendly('That is the Jellyfin server. A JellyMind server has an address of its own.');
@@ -238,6 +259,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     stop: () => {
       clearTimeout(timer);
       clearTimeout(first);
+      clearTimeout(later);
       clearInterval(clock);
       desk.close();
       unwatch();

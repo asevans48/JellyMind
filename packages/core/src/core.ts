@@ -1,6 +1,7 @@
 import { embedQuery, type AiProvider, type Embedder, type Recogniser } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
 import type { QueryPlan } from '@jellymind/contracts';
+import { keyOf, matchGenres, withMatched, type Matched } from './genres.ts';
 import { correct } from './hearing.ts';
 import { planPrompt, readPrompt, type Reading, type Vocabulary } from './prompt.ts';
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
@@ -33,6 +34,10 @@ export interface IndexStatus {
   hears: boolean;
   /** Movies and series are covered, so meaning, similar titles and recommendations work. */
   usable: boolean;
+  /** Genres JellyMind added. A different number means there is something new to read. */
+  matched: number;
+  /** Titles the language model has matched to genres. Missing without one. */
+  sorted?: { done: number; total: number } | undefined;
 }
 
 /** Why a title was found, strongest first. */
@@ -61,6 +66,8 @@ export type Visible = ReadonlySet<string> | undefined;
 const TITLES: ItemType[] = ['Movie', 'Series'];
 const BATCH = 8;
 const RETRY_MS = 30_000;
+/** Work nobody waits for stays off the language model this long after somebody asked it something. */
+const QUIET_MS = 60_000;
 
 /** Everything JellyMind knows about the library as a whole. Holds nothing about any viewer. */
 export class Core {
@@ -84,6 +91,11 @@ export class Core {
   /** Themes the model could not name, not to be asked again until the next start. */
   readonly #tried = new Set<string>();
   readonly #onThemes: (() => void) | undefined;
+  #matched = new Map<string, Matched>();
+  #sorting: Promise<void> | undefined;
+  /** The background question in progress, which a viewer's question cuts off. */
+  #aside: AbortController | undefined;
+  #quietUntil = 0;
   readonly #stop = new AbortController();
 
   private constructor(o: CoreOptions) {
@@ -102,12 +114,13 @@ export class Core {
     core.#hashes = await core.#store.hashes();
     core.#items = new Map((await core.#store.all()).map((i) => [i.id, i]));
     core.#themes = JSON.parse((await core.#store.getState('themes')) ?? 'null') as ThemeState | null ?? undefined;
+    core.#matched = new Map(Object.entries(JSON.parse((await core.#store.getState('genres')) ?? '{}') as Record<string, Matched>));
     for (const e of core.#embedders) core.#done.set(e.fingerprint, (await core.#store.coverage(e.fingerprint)).done);
     return core;
   }
   async close(): Promise<void> {
     this.#stop.abort();
-    await Promise.allSettled([...this.#working.values(), this.#naming]);
+    await Promise.allSettled([...this.#working.values(), this.#naming, this.#sorting]);
     await this.#store.close();
   }
 
@@ -125,7 +138,10 @@ export class Core {
   }
 
   status(): IndexStatus {
+    const titles = this.llm ? this.#titlesOnly() : [];
     return {
+      matched: [...this.#items.values()].reduce((n, i) => n + (i.matched?.length ?? 0), 0),
+      ...(this.llm ? { sorted: { done: titles.filter((i) => this.#isSorted(i)).length, total: titles.length } } : {}),
       items: this.#items.size, llm: this.llm !== undefined, hears: this.#recogniser !== undefined, usable: this.#ready().length > 0,
       embedders: this.#embedders.map((e) => ({
         name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0, working: this.#working.has(e.fingerprint),
@@ -140,7 +156,7 @@ export class Core {
 
   /** Stores what is new or different. Follow the last batch with `settle`. */
   async put(items: readonly IndexItem[]): Promise<number> {
-    const changed = items.map(toStored).filter((r) => this.#hashes.get(r.item.id) !== r.hash);
+    const changed = items.map((i) => toStored(withMatched(i, this.#matched.get(i.id)))).filter((r) => this.#hashes.get(r.item.id) !== r.hash);
     if (!changed.length) return 0;
     await this.#store.upsert(changed);
     for (const r of changed) {
@@ -159,12 +175,14 @@ export class Core {
     for (const id of gone) {
       this.#items.delete(id);
       this.#hashes.delete(id);
+      this.#matched.delete(id);
     }
     if (gone.length) this.#names = this.#people = this.#genres = undefined;
     await this.#store.finish();
     this.#vectors = undefined;
     this.#report();
     this.#embedAll();
+    this.#sorting ??= this.#sort().catch(() => {}).finally(() => (this.#sorting = undefined));
   }
 
   /** Runs in the background and picks up where it stopped. */
@@ -201,6 +219,70 @@ export class Core {
         });
       }
     }
+  }
+  #titlesOnly(): IndexItem[] {
+    return [...this.#items.values()].filter((i) => i.type !== 'Episode');
+  }
+  #isSorted(i: IndexItem): boolean {
+    return this.#matched.get(i.id)?.key === keyOf(i);
+  }
+  #wait(ms: number): Promise<void> {
+    const { signal } = this.#stop;
+    return new Promise((done) => {
+      if (signal.aborted) return done();
+      const end = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', end);
+        done();
+      };
+      const timer = setTimeout(end, ms);
+      signal.addEventListener('abort', end);
+    });
+  }
+  /** Asks the language model about each title once, one at a time, and picks up where it stopped. */
+  async #sort(): Promise<void> {
+    const { signal } = this.#stop;
+    const skip = new Set<string>();
+    const failed = new Set<string>();
+    let unfinished = 0;
+    while (this.llm && !signal.aborted) {
+      const quiet = this.#quietUntil - Date.now();
+      if (quiet > 0) {
+        await this.#wait(quiet);
+        continue;
+      }
+      const item = this.#titlesOnly().find((i) => !this.#isSorted(i) && !skip.has(i.id));
+      if (!item) break;
+      this.#aside = new AbortController();
+      try {
+        const genres = await matchGenres(item, this.llm, AbortSignal.any([signal, this.#aside.signal]));
+        // It may have changed or gone while the model was thinking.
+        if (this.#items.get(item.id) !== item) continue;
+        this.#matched.set(item.id, { key: keyOf(item), genres });
+        await this.#store.setState('genres', JSON.stringify(Object.fromEntries(this.#matched)));
+        if (genres.length) {
+          await this.put([item]);
+          unfinished++;
+        }
+        this.#report();
+      } catch (e) {
+        if (this.#aside.signal.aborted) continue;
+        // The server may be off for a while. A title that fails twice waits until the library is read again.
+        const again = (e as { kind?: string }).kind !== 'bad-reply' && !failed.has(item.id);
+        (again ? failed : skip).add(item.id);
+        if ((e as { kind?: string }).kind !== 'bad-reply') await this.#wait(RETRY_MS);
+      }
+    }
+    if (unfinished && !signal.aborted) await this.#store.finish();
+  }
+  /** Genres added to titles the viewer may see. */
+  genres(visible?: Visible): Record<string, string[]> {
+    return Object.fromEntries(this.#titlesOnly().flatMap((i) => (i.matched?.length && (visible?.has(i.id) ?? true) ? [[i.id, i.matched]] : [])));
+  }
+
+  /** For tests and tools: resolves once every title has been matched to genres. */
+  async sorted(): Promise<void> {
+    await this.#sorting;
   }
   /** For tests and tools: resolves once nothing is left to embed. */
   async embedded(): Promise<void> {
@@ -327,6 +409,8 @@ export class Core {
   }
   /** What the language model makes of it. Undefined without one, or when it fails. */
   async plan(text: string, lists: readonly string[] = [], signal?: AbortSignal): Promise<QueryPlan | undefined> {
+    this.#quietUntil = Date.now() + QUIET_MS;
+    this.#aside?.abort();
     return this.llm && planPrompt(text, this.llm, this.#vocabulary(lists), signal ? { signal } : {});
   }
 

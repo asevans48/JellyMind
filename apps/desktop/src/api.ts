@@ -78,6 +78,10 @@ export interface IndexView {
   hears: boolean;
   /** How many of them the model in use has covered. */
   learned: number;
+  /** Genres JellyMind added to titles. */
+  matched: number;
+  /** Titles the language model has matched to genres. Missing without one. */
+  sorted?: { done: number; total: number };
   model?: string;
   /** Made where the index is, not on the AI server. */
   builtIn: boolean;

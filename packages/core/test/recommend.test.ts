@@ -84,7 +84,8 @@ describe.skipIf(!existsSync(ftsExtension))('recommendations', () => {
   it('lets a language model name them, and refuses a name that is only a genre', async () => {
     class Namer extends FakeAiProvider {
       names = ['Crime', 'Trouble in orbit', 'Bread and butter', 'Vaults and villains'];
-      override chatJson: FakeAiProvider['chatJson'] = async ({ schema }) => schema.parse({ name: this.names.shift() ?? 'Crime', description: 'Alike.' });
+      override chatJson: FakeAiProvider['chatJson'] = async ({ name, schema }) =>
+        schema.parse(name === 'theme' ? { name: this.names.shift() ?? 'Crime', description: 'Alike.' } : { fits: [] });
     }
     const told = vi.fn();
     const c = await open(new Namer(), told);

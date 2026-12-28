@@ -21,6 +21,7 @@ export interface MockItem {
   ProductionYear?: number;
   Overview?: string;
   Genres?: string[];
+  Tags?: string[];
   CommunityRating?: number;
   People?: { Name: string; Type: string; Role?: string }[];
   DateCreated: string;
@@ -71,6 +72,8 @@ const series = (n: number, name: string, genres: string[], overview: string, epi
 const CAST: Record<string, string[]> = {
   'The Long Orbit': ['Mara Voss', 'Teo Lindqvist'], 'Night Ferry': ['Mara Voss', 'Ivo Harrow'], 'Low Tide': ['Ivo Harrow'], 'Monolith Nine': ['Teo Lindqvist'],
 };
+const TAGS: Record<string, string[]> = { 'Second Sun': ['desert', 'space western'], 'Late Shift': ['petrol station', 'nuclear war'], 'Copper Wire': ['heist', 'neo-noir', 'mystery'] };
+const withTags = (i: MockItem): MockItem => (TAGS[i.Name] ? { ...i, Tags: TAGS[i.Name] ?? [] } : i);
 const withCast = (i: MockItem): MockItem =>
   CAST[i.Name] ? { ...i, People: (CAST[i.Name] ?? []).map((Name) => ({ Name, Type: 'Actor', Role: 'Lead' })) } : i;
 
@@ -95,7 +98,7 @@ export const LIBRARY: readonly MockItem[] = [
   movie(18, 'Raincheck', 2018, 94, ['Romance', 'Comedy'], 6.6, 'A first date, postponed eleven times.'),
   ...series(0x31, 'Hollow Pines', ['Mystery', 'Drama'], 'A ranger reopens an old case.', ['Arrival', 'The Quarry', 'Frost Line']),
   ...series(0x32, 'Signal North', ['Sci-fi'], 'An Arctic station goes quiet.', ['Icebound', 'Static', 'Thaw']),
-].map(withCast);
+].map(withCast).map(withTags);
 
 const byName = (...names: string[]) => names.map((n) => LIBRARY.find((i) => i.Name === n)?.Id ?? '');
 /** What the child may not see: a movie from a collection, one with a shared cast, and a whole series. */

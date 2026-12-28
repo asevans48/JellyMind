@@ -1,4 +1,4 @@
-import { cleanGenres, settle, withOverlay, type Card, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
+import { cleanGenres, genresInTags, settle, withOverlay, type Card, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
 import type { IndexItem } from '@jellymind/core';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import { indexPages, watchable as ofVideos } from '@jellymind/sync';
@@ -28,6 +28,8 @@ export class LibraryService {
   #titles: BaseItemDto[] = [];
   #lists: ListCard[] = [];
   #playlistsAvailable = false;
+  /** Genres from the index, by title. */
+  #matched: Record<string, string[]> = {};
   #libraries: { id: string; type: string | undefined }[] = [];
 
   constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists(), later = new WatchLater()) {
@@ -56,7 +58,7 @@ export class LibraryService {
     for (const lib of this.#watchable()) {
       for (let startIndex = 0; ; ) {
         const page = await this.#client.items({
-          libraryId: lib.id, types: ['Movie', 'Series'], startIndex, limit: PAGE, fields: ['Overview', 'Genres', 'DateCreated'],
+          libraryId: lib.id, types: ['Movie', 'Series'], startIndex, limit: PAGE, fields: ['Overview', 'Genres', 'Tags', 'DateCreated'],
           sortBy: 'SortName',
         });
         titles.push(...this.#keep(page.items));
@@ -108,6 +110,18 @@ export class LibraryService {
   /** Everything worth indexing, in pages. Nothing about the viewer. */
   indexItems(): AsyncGenerator<IndexItem[]> {
     return indexPages(this.#client, this.#libraries, this.#lists.filter((l) => l.kind === 'collection' && !l.local));
+  }
+  /** Takes over the genres that the index matched. Answers whether that changed anything. */
+  setMatched(matched: Record<string, string[]>): boolean {
+    const now = () => this.titles().map((t) => t.genres.join()).join('\n');
+    const before = now();
+    this.#matched = matched;
+    return now() !== before;
+  }
+  #genres(item: BaseItemDto): Pick<Card, 'genres' | 'matched'> {
+    const listed = cleanGenres(item.Genres ?? []);
+    const matched = [...new Set([...genresInTags(item.Tags ?? [], listed), ...(this.#matched[item.Id ?? ''] ?? [])])].filter((g) => !listed.includes(g));
+    return { genres: [...listed, ...matched], ...(matched.length ? { matched } : {}) };
   }
   /** From memory only. */
   known(id: string): Card | undefined {
@@ -189,7 +203,7 @@ export class LibraryService {
       year: item.ProductionYear ?? undefined,
       duration: item.RunTimeTicks ? item.RunTimeTicks / TICKS : undefined,
       rating: item.CommunityRating ? Math.round(item.CommunityRating * 10) / 10 : undefined,
-      genres: cleanGenres(item.Genres ?? []),
+      ...this.#genres(item),
       overview: item.Overview ?? '',
       added: item.DateCreated ?? undefined,
       poster: episode ? seriesCard?.poster : primary ? artUrl(id, 'Primary', primary) : undefined,

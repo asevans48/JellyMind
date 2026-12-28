@@ -732,6 +732,20 @@ each other and of Phase 3.
 
 Mobile and Fire TV both require Phase 3, since they only work against a remote Core.
 
+### Titles under more than one genre
+
+A title is listed under Jellyfin's genres and under those JellyMind adds. Nothing is written to Jellyfin.
+
+- **From tags.** A fixed list of tags that name a genre ("space western", "musical"). Works without a
+  model. On the owner's 396 titles it adds 67 entries on 61 titles.
+- **From the language model.** One question per title, in the background: how strongly does it belong
+  to each genre it lacks? 7 of 10 or more counts. Needs a chat model. About 10 seconds a title on the
+  owner's server, once, kept until the title's entry changes. It stops for a minute whenever the
+  viewer asks something. A plain "which other genres fit?" missed what scoring each genre finds.
+- Added genres carry the spark on the title page, count in search, filters and home rows, and are left
+  out of the text for the embeddings model, so nothing is learned again.
+- Not built: adding or removing a genre by hand.
+
 ### Fire TV: what the Vega test app showed
 
 `spikes/vega` ran on Amazon's virtual device (SDK 2.0.15159) against the mock server on

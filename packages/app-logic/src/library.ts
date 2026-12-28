@@ -1,21 +1,6 @@
 import { facts } from './format.ts';
 import type { Card, HomeParts, Library, Row, LaterItem } from './types.ts';
 
-const GENRE_NAMES: Record<string, string> = {
-  'science fiction': 'Sci-fi', 'sci-fi': 'Sci-fi', scifi: 'Sci-fi', 'sci fi': 'Sci-fi', 'sf': 'Sci-fi',
-  musical: 'Music', documentaries: 'Documentary', romantic: 'Romance',
-};
-
-/** One spelling per genre, and "Sci-Fi & Fantasy" counted as both. */
-export function cleanGenres(raw: readonly string[]): string[] {
-  const names = raw
-    .flatMap((g) => g.split(/\s*[&/|]\s*/))
-    .map((g) => g.trim())
-    .filter(Boolean)
-    .map((g) => GENRE_NAMES[g.toLowerCase()] ?? g);
-  return [...new Set(names)];
-}
-
 export interface Filters {
   type?: 'Movie' | 'Series' | undefined;
   genres?: string[];

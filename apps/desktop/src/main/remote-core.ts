@@ -73,6 +73,7 @@ export class RemoteCore implements Index {
   find = (plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer> => this.#ask('POST', 'find', { plan, ...options });
   home: Index['home'] = (taste): Promise<Home | undefined> => this.#ask('POST', 'home', taste);
   similar = (id: string, limit: number): Promise<Found[]> => this.#ask('GET', `similar?${new URLSearchParams({ id, limit: String(limit) })}`);
+  genres = (): Promise<Record<string, string[]>> => this.#ask('GET', 'genres');
   async close(): Promise<void> {
     clearTimeout(this.#timer);
     this.#closed.abort();

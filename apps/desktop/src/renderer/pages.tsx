@@ -183,9 +183,10 @@ export function Genres() {
 export function GenrePage({ genres }: { genres: string[] }) {
   const { library, back } = useStore();
   const cards = filterCards(library.titles, { genres });
+  const added = cards.filter((c) => genres.some((g) => c.matched?.includes(g))).length;
   return (
     <main className="page">
-      <Heading title={genres.join(' + ')} sub={`${cards.length} titles · ${cards.filter((c) => !c.played).length} unwatched`} back={back} />
+      <Heading title={genres.join(' + ')} sub={`${cards.length} ${cards.length === 1 ? 'title' : 'titles'} · ${cards.filter((c) => !c.played).length} unwatched${added ? ` · ${added} added by JellyMind` : ''}`} back={back} />
       <Browse cards={cards} fixed={{ genres }} kinds />
     </main>
   );
@@ -441,7 +442,7 @@ export function TitlePage({ id }: { id: string }) {
         <div className="hero-text">
           <h1>{card.title}</h1>
           <p className="meta strong">{facts(card.year, card.type === 'Series' ? seasons.filter(Boolean).length > 0 && `${seasons.filter(Boolean).length} ${seasons.filter(Boolean).length === 1 ? 'season' : 'seasons'}` : runtime(card.duration), stars(card), d?.quality.split(' · ')[0])}</p>
-          <p className="chips">{card.genres.map((g) => <button type="button" className="pill" key={g} onClick={() => go({ name: 'genre', genres: [g] })}>{g}</button>)}</p>
+          <p className="chips">{card.genres.map((g) => <button type="button" className="pill" key={g} title={card.matched?.includes(g) ? 'Added by JellyMind' : undefined} onClick={() => go({ name: 'genre', genres: [g] })}>{card.matched?.includes(g) && <Spark />}{g}</button>)}</p>
           <p className="overview">{card.overview}</p>
           {card.position > 0 && <p className="resume-line"><Bar value={progress(card)} /><span className="meta">{runtime(left(card))} left</span></p>}
           {card.type === 'Series' && next && <p className="meta strong">{next.position ? 'Continue' : 'Next up'}: {facts(episodeCode(next), next.title, runtime(next.position ? left(next) : next.duration))}</p>}
@@ -523,6 +524,7 @@ function IndexPanel() {
     <section className="panel">
       <h2>Search</h2>
       <p>{indexLine(index)}</p>
+      {index.sorted && index.sorted.done < index.sorted.total && index.state !== 'failed' && <p className="meta">Matching titles to more genres: {index.sorted.done.toLocaleString()} of {index.sorted.total.toLocaleString()}. This runs once, and waits while you search.</p>}
       {index.server && <p className="meta">The index is on the JellyMind server at {index.server}, which every device can share.</p>}
       {index.problem && <p className="warning">{index.problem}. Search finds titles by name until then.</p>}
       {index.model && <p className="meta">{index.builtIn ? (index.server ? `The model (${index.model}) runs on that server.` : `The model (${index.model}) runs on this computer. Nothing is sent anywhere.`) : `The model (${index.model}) runs on your AI server.`}</p>}

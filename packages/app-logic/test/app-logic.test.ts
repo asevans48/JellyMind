@@ -1,7 +1,7 @@
 import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  chipsOf, cleanGenres, clock, CueReader, differs, filterCards, finishRow, historyOf, homeRows, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
+  chipsOf, cleanGenres, clock, genresInTags, CueReader, differs, filterCards, finishRow, historyOf, homeRows, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -12,6 +12,11 @@ const card = (id: string, over: Partial<Card> = {}): Card => ({
 const ids = (cards: Card[]) => cards.map((c) => c.id);
 const daysAgo = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
 
+it('reads genres from tags, but only where the tag says so', () => {
+  expect(genresInTags(['Space Western', 'desert'], ['Adventure'])).toEqual(['Sci-fi', 'Western']);
+  expect(genresInTags(['dark comedy', 'musical'], ['Comedy'])).toEqual(['Music']);
+  expect(genresInTags(['nuclear war', 'cold war', 'live action and animation', 'alternate history', 'family conflict', 'haunted house', 'star wars'])).toEqual([]);
+});
 it('gives each genre one spelling and splits joined ones', () => {
   expect(cleanGenres(['Science Fiction', 'Sci-Fi & Fantasy', 'Drama'])).toEqual(['Sci-fi', 'Fantasy', 'Drama']);
 });

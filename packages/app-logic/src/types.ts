@@ -8,6 +8,8 @@ export interface Card {
   duration?: number;
   rating?: number;
   genres: string[];
+  /** Those of `genres` that JellyMind added and the server does not list. */
+  matched?: string[];
   overview: string;
   /** ISO dates. */
   added?: string;

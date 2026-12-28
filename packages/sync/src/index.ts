@@ -1,5 +1,5 @@
 /** Reads a Jellyfin library into what the index holds. */
-import { cleanGenres } from '@jellymind/app-logic';
+import { cleanGenres, genresInTags } from '@jellymind/app-logic';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import type { IndexItem } from '@jellymind/store';
 
@@ -13,10 +13,12 @@ function indexItem(i: BaseItemDto, collections: string[]): IndexItem {
   // The leading cast, and everyone who made it.
   const named = [...people.filter((p) => p.Type === 'Actor').slice(0, 12), ...people.filter((p) => p.Type !== 'Actor').slice(0, 8)];
   const names = (list: { Name?: string | null }[] | null | undefined) => (list ?? []).flatMap((x) => x.Name ?? []);
+  const listed = cleanGenres(i.Genres ?? []);
+  const matched = genresInTags(i.Tags ?? [], listed);
   return {
     id: i.Id ?? '', type: i.Type === 'Episode' ? 'Episode' : i.Type === 'Series' ? 'Series' : 'Movie', title: i.Name ?? '',
     originalTitle: i.OriginalTitle && i.OriginalTitle !== i.Name ? i.OriginalTitle : undefined, year: i.ProductionYear ?? undefined,
-    genres: cleanGenres(i.Genres ?? []), tags: i.Tags ?? [], people: [...new Set(names(named))], studios: names(i.Studios),
+    genres: [...listed, ...matched], ...(matched.length ? { matched } : {}), tags: i.Tags ?? [], people: [...new Set(names(named))], studios: names(i.Studios),
     overview: i.Overview ?? '', tagline: i.Taglines?.[0], runtime: i.RunTimeTicks ? i.RunTimeTicks / TICKS : undefined,
     rating: i.CommunityRating ?? undefined, added: i.DateCreated ?? undefined, seriesId: i.SeriesId ?? undefined,
     seriesTitle: i.SeriesName ?? undefined, season: i.ParentIndexNumber ?? undefined, episode: i.IndexNumber ?? undefined, collections,

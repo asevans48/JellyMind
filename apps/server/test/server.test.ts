@@ -87,6 +87,11 @@ describe('somebody with parental limits', () => {
     expect([...hidden].some((h) => everything.includes(h))).toBe(true);
     expect([...hidden].filter((h) => theirs.includes(h))).toEqual([]);
   });
+  it('sees added genres of their own titles only', async () => {
+    const western = { [id('Second Sun')]: ['Western'] };
+    expect(await ok('demo', 'genres')).toEqual({ ...western, [id('Copper Wire')]: ['Mystery'] });
+    expect(await ok('child', 'genres')).toEqual(western);
+  });
   it('cannot ask as somebody else', async () => {
     const { text } = await call('child', 'find', { plan: plan({ lexicalQuery: 'night ferry' }) }, { 'X-JellyMind-User': USER_ID });
     expect(text).not.toContain(id('Night Ferry'));

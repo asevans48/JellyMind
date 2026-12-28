@@ -70,6 +70,7 @@ const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
     const limit = z.coerce.number().int().min(1).max(200).default(14).parse(url.searchParams.get('limit') ?? undefined);
     return core.similar(Id.parse(url.searchParams.get('id')), limit, visible);
   },
+  'GET /v1/genres': async ({ core, viewer: { visible } }) => core.genres(visible),
   'POST /v1/home': async ({ core, viewer: { visible }, body }) => core.home(Taste.parse(await body()), visible),
 };
 

@@ -4,7 +4,7 @@ import type { IndexView } from '../api.ts';
 import type { CoreCalls, OpenOptions, Reply } from '../worker/protocol.ts';
 
 /** The index, wherever it is. */
-export interface Index extends Pick<CoreCalls, 'read' | 'hear' | 'plan' | 'find' | 'home' | 'similar'> {
+export interface Index extends Pick<CoreCalls, 'read' | 'hear' | 'plan' | 'find' | 'home' | 'similar' | 'genres'> {
   readonly thinks: boolean;
   view(): IndexView;
   sync(): Promise<void>;
@@ -20,7 +20,7 @@ export function viewOf(phase: Phase, status: IndexStatus | undefined): IndexView
   const learning = best !== undefined && best.done < items;
   return {
     state: phase === 'open' ? (learning ? 'learning' : 'ready') : phase,
-    items, usable: phase !== 'failed' && (status?.usable ?? false), hears: phase !== 'failed' && (status?.hears ?? false), learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
+    items, matched: status?.matched ?? 0, ...(status?.sorted ? { sorted: status.sorted } : {}), usable: phase !== 'failed' && (status?.usable ?? false), hears: phase !== 'failed' && (status?.hears ?? false), learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
     ...(best ? { model: best.name.replace(/^\w+:/, '').replace(/[@:].*$/, '') } : {}),
   };
 }
@@ -140,6 +140,8 @@ export class CoreHost implements Index {
   }
   home: CoreCalls['home'] = (taste) => this.#ask('home', taste);
   similar: CoreCalls['similar'] = (id, limit) => this.#ask('similar', id, limit);
+
+  genres: CoreCalls['genres'] = () => this.#ask('genres');
 
   close(): Promise<void> {
     this.#closed = true;

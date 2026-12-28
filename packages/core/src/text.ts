@@ -7,9 +7,11 @@ const VERSION = 1;
 /** What the embeddings model reads about a title. The model was chosen with this wording. */
 export function documentText(i: IndexItem): string {
   const people = i.people.slice(0, 6).join(', ');
+  // Only the server's own genres, so a match does not make the title be learned again.
+  const genres = i.genres.filter((g) => !i.matched?.includes(g));
   const kind = i.type === 'Series' ? 'TV series' : i.type === 'Movie' ? 'Movie' : `Episode of ${i.seriesTitle ?? 'a series'}`;
   return [
-    `${i.title}${i.year ? ` (${i.year})` : ''}.`, `${kind}.`, i.genres.length ? `${i.genres.join(', ')}.` : '',
+    `${i.title}${i.year ? ` (${i.year})` : ''}.`, `${kind}.`, genres.length ? `${genres.join(', ')}.` : '',
     i.overview, people ? `With ${people}.` : '',
   ].filter(Boolean).join(' ');
 }

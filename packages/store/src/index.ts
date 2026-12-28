@@ -9,6 +9,8 @@ export interface IndexItem {
   year?: number | undefined;
   /** Cleaned names, one spelling each. */
   genres: string[];
+  /** Those of `genres` that the server does not list: named by a tag, or matched by the language model. */
+  matched?: string[] | undefined;
   tags: string[];
   people: string[];
   studios: string[];

@@ -62,6 +62,7 @@ const calls: CoreCalls = {
   find: async (plan, options) => (await live()).find(plan, options),
   similar: async (id, limit) => (await live()).similar(id, limit),
   home: async (taste) => (await live()).home(taste),
+  genres: async () => (await live()).genres(),
   close: async () => {
     const core = await opening?.catch(() => undefined);
     opening = undefined;

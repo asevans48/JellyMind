@@ -167,6 +167,25 @@ it('shows collections and this user\'s playlists, with the Smart mark taken off 
   ]);
 });
 
+describe('titles under more than one genre', () => {
+  const sun = async (lib: LibraryService) => (await lib.view()).titles.find((t) => t.title === 'Second Sun');
+  it('adds what a tag names to what the server lists', async () => {
+    const lib = await service(true);
+    expect(await sun(lib)).toMatchObject({ genres: ['Sci-fi', 'Adventure', 'Western'], matched: ['Western'] });
+    expect((await lib.view()).titles.find((t) => t.title === 'Late Shift')?.matched).toBeUndefined();
+    const items = [];
+    for await (const page of lib.indexItems()) items.push(...page);
+    expect(items.find((i) => i.title === 'Second Sun')).toMatchObject({ genres: ['Sci-fi', 'Adventure', 'Western'], matched: ['Western'] });
+  });
+  it('adds what the index matched, once', async () => {
+    const lib = await service(true);
+    expect(lib.setMatched({ [id('Second Sun')]: ['Western', 'Drama', 'Sci-fi'] })).toBe(true);
+    expect(await sun(lib)).toMatchObject({ genres: ['Sci-fi', 'Adventure', 'Western', 'Drama'], matched: ['Western', 'Drama'] });
+    expect(lib.setMatched({ [id('Second Sun')]: ['Western', 'Drama'] })).toBe(false);
+    expect(mock.writes).toEqual([]);
+  });
+});
+
 describe('what goes into the index', () => {
   it('is every movie, series and episode, with nothing about the viewer', async () => {
     const lib = await service(true);

@@ -26,6 +26,7 @@ export interface CoreCalls {
   find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer>;
   similar(id: string, limit: number): Promise<Found[]>;
   home(taste: Taste): Promise<Home | undefined>;
+  genres(): Promise<Record<string, string[]>>;
   close(): Promise<void>;
 }
 export interface Request { id: number; call: keyof CoreCalls; args: unknown[] }

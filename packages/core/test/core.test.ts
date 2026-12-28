@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
-import { FakeEmbedder } from '@jellymind/ai';
+import { AiError, FakeAiProvider, FakeEmbedder } from '@jellymind/ai';
 import { DuckDbStore } from '@jellymind/store-duckdb';
 import { describe, expect, it, vi } from 'vitest';
+import { EMPTY_PLAN } from '@jellymind/contracts';
 import { Core, TitleIndex, documentText, type IndexItem } from '../src/index.ts';
 import { ftsExtension, LIBRARY } from './library.ts';
 
@@ -118,6 +119,82 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
     expect(await ask('something like low tide from before 2019', {})).toBeDefined();
     expect((await c.find(c.read('play low tid').plan)).reference).toMatchObject({ id: 'tide' });
     expect(await c.plan('anything')).toBeUndefined();
+    await c.close();
+  });
+});
+
+describe.skipIf(!existsSync(ftsExtension))('genres matched by the language model', () => {
+  /** Finds a Western in Second Sun, and only some of one in The Long Orbit. */
+  class Sorter extends FakeAiProvider {
+    asked: string[] = [];
+    failing = new Map<string, AiError>();
+    hold: Promise<void> | undefined;
+    override chatJson: FakeAiProvider['chatJson'] = async ({ user, name, schema, signal }) => {
+      if (name !== 'genres') throw new AiError('bad-reply', 'not this one');
+      this.asked.push(user);
+      if (this.hold) await Promise.race([this.hold, new Promise((_, no) => signal?.addEventListener('abort', () => no(signal.reason)))]);
+      for (const [title, e] of this.failing) if (user.startsWith(title)) throw e;
+      return schema.parse({ fits: user.startsWith('Second Sun') ? [{ genre: 'Western', score: 8 }, { genre: 'War', score: 5 }] : user.startsWith('The Long') ? [{ genre: 'Western', score: 6 }] : [] });
+    };
+  }
+  const open = async (llm: Sorter, store?: DuckDbStore) => {
+    const embedder = new FakeEmbedder();
+    const c = await Core.open({ store: store ?? (await DuckDbStore.open({ path: ':memory:', ftsExtension })), embedders: [embedder], llm });
+    await c.put(LIBRARY);
+    await c.settle(LIBRARY.map((i) => i.id));
+    await c.embedded();
+    return { c, embedder };
+  };
+  it('lists a title under them, beside its own, and finds it by them', async () => {
+    const llm = new Sorter();
+    const { c, embedder } = await open(llm);
+    const learned = embedder.calls;
+    await c.sorted();
+    expect(c.items.get('sun')).toMatchObject({ genres: ['Sci-fi', 'Western'], matched: ['Western'] });
+    expect(c.genres()).toEqual({ sun: ['Western'] });
+    expect(c.genres(new Set(['orbit']))).toEqual({});
+    expect(c.status()).toMatchObject({ matched: 1, sorted: { done: 6, total: 6 } });
+    // An episode goes with its show, and nothing is learned a second time.
+    expect(llm.asked).toHaveLength(6);
+    expect(ids((await c.find({ ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, genres: ['Western'] } })).titles)).toEqual(['sun']);
+    expect(ids((await c.store.lexical('western', {}, 5)))).toEqual(['sun']);
+    await c.settle(LIBRARY.map((i) => i.id));
+    await c.embedded();
+    expect(embedder.calls).toBe(learned);
+    expect((await c.titleVectors())?.map.size).toBe(6);
+    await c.close();
+  });
+  it('asks again only about a title that changed', async () => {
+    const llm = new Sorter();
+    const { c } = await open(llm);
+    await c.sorted();
+    expect(await c.put(LIBRARY)).toBe(0);
+    await c.put(LIBRARY.map((i) => (i.id === 'sun' ? { ...i, overview: 'Another story.' } : i)));
+    expect(c.items.get('sun')?.genres).toEqual(['Sci-fi']);
+    llm.asked = [];
+    await c.settle(LIBRARY.map((i) => i.id));
+    await c.sorted();
+    expect(llm.asked).toHaveLength(1);
+    expect(c.items.get('sun')?.genres).toEqual(['Sci-fi', 'Western']);
+    await c.close();
+  });
+  it('goes on past an answer that makes no sense', async () => {
+    const llm = new Sorter();
+    llm.failing.set('The Long Orbit', new AiError('bad-reply', 'nonsense'));
+    const { c } = await open(llm);
+    await c.sorted();
+    expect(c.status().sorted).toEqual({ done: 5, total: 6 });
+    await c.close();
+  });
+  it('steps aside as soon as the viewer asks something', async () => {
+    const llm = new Sorter();
+    llm.hold = new Promise(() => {});
+    const { c } = await open(llm);
+    await vi.waitFor(() => expect(llm.asked).toHaveLength(1));
+    await c.plan('something sad');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(llm.asked).toHaveLength(1);
+    // Closing does not wait for the quiet minute.
     await c.close();
   });
 });
