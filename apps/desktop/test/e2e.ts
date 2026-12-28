@@ -1,6 +1,6 @@
 /**
  * Drives the built app against the mock server.
- *   node test/e2e.ts [signed-in|read-only|endings|remote|voice|all] [screenshot folder]
+ *   node test/e2e.ts [signed-in|read-only|endings|updates|remote|voice|all] [screenshot folder]
  * The parts share nothing, so they can run at the same time.
  */
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
 const [, , part = 'all', shots] = process.argv;
-assert(['signed-in', 'read-only', 'endings', 'remote', 'voice', 'all'].includes(part));
+assert(['signed-in', 'read-only', 'endings', 'updates', 'remote', 'voice', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
 let { app, page, data, problems } = await launch({});
@@ -598,6 +598,41 @@ try {
     await moving(page);
     assert.equal(await page.locator('.player-top strong').textContent(), name);
     await page.keyboard.press('Escape');
+  });
+  all.push(...problems);
+  }
+  if (part === 'updates' || part === 'all') {
+  await step('titles added, edited and deleted on a server that does not tell are noticed', async () => {
+    await app.close();
+    ({ app, page, data, problems } = await launch({ JELLYMIND_CHECK_SECONDS: '2' }));
+    await connectReadOnly();
+    await tab('Movies');
+    const movie = (name: string) => page.locator('.grid .card-main').getByText(name, { exact: true });
+    await movie('Low Tide').waitFor();
+    // Let the first look pass, so that what follows is found by comparing.
+    await page.waitForTimeout(5000);
+    const kept = structuredClone(mock.titles);
+    const ferry = mock.titles.find((t) => t.Name === 'Night Ferry');
+    assert(ferry);
+    mock.titles.push({ ...ferry, Id: 'f'.repeat(32), Name: 'Brand New' });
+    mock.titles.splice(mock.titles.findIndex((t) => t.Name === 'Low Tide'), 1);
+    ferry.Name = 'Day Ferry';
+    await movie('Brand New').waitFor();
+    await movie('Day Ferry').waitFor();
+    await movie('Low Tide').waitFor({ state: 'detached' });
+    assert.equal(await movie('Night Ferry').count(), 0);
+    await shot('updates');
+    // The index follows as well.
+    await page.getByLabel('Search', { exact: true }).fill('brand new');
+    await page.locator('.grid .card-main').getByText('Brand New', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    const asked = () => mock.requests.filter((r) => r.query['fields']?.includes('Overview')).length;
+    await page.waitForTimeout(3000);
+    const before = asked();
+    await page.waitForTimeout(5000);
+    assert.equal(asked(), before, 'the library was read again though nothing changed');
+    mock.titles.splice(0, Infinity, ...kept);
+    await movie('Low Tide').waitFor();
   });
   all.push(...problems);
   }

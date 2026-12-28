@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
+import { fingerprint } from '@jellymind/sync';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { afterTitle } from '../src/main/after.ts';
 import { LibraryService } from '../src/main/library.ts';
@@ -149,6 +150,56 @@ it('says how many were cleared when the server refuses one', async () => {
   expect(await lib.clearHistory([id('Low Tide'), gone, id('Cold Pier')])).toBe(1);
   expect((await lib.view()).titles.some((t) => t.played)).toBe(false);
   await expect(lib.clearHistory([gone])).rejects.toThrow();
+});
+
+it('takes over new, changed and deleted titles when it reads again', async () => {
+  const lib = await service(false);
+  await lib.setLater(id('Night Ferry'), true);
+  await lib.setLater(id('Low Tide'), true);
+  await lib.details(id('Hollow Pines'));
+  const at = (title: string) => mock.titles.findIndex((t) => t.Name === title);
+  const ferry = mock.titles[at('Night Ferry')];
+  if (!ferry) throw new Error('missing');
+  mock.titles.push({ ...ferry, Id: 'f'.repeat(32), Name: 'Brand New' });
+  mock.titles.splice(at('Low Tide'), 1);
+  mock.titles.splice(at('Frost Line'), 1);
+  ferry.Name = 'Day Ferry';
+  delete ferry.CommunityRating;
+  delete ferry.Overview;
+  await lib.load();
+  const view = await lib.view();
+  const names = view.titles.map((t) => t.title);
+  expect(names).toEqual(expect.arrayContaining(['Brand New', 'Day Ferry']));
+  expect(names).not.toContain('Low Tide');
+  expect(names).not.toContain('Night Ferry');
+  expect(view.titles.find((t) => t.title === 'Day Ferry')).toMatchObject({ rating: undefined, overview: '' });
+  expect(view.later.map((l) => l.card.title)).toEqual(['Day Ferry']);
+  expect(lib.known(id('Low Tide'))).toBeUndefined();
+  expect(lib.known(id('Frost Line'))).toBeUndefined();
+});
+
+it('keeps what it knows when the server cannot be read', async () => {
+  const lib = await service(false);
+  await mock.stop();
+  await expect(lib.load()).rejects.toThrow();
+  expect(lib.titles()).toHaveLength(20);
+  expect(lib.known(id('Low Tide'))?.title).toBe('Low Tide');
+});
+
+it('has a fingerprint that changes with any title, and only then', async () => {
+  const client = new JellyfinClient(
+    { url: mock.url, apiKey: MOCK_API_KEY, username: 'demo', readOnly: true, allowTranscode: false, allowSignIn: false },
+    { deviceId: 't', deviceName: 't', version: '0' },
+  );
+  await client.connect();
+  const seen = [await fingerprint(client)];
+  expect(await fingerprint(client)).toBe(seen[0]);
+  const episode = mock.titles.find((t) => t.Name === 'Thaw');
+  if (episode) episode.Overview = 'Rewritten.';
+  seen.push(await fingerprint(client));
+  mock.titles.pop();
+  seen.push(await fingerprint(client));
+  expect(new Set(seen).size).toBe(3);
 });
 
 it('remembers local changes after a restart, and forgets them when cleared', async () => {

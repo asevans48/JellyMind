@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { app, BrowserWindow, ipcMain, Menu, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { Refusal, type Runner } from '@jellymind/agents';
 import { tasteOf } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
@@ -17,6 +17,8 @@ import { openDesk } from './desk.ts';
 import { LocalLists } from './local-lists.ts';
 import { JsonFile } from './store-file.ts';
 import { CoreHost, type Index } from './core-host.ts';
+import { Follower } from './follow.ts';
+import { fingerprint } from '@jellymind/sync';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
 import { Overlay } from './overlay.ts';
@@ -191,21 +193,32 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   await library.load();
   const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
 
-  let timer: NodeJS.Timeout | undefined;
-  let titlesChanged = false;
-  const soon = (titles: boolean) => {
-    titlesChanged ||= titles;
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      library.load().then(() => {
-        send('library-changed');
-        // Agents that wait for new titles look once those can be found.
-        if (titlesChanged) connected?.core.sync().then(() => connected?.desk.tick({ library: true }), () => {});
-        titlesChanged = false;
-      }).catch(() => {});
-    }, 4000);
-  };
-  const unwatch = client.watch({ onLibraryChanged: () => soon(true), onUserDataChanged: () => soon(false) });
+  const every = Number(process.env['JELLYMIND_CHECK_SECONDS']);
+  const follower = new Follower({
+    fingerprint: () => fingerprint(client),
+    read: async (titles) => {
+      await library.load();
+      if (connected?.library !== library) return;
+      send('library-changed');
+      if (!titles) return;
+      await connected.core.sync();
+      // Agents that wait for new titles look once those can be found.
+      if (connected?.library === library) connected.desk.tick({ library: true });
+    },
+    ...(every > 0 ? { everyMs: every * 1000 } : {}),
+  });
+  let listened = false;
+  const unwatch = client.watch({
+    onLibraryChanged: () => follower.changed(true), onUserDataChanged: () => follower.changed(false),
+    onStatus: (s) => {
+      if (s !== 'open') return;
+      // Changes made while the connection was down were not told.
+      if (listened) follower.changed(true);
+      listened = true;
+    },
+  });
+  const woke = () => follower.changed(true);
+  powerMonitor.on('resume', woke);
   connected?.stop();
   const { databaseUrl, serverUrl } = aiSettings();
   let known = 0;
@@ -257,7 +270,8 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   connected = {
     desk, client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
     stop: () => {
-      clearTimeout(timer);
+      follower.close();
+      powerMonitor.off('resume', woke);
       clearTimeout(first);
       clearTimeout(later);
       clearInterval(clock);

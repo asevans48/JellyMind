@@ -390,6 +390,16 @@ A sign-in without an API key still sees the playlists JellyMind made, because it
    the background while searches keep using the old one. A failing service delays its queue and
    nothing else.
 
+   **As built.** The desktop app reads everything when it opens, then follows the server in three
+   ways: the socket messages; a look every 5 minutes; and a new reading after the computer wakes or
+   the socket reconnects, since what happened meanwhile was not told. A look asks for the id and
+   `Etag` of every movie, series and episode, 1000 at a time, and hashes them. Only a different hash
+   leads to a new reading, which finds additions, edits and deletions alike without trusting clocks.
+   Lists and watch history are not in the hash, so about once an hour everything is read anyway.
+   A failed reading keeps what was known and is tried again at the next look.
+   `JELLYMIND_CHECK_SECONDS` changes the interval, for tests. The JellyMind server reads everything
+   every 15 minutes and after socket messages.
+
 5. **Collections.** Which titles belong to which collection is synced with the library and kept
    in the index. Playlists and favourites are not: they belong to one viewer and a playlist can be
    private, so Core reads them from Jellyfin for the calling viewer on demand and caches them for

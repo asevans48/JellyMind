@@ -1,4 +1,5 @@
 /** Reads a Jellyfin library into what the index holds. */
+import { createHash } from 'node:crypto';
 import { cleanGenres, genresInTags } from '@jellymind/app-logic';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import type { IndexItem } from '@jellymind/store';
@@ -71,4 +72,21 @@ export async function visibleIds(client: JellyfinClient): Promise<Set<string>> {
     }
   }
   return seen;
+}
+
+/**
+ * Changes when a movie, series or episode is added, removed or saved with other details. Far lighter
+ * than reading the library: the server's own mark for each title, a thousand at a time.
+ */
+export async function fingerprint(client: JellyfinClient): Promise<string> {
+  const marks = new Set<string>();
+  for (const lib of watchable(await client.libraries())) {
+    for (let startIndex = 0; ; ) {
+      const page = await client.items({ libraryId: lib.id, types: ['Movie', 'Series', 'Episode'], startIndex, limit: 1000, sortBy: 'SortName', fields: ['Etag'] });
+      for (const i of page.items) marks.add(`${i.Id} ${i.Etag ?? ''}`);
+      startIndex += page.items.length;
+      if (!page.items.length || startIndex >= page.total) break;
+    }
+  }
+  return createHash('sha256').update([...marks].toSorted().join('\n')).digest('hex');
 }

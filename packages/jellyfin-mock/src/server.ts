@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SPEC_VERSION } from '@jellymind/jellyfin/spec';
@@ -63,6 +63,8 @@ const sees = (user: string | undefined, i: MockItem) => user !== CHILD_USER_ID |
 
 /** Stands in for Jellyfin wherever JellyMind writes. State lives in memory and starts empty. */
 export class MockJellyfin {
+  /** Can be changed, as on a real server. It does not tell anyone. */
+  readonly titles: MockItem[] = structuredClone([...LIBRARY]);
   /** Every request that reached a route, in order. */
   readonly requests: RecordedRequest[] = [];
   /** To the user behind it. An API key has none. */
@@ -176,11 +178,12 @@ export class MockJellyfin {
     const d = this.#data(item.Id);
     const ticks = this.#ticks(item);
     const pct = ticks ? (100 * d.PlaybackPositionTicks) / ticks : 0;
-    const episodes = item.Type === 'Series' ? LIBRARY.filter((i) => i.SeriesId === item.Id) : [];
+    const episodes = item.Type === 'Series' ? this.titles.filter((i) => i.SeriesId === item.Id) : [];
     const unwatched = episodes.filter((e) => !this.#data(e.Id).Played).length;
     const played = item.Type === 'Series' ? { Played: unwatched === 0, UnplayedItemCount: unwatched } : {};
     return {
       ...fields,
+      Etag: createHash('md5').update(JSON.stringify(item)).digest('hex'),
       ...(ticks ? { RunTimeTicks: ticks } : {}),
       ...art(item.Id),
       ...(item.SeriesId ? { SeriesPrimaryImageTag: 'art' } : { People: [...(item.People ?? []), ...PEOPLE], Studios: [{ Name: 'Invented Pictures' }] }),
@@ -213,7 +216,7 @@ export class MockJellyfin {
   }
   /** As on the real server, a series put in a playlist becomes its episodes. */
   #expand(ids: string[]): string[] {
-    return ids.flatMap((i) => (this.#item(i)?.Type === 'Series' ? LIBRARY.filter((e) => e.SeriesId === plain(i)).map((e) => e.Id) : [plain(i)]));
+    return ids.flatMap((i) => (this.#item(i)?.Type === 'Series' ? this.titles.filter((e) => e.SeriesId === plain(i)).map((e) => e.Id) : [plain(i)]));
   }
   #make(Name: string, Type: MockList['Type'], ids: string[], owner?: string): string {
     const Id = randomBytes(16).toString('hex');
@@ -250,7 +253,7 @@ export class MockJellyfin {
     const types = list('includeItemTypes');
     const genres = list('genres', '|');
     const parent = plain(query.get('parentId'));
-    return LIBRARY.filter(
+    return this.titles.filter(
       (i) =>
         sees(user, i) && (!ids.length || ids.includes(i.Id)) &&
         (!types.length || types.includes(i.Type)) &&
@@ -261,7 +264,7 @@ export class MockJellyfin {
   }
 
   #item(itemId: unknown): MockItem | undefined {
-    return LIBRARY.find((i) => i.Id === plain(itemId));
+    return this.titles.find((i) => i.Id === plain(itemId));
   }
 
   #signedIn(id = USER_ID): Reply {
@@ -299,7 +302,7 @@ export class MockJellyfin {
     const d = this.#data(item.Id);
     apply(d);
     // As on the real server, marking a series marks its episodes. Favourites stay on the series.
-    if (cascade) for (const e of LIBRARY.filter((i) => i.SeriesId === item.Id)) apply(this.#data(e.Id));
+    if (cascade) for (const e of this.titles.filter((i) => i.SeriesId === item.Id)) apply(this.#data(e.Id));
     return { status: 200, body: { ...d, Key: item.Id, ItemId: item.Id } };
   }
 
@@ -401,7 +404,7 @@ export class MockJellyfin {
       ),
     'GET /Shows/NextUp': ({ query, tokenUser }) => {
       const user = plain(query.get('userId')) || tokenUser;
-      const episodes = LIBRARY.filter((i) => i.Type === 'Episode' && sees(user, i));
+      const episodes = this.titles.filter((i) => i.Type === 'Episode' && sees(user, i));
       const next = [...Map.groupBy(episodes, (e) => e.SeriesId).values()].flatMap((list) => {
         const last = list.findLastIndex((e) => this.#data(e.Id).Played);
         const following = last >= 0 ? list[last + 1] : undefined;

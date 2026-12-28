@@ -114,6 +114,7 @@ export class CoreHost implements Index {
       this.#again = true;
       return this.#syncing;
     }
+    const from = this.#phase;
     this.#syncing = (async () => {
       do {
         this.#again = false;
@@ -126,7 +127,11 @@ export class CoreHost implements Index {
         await this.#ask('settle', ids);
         this.#set('open');
       } while (this.#again && !this.#closed);
-    })().finally(() => {
+    })().catch((e: unknown) => {
+      // What was read before can still be searched.
+      if (this.#phase === 'reading') this.#set(from === 'open' ? 'open' : 'failed');
+      throw e;
+    }).finally(() => {
       this.#syncing = undefined;
     });
     return this.#syncing;

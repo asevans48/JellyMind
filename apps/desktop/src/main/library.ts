@@ -16,7 +16,7 @@ const CODECS: Record<string, string> = { mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', 
 
 const artUrl = (id: string, type: string, tag: string) => `jm://art/${id}/${type}/${encodeURIComponent(tag)}`;
 
-/** Reads the library once, keeps it in memory, and applies the changes kept on this device. */
+/** Reads the library, keeps it in memory, and applies the changes kept on this device. */
 export class LibraryService {
   readonly #client: JellyfinClient;
   readonly #overlay: Overlay;
@@ -31,6 +31,8 @@ export class LibraryService {
   /** Genres from the index, by title. */
   #matched: Record<string, string[]> = {};
   #libraries: { id: string; type: string | undefined }[] = [];
+  /** While the library is read again: what the server has given since that began. */
+  #seen: Set<string> | undefined;
 
   constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists(), later = new WatchLater()) {
     this.#client = client;
@@ -48,11 +50,25 @@ export class LibraryService {
 
   #keep(items: BaseItemDto[]): BaseItemDto[] {
     // Later answers may carry fewer fields, so they add to what is known instead of replacing it.
-    for (const i of items) if (i.Id) this.#items.set(i.Id, { ...this.#items.get(i.Id), ...i });
+    for (const i of items) {
+      if (!i.Id) continue;
+      this.#items.set(i.Id, { ...this.#items.get(i.Id), ...i });
+      this.#seen?.add(i.Id);
+    }
     return items;
   }
 
+  /** Reads everything, and forgets what the server no longer has. If that fails, what was known stays. */
   async load(): Promise<void> {
+    this.#seen = new Set();
+    try {
+      await this.#load();
+      for (const id of this.#items.keys()) if (!this.#seen.has(id)) this.#items.delete(id);
+    } finally {
+      this.#seen = undefined;
+    }
+  }
+  async #load(): Promise<void> {
     this.#libraries = await this.#client.libraries();
     const titles: BaseItemDto[] = [];
     for (const lib of this.#watchable()) {
@@ -61,6 +77,11 @@ export class LibraryService {
           libraryId: lib.id, types: ['Movie', 'Series'], startIndex, limit: PAGE, fields: ['Overview', 'Genres', 'Tags', 'DateCreated'],
           sortBy: 'SortName',
         });
+        for (const i of page.items) {
+          // The server leaves out what is empty, so details that were taken away must not stay from before.
+          const sources = this.#items.get(i.Id ?? '')?.MediaSources;
+          if (i.Id) this.#items.set(i.Id, sources ? { MediaSources: sources } : {});
+        }
         titles.push(...this.#keep(page.items));
         startIndex += page.items.length;
         if (!page.items.length || startIndex >= page.total) break;
@@ -97,11 +118,12 @@ export class LibraryService {
     const made = playlists ? [] : (await this.#client.itemsById([...this.#here.onServer])).filter((p) => p.Type === 'Playlist');
     for (const p of [...(playlists ?? []), ...made]) if (p.Id) add('playlist', p, (await this.#client.playlistItems(p.Id)) ?? []);
     const here = this.#here.all();
-    const unknown = [...new Set(here.flatMap((l) => l.items))].filter((id) => !this.#items.has(id));
+    const has = (id: string) => (this.#seen ?? this.#items).has(id);
+    const unknown = [...new Set(here.flatMap((l) => l.items))].filter((id) => !has(id));
     for (let i = 0; i < unknown.length; i += 100) this.#keep(await this.#client.itemsById(unknown.slice(i, i + 100), ['Overview', 'Genres']));
     for (const l of here) {
       // Titles that left the library are skipped, and come back if they do.
-      const items = l.items.filter((id) => this.#items.has(id));
+      const items = l.items.filter(has);
       lists.push({ id: l.id, kind: l.kind, title: l.title, smart: false, local: true, items, art: items.flatMap((id) => this.known(id)?.poster ?? this.known(id)?.wide ?? []).slice(0, 4) });
     }
     this.#lists = lists;
