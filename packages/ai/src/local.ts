@@ -1,14 +1,17 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { Tokenizer } from '@huggingface/tokenizers';
 import * as ort from 'onnxruntime-node';
 import { normalise, type Embedder } from './embedder.ts';
 import { BUILT_IN, type LocalModel } from './models.ts';
+import { BUILT_IN_MODELS, threadsFor } from './resource.ts';
 
 /** Runs an embeddings model on this machine's CPU. Nothing leaves the machine, and nothing is downloaded. */
 export class LocalEmbedder implements Embedder {
   readonly fingerprint: string;
+  readonly resource = BUILT_IN_MODELS;
   readonly #model: LocalModel;
   readonly #tokenizer: Tokenizer;
   readonly #session: ort.InferenceSession;
@@ -25,7 +28,7 @@ export class LocalEmbedder implements Embedder {
     const tokenizer = new Tokenizer(await json('tokenizer.json'), await json('tokenizer_config.json'));
     const session = await ort.InferenceSession.create(join(folder, model.file), {
       // Leaves room for the window and for video conversion.
-      intraOpNumThreads: options.threads ?? 4, interOpNumThreads: 1, logSeverityLevel: 3,
+      intraOpNumThreads: options.threads ?? threadsFor(availableParallelism()), interOpNumThreads: 1, logSeverityLevel: 3,
     });
     return new LocalEmbedder(model, tokenizer, session);
   }

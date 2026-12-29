@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname } from 'node:path';
-import { embeddersFor, OpenAiCompatibleProvider, recogniserFor, type Embedder, type Recogniser } from '@jellymind/ai';
+import { embeddersFor, OpenAiCompatibleProvider, recogniserFor, type Embedder, type Gate, type Recogniser } from '@jellymind/ai';
 import type { AppConfig } from '@jellymind/contracts';
 import { Core } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
@@ -23,6 +23,8 @@ export interface RunOptions {
   speech?: (() => Promise<Recogniser | undefined>) | undefined;
   /** Instead of the store the settings describe. */
   store?: SearchStore;
+  /** Instead of the usual queue in front of the models. */
+  gate?: Gate;
   log?: (line: string) => void;
 }
 const EVERY_MS = 15 * 60_000;
@@ -64,7 +66,7 @@ export async function run(options: RunOptions): Promise<Running> {
   const store = options.store ?? (await openStore(options));
   const embedders = await embeddersFor(config, options.builtIn);
   const ai = config.ai && new OpenAiCompatibleProvider(config.ai);
-  const core = await Core.open({ store, embedders, llm: config.ai?.llm ? ai : undefined, recogniser: recogniserFor(ai?.recogniser, options.speech) });
+  const core = await Core.open({ store, embedders, llm: config.ai?.llm ? ai : undefined, recogniser: recogniserFor(ai?.recogniser, options.speech), gate: options.gate });
   const viewers = new Viewers(lookupIn(config));
 
   const closed = new AbortController();

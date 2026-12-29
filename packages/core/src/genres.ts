@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AiProvider } from '@jellymind/ai';
+import type { Asks } from '@jellymind/ai';
 import { KNOWN_GENRES } from '@jellymind/app-logic';
 import type { IndexItem } from '@jellymind/store';
 import { z } from 'zod';
@@ -36,7 +36,7 @@ A genre can come from style: gunslingers, bounty hunters and lawless frontier to
 Reply with every genre you score 4 or more, and leave out the rest.`;
 
 /** The genres a title belongs to beside those it has. */
-export async function matchGenres(i: IndexItem, llm: AiProvider, signal?: AbortSignal): Promise<string[]> {
+export async function matchGenres(i: IndexItem, llm: Asks, signal?: AbortSignal): Promise<string[]> {
   const others = KNOWN_GENRES.filter((g) => !i.genres.includes(g));
   const schema = z.object({ fits: z.array(z.object({ genre: z.enum(others as [string, ...string[]]), score: z.number() })) });
   const user = [

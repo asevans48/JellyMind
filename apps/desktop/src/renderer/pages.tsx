@@ -589,12 +589,17 @@ const indexLine = (i: IndexView): string => {
     case 'ready': return i.model ? `${total} movies, shows and episodes can be found by name or by what they are about.` : `${total} movies, shows and episodes can be found by name. There is no embeddings model, so searches do not understand meaning.`;
   }
 };
-function IndexPanel() {
+function useIndex(): IndexView | undefined {
   const [index, setIndex] = useState<IndexView>();
   useEffect(() => {
     void api.index().then(setIndex, () => {});
     return api.onIndex(setIndex);
   }, []);
+  return index;
+}
+const queueLine = ({ limit, waiting }: NonNullable<IndexView['queue']>) => `${limit === 1 ? '1 request' : `${limit} requests`} at a time. ${waiting} waiting.`;
+function IndexPanel() {
+  const index = useIndex();
   const [address, setAddress] = useState('');
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -611,6 +616,7 @@ function IndexPanel() {
       <p>{indexLine(index)}</p>
       {index.sorted && index.sorted.done < index.sorted.total && index.state !== 'failed' && <p className="meta">Matching titles to more genres: {index.sorted.done.toLocaleString()} of {index.sorted.total.toLocaleString()}. This runs once, and waits while you search.</p>}
       {index.server && <p className="meta">The index is on the JellyMind server at {index.server}, which every device can share.</p>}
+      {index.server && index.queue && <p className="meta">Its AI server takes {queueLine(index.queue)}</p>}
       {index.problem && <p className="warning">{index.problem}. Search finds titles by name until then.</p>}
       {index.model && <p className="meta">{index.builtIn ? (index.server ? `The model (${index.model}) runs on that server.` : `The model (${index.model}) runs on this computer. Nothing is sent anywhere.`) : `The model (${index.model}) runs on your AI server.`}</p>}
       {index.server ? <button type="button" className="secondary" disabled={busy} onClick={() => use()}>Use this computer instead</button>
@@ -676,6 +682,7 @@ const JOBS = [
   ['llm', 'Understanding longer requests', 'Not used'], ['stt', 'Speech', 'Built in'], ['embeddings', 'Search by meaning', 'Built in'],
 ] as const;
 function AiPanel() {
+  const index = useIndex();
   const [now, setNow] = useState<AiServer>();
   const [form, setForm] = useState<AiChoice>();
   const [models, setModels] = useState<string[]>();
@@ -701,6 +708,7 @@ function AiPanel() {
         <>
           <p>{now.url}</p>
           <dl className="facts">{JOBS.map(([job, label, without]) => <div key={job}><dt>{label}</dt><dd>{now[job] ?? without}</dd></div>)}</dl>
+          {index?.queue && !index.server && <p className="meta">Takes {queueLine(index.queue)}</p>}
         </>
       ) : <p>Search, recommendations and speech run on this computer. An AI server of your own can also work out longer requests.</p>}
       {now?.fromEnvironment ? <p className="meta">This server comes from your settings files.</p> : form ? (

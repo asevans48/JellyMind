@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { fromPcm } from '@jellymind/ai';
+import { fromPcm, isBusy } from '@jellymind/ai';
 import { QueryPlanSchema } from '@jellymind/contracts';
 import type { Core } from '@jellymind/core';
 import { z } from 'zod';
@@ -54,17 +54,17 @@ const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
     return core.read(text, lists);
   },
   // The sound itself: 16-bit samples, 16,000 a second.
-  'POST /v1/hear': async ({ core, viewer: { visible }, bytes, signal }) => {
+  'POST /v1/hear': async ({ core, viewer: { visible, userId }, bytes, signal }) => {
     if (!core.status().hears) throw new Refused(501, 'This server has no speech model');
-    return core.hear(fromPcm(await bytes()), visible, signal);
+    return core.hear(fromPcm(await bytes()), visible, signal, userId);
   },
-  'POST /v1/plan': async ({ core, body, signal }) => {
+  'POST /v1/plan': async ({ core, viewer: { userId }, body, signal }) => {
     const { text, lists } = Prompt.parse(await body());
-    return core.plan(text, lists, signal);
+    return core.plan(text, lists, signal, userId);
   },
-  'POST /v1/find': async ({ core, viewer: { visible }, body }) => {
+  'POST /v1/find': async ({ core, viewer: { visible, userId }, body, signal }) => {
     const { plan, only, not } = Find.parse(await body());
-    return core.find(plan, { only, not, visible });
+    return core.find(plan, { only, not, visible, signal, viewer: userId });
   },
   'GET /v1/similar': async ({ core, viewer: { visible }, url }) => {
     const limit = z.coerce.number().int().min(1).max(200).default(14).parse(url.searchParams.get('limit') ?? undefined);
@@ -104,6 +104,7 @@ export function createApi(ready: () => Core | undefined, viewers: Viewers): Serv
       (e: unknown) => {
         if (e instanceof Refused) return [e.status, { problem: e.message }] as const;
         if (e instanceof z.ZodError) return [400, { problem: 'That request is not in the expected form' }] as const;
+        if (isBusy(e)) return [503, { problem: (e as Error).message }] as const;
         if (!gone.signal.aborted) console.error('A request failed:', (e as Error).message);
         return [500, { problem: 'Something went wrong' }] as const;
       },

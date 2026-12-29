@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { AiError, FakeAiProvider, FakeEmbedder } from '@jellymind/ai';
+import { AiError, FakeAiProvider, FakeEmbedder, Gate, recogniserFor } from '@jellymind/ai';
 import { DuckDbStore } from '@jellymind/store-duckdb';
 import { describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLAN } from '@jellymind/contracts';
@@ -62,6 +62,28 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
     await c.embedded();
     expect(ids((await c.search('footprints quarry')).episodes)).toEqual(['frost']);
     expect((await c.search('comedy about flatmates')).episodes).toEqual([]);
+    await c.close();
+  });
+  it('lets a viewer in between the texts it learns, and says when speech is busy', async () => {
+    const order: string[] = [];
+    const slow = new FakeEmbedder();
+    const embed = slow.embed.bind(slow);
+    slow.embed = async (texts, kind?: string) => {
+      order.push(`${kind} ${texts.length}`);
+      await new Promise((r) => setTimeout(r, 20));
+      return embed(texts);
+    };
+    const gate = new Gate({ machine: () => ({ cores: 4, free: 8e9 }), waits: { speech: 50 } });
+    const hearing = recogniserFor(undefined, async () => ({ name: 'slow', transcribe: () => new Promise<string>((r) => setTimeout(() => r('hello'), 200)) }));
+    const c = await Core.open({ store: await DuckDbStore.open({ path: ':memory:', ftsExtension }), embedders: [slow], recogniser: hearing, gate });
+    await c.put(LIBRARY);
+    await c.settle(LIBRARY.map((i) => i.id));
+    await c.embedded();
+    expect(order).toEqual(LIBRARY.map(() => 'document 1'));
+    const tone = Float32Array.from({ length: 16_000 }, (_, i) => 0.3 * Math.sin(i / 10));
+    const [first, second] = await Promise.allSettled([c.hear(tone, undefined, undefined, 'a'), c.hear(tone, undefined, undefined, 'b')]);
+    expect(first).toMatchObject({ value: 'hello' });
+    expect(second).toMatchObject({ reason: { kind: 'busy', message: expect.stringContaining('Try again') } });
     await c.close();
   });
   it('works without any embedder', async () => {
@@ -196,5 +218,25 @@ describe.skipIf(!existsSync(ftsExtension))('genres matched by the language model
     expect(llm.asked).toHaveLength(1);
     // Closing does not wait for the quiet minute.
     await c.close();
+  });
+  it('does not hold a full server against a title', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const llm = new Sorter();
+      const full = new AiError('http', 'full', 429);
+      llm.failing.set('The Long Orbit', full);
+      const { c } = await open(llm);
+      for (let i = 0; i < 4; i++) {
+        await vi.waitFor(() => expect(llm.asked.filter((a) => a.startsWith('The Long'))).toHaveLength(i + 1));
+        await vi.advanceTimersByTimeAsync(31_000);
+      }
+      llm.failing.clear();
+      await vi.advanceTimersByTimeAsync(61_000);
+      await c.sorted();
+      expect(c.status().sorted).toEqual({ done: 6, total: 6 });
+      await c.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

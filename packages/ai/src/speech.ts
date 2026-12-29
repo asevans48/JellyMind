@@ -1,7 +1,20 @@
+import { BUILT_IN_MODELS, type Resource, type Seen } from './resource.ts';
+
 /** Turns speech into text. Audio is mono, 16,000 samples a second, from -1 to 1. */
 export interface Recogniser {
   readonly name: string;
-  transcribe(audio: Float32Array, signal?: AbortSignal): Promise<string>;
+  /** Where the work is done, for the queue in front of it. */
+  readonly resource?: Resource | undefined;
+  transcribe(audio: Float32Array, signal?: AbortSignal, seen?: Seen): Promise<string>;
+}
+/** Does the work when a model has a place for it. */
+export type Take = <T>(resource: Resource, work: (seen?: Seen) => Promise<T>) => Promise<T>;
+/** Every way there is to turn speech into text. */
+export interface Hearing {
+  readonly name: string;
+  /** The models it may ask. */
+  readonly resources: readonly Resource[];
+  transcribe(audio: Float32Array, signal?: AbortSignal, take?: Take): Promise<string>;
 }
 export const SAMPLE_RATE = 16_000;
 /** Longer than any request for something to watch. */
@@ -51,21 +64,24 @@ export function hasSpeech(audio: Float32Array): boolean {
  */
 export function recogniserFor(
   server: Recogniser | undefined, builtIn: (() => Promise<Recogniser | undefined>) | undefined,
-): Recogniser | undefined {
+): Hearing | undefined {
   if (!server && !builtIn) return undefined;
   let local: Promise<Recogniser | undefined> | undefined;
   return {
     name: server?.name ?? 'local',
-    transcribe: async (audio, signal) => {
+    resources: [...(server?.resource ? [server.resource] : []), ...(builtIn ? [BUILT_IN_MODELS] : [])],
+    transcribe: async (audio, signal, take = (_, work) => work()) => {
       if (!hasSpeech(audio)) return '';
       try {
-        if (server) return await server.transcribe(audio, signal);
+        if (server) return await take(server.resource ?? { key: server.name, name: server.name, job: 'speech', at: 'hosted' }, (seen) => server.transcribe(audio, signal, seen));
       } catch (e) {
         if (signal?.aborted || !builtIn) throw e;
       }
-      const model = await (local ??= (builtIn as NonNullable<typeof builtIn>)());
-      if (!model) throw new Error('The speech model did not start');
-      return model.transcribe(audio, signal);
+      return take(BUILT_IN_MODELS, async () => {
+        const model = await (local ??= (builtIn as NonNullable<typeof builtIn>)());
+        if (!model) throw new Error('The speech model did not start');
+        return model.transcribe(audio, signal);
+      });
     },
   };
 }

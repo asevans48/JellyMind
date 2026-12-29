@@ -5,4 +5,8 @@ export * from './provider.ts';
 export * from './openai-compatible.ts';
 export * from './fake.ts';
 export * from './models.ts';
+export * from './resource.ts';
+export * from './measure.ts';
+export * from './pace.ts';
+export * from './gate.ts';
 export * from './speech.ts';

@@ -1,4 +1,4 @@
-import type { AiProvider } from '@jellymind/ai';
+import { isBusy, refused, type Asks } from '@jellymind/ai';
 import type { IndexItem } from '@jellymind/store';
 import { z } from 'zod';
 import { plain } from './text.ts';
@@ -81,8 +81,8 @@ You are given titles that were grouped because their stories are alike. Say what
 name: two to four words, plain and specific, sentence case. Not a genre on its own, not a title, not a person, no quotes.
 description: one sentence of at most 14 words.`;
 
-/** Asks for a better name. Undefined when the model fails or gives a name that says nothing. */
-export async function nameTheme(theme: Theme, items: ReadonlyMap<string, IndexItem>, llm: AiProvider, taken: readonly string[], signal?: AbortSignal): Promise<Theme | undefined> {
+/** Asks for a better name. Undefined when the model fails or gives a name that says nothing. Throws when it is too busy to try. */
+export async function nameTheme(theme: Theme, items: ReadonlyMap<string, IndexItem>, llm: Asks, taken: readonly string[], signal?: AbortSignal): Promise<Theme | undefined> {
   const list = theme.items.slice(0, 12).flatMap((id) => {
     const i = items.get(id);
     return i ? [`- ${i.title}${i.year ? ` (${i.year})` : ''}. ${i.genres.join(', ')}. ${i.overview.slice(0, 160)}`] : [];
@@ -95,8 +95,9 @@ export async function nameTheme(theme: Theme, items: ReadonlyMap<string, IndexIt
     const words = name.split(/\s+/).length;
     if (!name || words > 5 || name.length > 40 || genres.has(plain(name)) || taken.some((t) => plain(t) === plain(name))) return undefined;
     return { ...theme, name, description: reply.description.trim().slice(0, 140), written: true };
-  } catch {
+  } catch (e) {
     signal?.throwIfAborted();
+    if (isBusy(e) || refused(e)) throw e;
     return undefined;
   }
 }

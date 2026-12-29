@@ -85,6 +85,8 @@ export interface IndexView {
   model?: string;
   /** Made where the index is, not on the AI server. */
   builtIn: boolean;
+  /** How the queue at the AI server stands, where the index is. Missing without one. */
+  queue?: { limit: number; waiting: number };
   /** The JellyMind server that holds the index. Without it, this computer does. */
   server?: string;
   /** Why that server cannot be used. */

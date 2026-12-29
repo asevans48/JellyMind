@@ -352,6 +352,9 @@ importers:
       '@jellymind/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@jellymind/store':
+        specifier: workspace:*
+        version: link:../store
       onnxruntime-node:
         specifier: 1.31.1
         version: 1.31.1

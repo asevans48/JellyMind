@@ -1,4 +1,4 @@
-import type { AiProvider } from '@jellymind/ai';
+import { isBusy, type Asks } from '@jellymind/ai';
 import { readControl } from '@jellymind/app-logic';
 import { EMPTY_PLAN, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
 import type { TitleIndex } from './text.ts';
@@ -180,14 +180,16 @@ people holds full names of actors and directors. lexicalQuery holds a title the 
 Today is ${now.toISOString().slice(0, 10)}.`;
 
 /** Asks the language model. Undefined when it fails twice, and then the first reading stands. */
-export async function planPrompt(text: string, llm: AiProvider, v: Vocabulary, options: { signal?: AbortSignal; now?: Date } = {}): Promise<QueryPlan | undefined> {
+export async function planPrompt(text: string, llm: Asks, v: Vocabulary, options: { signal?: AbortSignal; now?: Date } = {}): Promise<QueryPlan | undefined> {
   const { signal, now = new Date() } = options;
   for (let i = 0; i < 2; i++) {
     try {
       const plan = await llm.chatJson({ system: system(v, now), user: text, name: 'query_plan', schema: QueryPlanSchema, ...(signal ? { signal } : {}) });
       return checked(plan, v);
-    } catch {
+    } catch (e) {
       signal?.throwIfAborted();
+      // It has waited long enough already.
+      if (isBusy(e)) return undefined;
     }
   }
   return undefined;

@@ -516,7 +516,7 @@ can use the platform's on-device recogniser instead.
 | Route | Purpose |
 |---|---|
 | `GET /health` | Whether it is running. The only route without a sign-in |
-| `GET /v1/status` | How much is indexed, which embedders are in use, whether there is a language model |
+| `GET /v1/status` | How much is indexed, which embedders are in use, whether there is a language model, and the queue at each model |
 | `POST /v1/read` | A prompt read by the rules, at once |
 | `POST /v1/hear` | Speech to text: 16-bit samples at 16 kHz, up to 4 MB |
 | `POST /v1/plan` | A prompt read by the language model, in seconds |
@@ -528,8 +528,7 @@ Every answer is `{ "ok": ... }` or `{ "problem": "..." }`. Send `Authorization: 
 An API key belongs to no user, so it also needs `X-JellyMind-User: <user id>`; with a user's own token
 that header is ignored.
 
-Routes for what belongs to a viewer, for the server's channels and for the queue's state come with
-section 4.11.
+Routes for what belongs to a viewer and for the server's channels come with section 4.11.
 
 The server speaks plain HTTP. Outside the home network, put it behind a proxy with TLS, because the
 token is sent with every request.
@@ -540,7 +539,7 @@ token is sent with every request.
 jellyfin:   { url: http://jellyfin:8096, apiKey: ..., username: ..., readOnly: true, allowTranscode: false, allowSignIn: false }
 store:      { kind: duckdb, path: ./jellymind.duckdb }
 # store:    { kind: postgres, url: postgres://user:pass@host/db }
-ai:         { baseUrl: http://ai-host:4000/v1, apiKey: ... }   # one OpenAI-compatible server
+ai:         { baseUrl: http://ai-host:4000/v1, apiKey: ..., maxParallel: ... }   # one OpenAI-compatible server
 embeddings: { source: auto, model: ..., dimensions: 1024 }     # auto | built-in | server
 llm:        { provider: openai-compatible, model: ... }        # optional
 # llm:      { provider: anthropic, model: claude-opus-5-6 }    # optional alternative
@@ -561,6 +560,8 @@ proxy on the local network. JellyMind uses it like this:
 | Prompt understanding | `POST /v1/chat/completions` | `JELLYMIND_LLM_MODEL` |
 | Speech-to-text | `POST /v1/audio/transcriptions` | `JELLYMIND_STT_MODEL` |
 
+- `JELLYMIND_AI_MAX_PARALLEL` is how many requests each of its models gets at once. Leave it empty and JellyMind
+  finds out (section 4.11).
 - Only these inference routes are called. The proxy's administration routes (keys, models,
   configuration) are never used, so JellyMind changes nothing on the AI server either.
 - Library text sent for embedding, prompts and audio go to this server and nowhere else, unless
@@ -654,8 +655,9 @@ Built on the same embeddings as search. Full design in
 
 ### 4.11 Many viewers: the server at scale
 
-Not built yet. This is the design, in the order it will be built. The owner settled the two open
-questions on 2026-12-29 (section 8, decisions 17 and 18).
+Only item 1 is built. The rest is the design, in the order it will be built: what a small home
+server needs first, more than one process last. The owner settled the open questions on 2026-12-29
+(section 8, decisions 17 to 22).
 
 **Where it stands.** Read from the code, not load-tested.
 
@@ -667,7 +669,7 @@ questions on 2026-12-29 (section 8, decisions 17 and 18).
 | Database | A DuckDB file unless a Postgres address is set | DuckDB is for one process. More than one needs Postgres |
 | Ratings, playlists, channels | Files on each desktop. The server has no routes or tables for them | Nothing is shared between viewers, or between one viewer's devices |
 | Streaming | Video goes from Jellyfin straight to the app, which converts it on the device when it must | The load is Jellyfin's. A Fire TV or phone cannot convert, so that needs a service |
-| Slow requests | Questions to the language model and speech have no limit per viewer and no queue | One viewer's slow request can hold up the others |
+| Slow requests | Every request to a model waits its turn, and viewers take turns (item 1) | A full language model does not hold up plain searches |
 
 **1. A queue in front of the AI server.** Measured on the owner's AI server on 2026-12-29 (a LiteLLM
 proxy on the home network, model `fast`, short requests; the other models were not measured):
@@ -683,62 +685,103 @@ It works on four at a time and lines the rest up itself. It refuses nothing and 
 "busy" answer, no "retry after", no limits in its model list. So being full shows only as waiting,
 and what it can take has to be measured.
 
-- *What it can take.* For each model: a setting if there is one (`JELLYMIND_AI_MAX_PARALLEL`).
-  Otherwise the same test as above when the server starts and when the AI server's list of models
-  changes: 1, 2, 4 and 8 short requests, and the limit is where the tokens a second together stop
-  rising. About 15 short requests. After that the limit follows real answers: one fewer when
-  answers slow down, time out or are refused, one more when a full house stays fast.
-- *Local or hosted.* An AI server at a private address is taken as the owner's own machine and gets
-  the measured limit. A hosted service that sends rate limits and "retry after" is kept to those.
-- *The queue.* At the limit, requests wait in JellyMind, which can order them. A viewer's question
-  goes before background work (sorting genres, naming themes, embeddings for the library), and
-  viewers take turns, so one busy viewer cannot starve the others.
-- *Waiting has an end.* A question that would wait too long gets the answer without the language
-  model, as it does when there is none. `/v1/status` says how many are running and waiting, and the
-  limit in use.
-- *Several JellyMind processes.* The places are leases in Postgres, so together they never send more
-  than the AI server takes. A process that dies loses its leases when they run out.
-- *Models on the JellyMind machine.* The built-in embeddings and speech models go through the same
-  queue, with a limit from that machine's processor cores.
+Built, in `packages/ai` (`gate.ts`, `measure.ts`, `pace.ts`, `resource.ts`). Every request Core sends to a
+model waits at one gate: questions, speech, and vectors for searches and for the library.
 
-**2. Two roles.** `JELLYMIND_SERVER_ROLE` is `api`, `worker`, or both (today's behaviour, and the
-default). Any number of `api` processes answer requests behind a load balancer; plain round robin
-is enough, because a request needs nothing from the one before it. Exactly one `worker` reads the
-library, makes embeddings, sorts genres and names themes. It is the one that holds a lock in
-Postgres, so when it dies another takes over. The others read the library again from the database
-when the worker says it changed. Stopping a process lets its requests finish first.
+- *Whose turn it is.* Each model on the AI server has its own limit. A viewer's request goes before background
+  work (sorting genres, naming themes, vectors for the library), and viewers take turns, so one busy
+  viewer cannot starve the others. Background work never takes the last free place when there is more
+  than one. A question still cuts off genre sorting and keeps it quiet for a minute, as before.
+- *Waiting has an end.* A question waits 8 seconds for its turn and is then answered without the
+  language model, as when there is none. The vector for a search waits 2 seconds, and then the search goes by words.
+  Speech waits 5 seconds, tries the built-in model, and then says to try again. Background work waits
+  10 minutes and tries later. A request that is called off leaves at once.
+- *What it can take.* `JELLYMIND_AI_MAX_PARALLEL` wins, for every model on the AI server. Otherwise a server at a private
+  address is measured once: "Count from 1 to 10", at most 16 tokens, asked once to load the model and
+  then 1, 2, 4 and 8 times at once. The limit is the last step that gave at least 15% more tokens a second
+  together than the one before, or answers a second when tokens are not counted. A step up to 4 that did
+  not is tried once more. That is 20 requests at most, for the models in use only. It never asks for more than 8
+  at once, and a refusal ends it. Until then the limit is 2.
+- *When it measures.* After the start, when nothing else is running. A viewer's request ends the
+  measurement, which is tried again later. The result is kept with the index for 7 days, or until the
+  server's list of models changes; both are looked at when JellyMind starts and once a day.
+- *Following the answers.* Only answers to the same kind of question, given while every place was
+  taken, are compared, 12 at a time. More than twice the usual time takes one place away. So does a refusal or
+  a timeout, once in 10 seconds. When there is a queue and the pace is usual, one place is added, and
+  taken back unless it gives half of what it could. The next try comes after 5 minutes, and after twice as long each time
+  it fails, up to an hour. The limit stays between 1 and 16.
+- *Local or hosted.* Private means loopback, the private IPv4 and IPv6 ranges, link-local, `.local`, and names
+  without a dot. Anything else is taken as a service: it is not measured, and starts at 4. From any server,
+  `429` and `503` stop the queue until `retry-after` or `x-ratelimit-reset-*` says (at most an hour), or
+  for 1 second, doubling to a minute, when they say nothing.
+- *Models on the JellyMind machine.* Embeddings and speech share one queue, since they use the same
+  processor. One runs at a time for every four processors after leaving one free, so one at a time
+  up to eight processors, and never more than four. Each after the first also needs a free GiB of memory. The library is learned
+  one text at a time, and only while no viewer needs these models. A model uses four
+  threads, or one fewer than the processors on a machine with four or fewer.
+- *One process or several.* With a DuckDB file the places are counted in memory. With Postgres they are
+  rows that run out after 30 seconds and are renewed every 10, so a process that dies gives them back,
+  and processes take turns too. Each process follows the answers it gets by itself, and a pause is known only to the process that was
+  told. The built-in models are never shared.
+- *Seeing it.* `/v1/status` has a `queues` list: the limit, whether it was set, measured, assumed or worked
+  out from the machine, and how many are running and waiting in that process. Settings shows one line of it.
+  `node scripts/ai-capacity.ts` measures the server by hand.
 
-**3. Postgres for more than one process.** It already holds the index. A DuckDB file stays the
-default for one process on one machine. A process told to be only `api` or only `worker` will not
-start without a Postgres address.
+Not behind the gate: the Console's own questions in the desktop app, which come one at a time from another process.
 
-**4. What belongs to a viewer, kept by the server.** In JellyMind's own database, by Jellyfin user,
+**What is assumed.** One small machine that is busy with other things: the owner's is a Windows 11
+PC with 16 GB and an old four-core processor, which also runs Jellyfin (section 8, decisions 20 to
+22). So the default is one process, a DuckDB file, and the built-in models taking turns. Nothing
+below asks for Docker, Postgres or a second machine. Larger setups add those; they are not needed
+to start.
+
+**2. What belongs to a viewer, kept by the server.** In JellyMind's own database, by Jellyfin user,
 so it follows the viewer to every device and works while Jellyfin is read-only: ratings (1 to 5
 stars, counted in recommendations), playlists made in JellyMind, the Watch later queue, Not
 interested, and how far each channel has been watched. In read-only mode also the watched marks,
 places and saved titles that are files on the device today. Who is asking comes from the token as
 Jellyfin confirms it, never from the request. Nothing here is written to Jellyfin. An app without a
 JellyMind server keeps its files as now. This changes one line of section 4.4: with a server, a
-viewer's own marks and lists do pass through Core.
+viewer's own marks and lists do pass through Core. The same tables on DuckDB and on Postgres, and
+one viewer's writes never wait for another's.
 
-**5. Channels of the server.** A channel can be made for everyone. It is kept once and every viewer
+**3. Channels of the server.** A channel can be made for everyone. It is kept once and every viewer
 sees it, each with only the titles they may see. Any signed-in viewer may make one; only its maker
 or a Jellyfin administrator may change or delete it. A viewer's own channels are kept the same way
 and stay private. Every viewer has their own place on a channel, so one person watching does not
 move it for the others. The server keeps what a channel is and where each viewer is; the app still
 works out the lineup, from the same code as on the desktop, with what it reads from Jellyfin.
 
-**6. Streaming.** Playing a file as it is stays between the app and Jellyfin, so any number of
-viewers on the same title or different ones is Jellyfin's work, and JellyMind is not in the way.
-Converting, for devices that cannot do it themselves, becomes a role of its own (`media`): one
-ffmpeg process a stream, more machines for more streams, a stream kept on the machine that started
-it, and a plain "all converters are busy" when they are, not a worse picture for everyone. How many
-streams a machine converts at once is measured when it starts, like the AI server's limit.
+**4. The server on Windows.** It starts with `node` and a settings file, with no bash and no
+Docker, and can be set to start with the machine. To check there: the DuckDB full-text extension,
+the built-in models, a clean stop (Windows does not send the signal the server waits for today),
+and how much memory and processor it takes beside Jellyfin.
 
-**7. A load test.** Against the mock Jellyfin and a stand-in AI server that takes four at a time:
-many viewers searching, rating and opening channels at once, on two `api` processes and one
-`worker`. It reports how long a plain search takes while the language model is full, so "scales" is
-a number.
+**5. Converting video for the Fire TV.** Playing a file as it is stays between the app and
+Jellyfin, so any number of viewers on the same title or different ones is Jellyfin's work, and
+JellyMind is not in the way. A Fire TV or phone cannot convert what it cannot play, so the server
+does: one ffmpeg process a stream, on the machine's hardware encoder when it has one. How many
+streams it converts at once is measured when it starts, like the AI server's limit, and it takes
+only what Jellyfin leaves free. When all are taken the answer is a plain "all converters are
+busy", not a worse picture for everyone.
+
+**6. A load test.** Against the mock Jellyfin and a stand-in AI server that takes four at a time:
+many viewers searching, rating and opening channels at once. It reports how long a plain search
+takes while the language model is full, and what the server needs in memory and processor, so
+"scales" is a number. First on one process, later on several.
+
+**7. More than one process, last.** For setups larger than one machine. `JELLYMIND_SERVER_ROLE` is
+`api`, `worker`, or both (today's behaviour, and the default). Any number of `api` processes answer
+requests behind a load balancer; plain round robin is enough, because a request needs nothing from
+the one before it. Exactly one `worker` reads the library, makes embeddings, sorts genres and names
+themes. It is the one that holds a lock in Postgres, so when it dies another takes over. The others
+read the library again from the database when the worker says it changed. Stopping a process lets
+its requests finish first. A process told to be only `api` or only `worker` will not start without
+a Postgres address; a DuckDB file stays the default for one process. Converting video becomes a
+role of its own (`media`), with a stream kept on the machine that started it. What is in place for
+this already: sign-in that is tied to no process, the index on Postgres, and places at the AI
+server that processes share through Postgres (item 1). Items 2 and 3 are written so that they work
+the same on both databases.
 
 Two limits this cannot remove: Jellyfin is one server, and stays the ceiling for how many streams
 are served; and the owner's AI server answers so many questions at a time and no more.
@@ -1118,7 +1161,9 @@ it is used with read-only mode off.
 | 17 | With a JellyMind server, where do ratings, playlists and the Watch later queue live? | Settled by the owner: in JellyMind's own database, by Jellyfin user (section 4.11). Not written to Jellyfin |
 | 18 | Who may make and change the server's channels? | Settled by the owner: any signed-in viewer makes one; its maker or a Jellyfin administrator changes or deletes it |
 | 19 | What is a rating? | 1 to 5 stars, counted in recommendations. Assumed: the owner asked for rating, not for a scale |
-| 20 | Which computer runs the JellyMind server for the Fire TV? | Open |
+| 20 | Which computer runs the JellyMind server for the Fire TV? | Settled by the owner: the micro PC that runs Jellyfin. Windows 11, 16 GB, an old i5, no Docker, and busy with ripping and other programs. The AI server is another, powerful machine that serves large language models only: no embeddings, no speech |
+| 21 | How big a machine is assumed? | Settled by the owner: a small one. An enthusiast's server is one modest computer that does other things too, so the default is one JellyMind process with a DuckDB file and built-in models, taking turns and leaving room for the rest. Larger setups are scaled up to from there |
+| 22 | Clustering? | Settled by the owner: later. What it needs is put in now: requests that need nothing from the one before, shared things (places at the AI server, a viewer's data, channels) behind interfaces with a one-process form and a Postgres form, and roles that can be split. Running several processes is built after everything else in section 4.11 |
 
 ## 9. References
 

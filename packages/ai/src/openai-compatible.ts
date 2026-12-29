@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import type { AiConfig } from '@jellymind/contracts';
 import { z } from 'zod';
 import { LONGEST_SECONDS, SAMPLE_RATE, toWav, type Recogniser } from './speech.ts';
 import { AiError, type AiProvider, type ChatJsonRequest } from './provider.ts';
+import { isPrivate, pauseIn, type Answer, type Resource, type Seen } from './resource.ts';
 
 const ModelsReply = z.object({ data: z.array(z.object({ id: z.string() })) });
 const EmbeddingsReply = z.object({
@@ -12,7 +14,17 @@ const ChatReply = z.object({
   choices: z
     .array(z.object({ finish_reason: z.string().nullish(), message: z.object({ content: z.string().nullish() }) }))
     .min(1),
+  // Not every server counts, and a strange count is no reason to throw the answer away.
+  usage: z.object({ completion_tokens: z.number().nonnegative() }).optional().catch(undefined),
 });
+
+function speechForm(model: string, audio: Float32Array): FormData {
+  const form = new FormData();
+  form.set('model', model);
+  form.set('response_format', 'json');
+  form.set('file', new Blob([toWav(audio)], { type: 'audio/wav' }), 'speech.wav');
+  return form;
+}
 
 /** Any server with OpenAI-style routes, such as LiteLLM. Calls no administration routes. */
 export class OpenAiCompatibleProvider implements AiProvider {
@@ -26,7 +38,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
     this.#timeoutMs = options.timeoutMs ?? 60_000;
   }
 
-  async #call<T>(route: string, schema: z.ZodType<T>, body?: unknown, signal?: AbortSignal): Promise<T> {
+  async #call<T>(route: string, schema: z.ZodType<T>, body?: unknown, signal?: AbortSignal, seen?: Seen): Promise<T> {
     const timeout = AbortSignal.timeout(this.#timeoutMs);
     let response: Response;
     let reply: unknown;
@@ -47,19 +59,50 @@ export class OpenAiCompatibleProvider implements AiProvider {
     } catch (e) {
       if (signal?.aborted) throw signal.reason;
       if (e instanceof SyntaxError) throw new AiError('bad-reply', `${route} did not return JSON`);
-      throw new AiError('network', timeout.aborted ? `${route} timed out` : `${route} could not be reached`);
+      throw new AiError('network', timeout.aborted ? `${route} timed out` : `${route} could not be reached`, undefined, { timedOut: timeout.aborted });
     }
-    if (!response.ok) throw new AiError('http', `${route} returned ${response.status}`, response.status);
+    const pauseMs = pauseIn(response.headers, !response.ok);
+    if (!response.ok) throw new AiError('http', `${route} returned ${response.status}`, response.status, { retryMs: pauseMs });
+    if (pauseMs !== undefined) seen?.({ pauseMs });
     const parsed = schema.safeParse(reply);
     if (!parsed.success) throw new AiError('bad-reply', `${route} returned an unexpected shape`);
     return parsed.data;
+  }
+
+  /** A model on this server, for the queue in front of it. The address is only in the key, and not readable there. */
+  resourceFor(job: 'llm' | 'embeddings' | 'speech', model: string): Resource {
+    return {
+      key: createHash('sha256').update(JSON.stringify([this.#base, model])).digest('hex').slice(0, 24), name: model, job,
+      at: isPrivate(this.#base) ? 'own' : 'hosted', set: this.#config.maxParallel,
+      probe: (n, signal) => this.#probe(job, model, n, signal), models: () => this.listModels(),
+    };
+  }
+  /** Undefined when no chat model is named. */
+  get resource(): Resource | undefined {
+    const { llm } = this.#config;
+    return llm && this.resourceFor('llm', llm.model);
+  }
+  /** Something short that says nothing about the library or anybody's requests. */
+  async #probe(job: Resource['job'], model: string, n: number, signal: AbortSignal): Promise<Answer> {
+    if (job === 'embeddings') {
+      await this.#call('/embeddings', EmbeddingsReply, { model, input: Array.from({ length: 8 }, (_, i) => `This is short text number ${n * 8 + i}.`), encoding_format: 'float' }, signal);
+      return {};
+    }
+    if (job === 'speech') {
+      await this.#call('/audio/transcriptions', SpeechReply, speechForm(model, Float32Array.from({ length: SAMPLE_RATE * 2 }, (_, i) => 0.2 * Math.sin(i / 10))), signal);
+      return {};
+    }
+    // Another number each time, so a server that remembers answers has to work.
+    const content = `Count from ${n * 10 + 1} to ${n * 10 + 10}. Numbers only.`;
+    const { usage } = await this.#call('/chat/completions', ChatReply, { model, temperature: 0, max_tokens: 16, messages: [{ role: 'user', content }] }, signal);
+    return { tokens: usage?.completion_tokens };
   }
 
   async listModels(): Promise<string[]> {
     return (await this.#call('/models', ModelsReply)).data.map((m) => m.id);
   }
 
-  async embed(texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+  async embed(texts: readonly string[], signal?: AbortSignal, seen?: Seen): Promise<number[][]> {
     const { embeddings } = this.#config;
     if (!embeddings) throw new AiError('not-configured', 'No embeddings model is configured');
     if (texts.length === 0) return [];
@@ -68,6 +111,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
       EmbeddingsReply,
       { model: embeddings.model, input: texts, dimensions: embeddings.dimensions, encoding_format: 'float' },
       signal,
+      seen,
     );
     const vectors = data.toSorted((a, b) => a.index - b.index);
     if (vectors.length !== texts.length || vectors.some((v, i) => v.index !== i)) {
@@ -86,20 +130,16 @@ export class OpenAiCompatibleProvider implements AiProvider {
     if (!stt) return undefined;
     return {
       name: `server:${stt.model}`,
-      transcribe: async (audio, signal) => {
-        const form = new FormData();
-        form.set('model', stt.model);
-        form.set('response_format', 'json');
-        form.set('file', new Blob([toWav(audio.slice(0, LONGEST_SECONDS * SAMPLE_RATE))], { type: 'audio/wav' }), 'speech.wav');
-        return (await this.#call('/audio/transcriptions', SpeechReply, form, signal)).text.trim();
-      },
+      resource: this.resourceFor('speech', stt.model),
+      transcribe: async (audio, signal, seen) =>
+        (await this.#call('/audio/transcriptions', SpeechReply, speechForm(stt.model, audio.slice(0, LONGEST_SECONDS * SAMPLE_RATE)), signal, seen)).text.trim(),
     };
   }
 
   async chatJson<T>(request: ChatJsonRequest<T>): Promise<T> {
     const { llm } = this.#config;
     if (!llm) throw new AiError('not-configured', 'No chat model is configured');
-    const { choices } = await this.#call(
+    const { choices, usage } = await this.#call(
       '/chat/completions',
       ChatReply,
       {
@@ -115,7 +155,9 @@ export class OpenAiCompatibleProvider implements AiProvider {
         },
       },
       request.signal,
+      request.seen,
     );
+    request.seen?.({ tokens: usage?.completion_tokens });
     const choice = choices[0];
     if (choice?.finish_reason === 'length') throw new AiError('bad-reply', 'The reply was cut off');
     let value: unknown;

@@ -1,5 +1,6 @@
 import type { Filter, Hit, IndexItem, ItemType, SearchStore, StoredItem } from '@jellymind/store';
 import pg from 'pg';
+import { createPlaces, PostgresPlaces } from './places.ts';
 
 type Row = Record<string, unknown>;
 export type Run = (sql: string, values?: unknown[]) => Promise<Row[]>;
@@ -61,13 +62,15 @@ const json = (value: unknown) => JSON.stringify(value, (_, v: unknown) => (typeo
 export class PostgresStore implements SearchStore {
   readonly #db: Database;
   readonly #s: string;
+  readonly places: PostgresPlaces;
 
-  private constructor(db: Database, schema: string) {
+  private constructor(db: Database, schema: string, placeMs?: number) {
+    this.places = new PostgresPlaces(db, schema, placeMs);
     this.#db = db;
     this.#s = schema;
   }
 
-  static async open({ db, schema = 'jellymind' }: { db: Database; schema?: string }): Promise<PostgresStore> {
+  static async open({ db, schema = 'jellymind', placeMs }: { db: Database; schema?: string; placeMs?: number }): Promise<PostgresStore> {
     if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Not a usable schema name');
     try {
       await db.transaction(async (run) => {
@@ -81,13 +84,14 @@ export class PostgresStore implements SearchStore {
         await run(`CREATE TABLE IF NOT EXISTS ${schema}.vectors (
           fingerprint text, id text REFERENCES ${schema}.items ON DELETE CASCADE, v vector NOT NULL, PRIMARY KEY (fingerprint, id))`);
         await run(`CREATE TABLE IF NOT EXISTS ${schema}.state (key text PRIMARY KEY, value text NOT NULL)`);
+        await createPlaces(run, schema);
       });
     } catch (e) {
       await db.close().catch(() => {});
       if (/extension/i.test((e as Error).message)) throw new Error('The database needs the pgvector extension, and this user may not add it', { cause: e });
       throw e;
     }
-    return new PostgresStore(db, schema);
+    return new PostgresStore(db, schema, placeMs);
   }
   close(): Promise<void> {
     return this.#db.close();

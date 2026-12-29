@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { Tokenizer } from '@huggingface/tokenizers';
 import * as ort from 'onnxruntime-node';
 import { SPEECH_BUILT_IN, type SpeechModel } from './models.ts';
+import { BUILT_IN_MODELS, threadsFor } from './resource.ts';
 import { hasSpeech, LONGEST_SECONDS, SAMPLE_RATE, type Recogniser } from './speech.ts';
 
 const START = 1n;
@@ -14,6 +16,7 @@ const PER_SECOND = 6.5;
 /** Runs a Moonshine speech model on this machine's CPU. English only. Nothing leaves the machine. */
 export class LocalRecogniser implements Recogniser {
   readonly name: string;
+  readonly resource = BUILT_IN_MODELS;
   readonly #model: SpeechModel;
   readonly #tokenizer: Tokenizer;
   readonly #encoder: ort.InferenceSession;
@@ -29,7 +32,7 @@ export class LocalRecogniser implements Recogniser {
   static async open(folder: string, model: SpeechModel): Promise<LocalRecogniser> {
     const json = async (name: string) => JSON.parse(await readFile(join(folder, name), 'utf8')) as object;
     const tokenizer = new Tokenizer(await json('tokenizer.json'), await json('tokenizer_config.json'));
-    const options = { intraOpNumThreads: 4, interOpNumThreads: 1, logSeverityLevel: 3 as const };
+    const options = { intraOpNumThreads: threadsFor(availableParallelism()), interOpNumThreads: 1, logSeverityLevel: 3 as const };
     const [encoder, decoder] = await Promise.all([model.encoder, model.decoder].map((f) => ort.InferenceSession.create(join(folder, f), options)));
     return new LocalRecogniser(model, tokenizer, encoder as ort.InferenceSession, decoder as ort.InferenceSession);
   }

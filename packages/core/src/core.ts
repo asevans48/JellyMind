@@ -1,4 +1,4 @@
-import { embedQuery, type AiProvider, type Embedder, type Recogniser } from '@jellymind/ai';
+import { AiError, BUILT_IN_MODELS, embedQuery, Gate, isBusy, refused, type AiProvider, type Asks, type Embedder, type Hearing, type Kind, type QueueStatus, type Resource } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
 import type { QueryPlan } from '@jellymind/contracts';
 import { keyOf, matchGenres, withMatched, type Matched } from './genres.ts';
@@ -14,7 +14,9 @@ export interface CoreOptions {
   /** Best first. None means full text only. */
   embedders: readonly Embedder[];
   llm?: AiProvider | undefined;
-  recogniser?: Recogniser | undefined;
+  recogniser?: Hearing | undefined;
+  /** What every request to a model waits at. Without one Core makes its own, on this store. */
+  gate?: Gate | undefined;
   wordsWeight?: number;
   onStatus?: (status: IndexStatus) => void;
   /** Themes were found again or got better names. */
@@ -38,6 +40,8 @@ export interface IndexStatus {
   matched: number;
   /** Titles the language model has matched to genres. Missing without one. */
   sorted?: { done: number; total: number } | undefined;
+  /** The queue in front of each model in use. */
+  queues?: QueueStatus[];
 }
 
 /** Why a title was found, strongest first. */
@@ -66,6 +70,8 @@ export type Visible = ReadonlySet<string> | undefined;
 const TITLES: ItemType[] = ['Movie', 'Series'];
 const BATCH = 8;
 const RETRY_MS = 30_000;
+/** The queues change with every request. Nobody needs to hear of each. */
+const REPORT_MS = 1000;
 /** Work nobody waits for stays off the language model this long after somebody asked it something. */
 const QUIET_MS = 60_000;
 
@@ -74,7 +80,9 @@ export class Core {
   readonly #store: SearchStore;
   readonly #embedders: readonly Embedder[];
   readonly llm: AiProvider | undefined;
-  readonly #recogniser: Recogniser | undefined;
+  readonly #recogniser: Hearing | undefined;
+  readonly #gate: Gate;
+  #reporting: NodeJS.Timeout | undefined;
   readonly #wordsWeight: number;
   readonly #onStatus: ((status: IndexStatus) => void) | undefined;
   #items = new Map<string, IndexItem>();
@@ -103,6 +111,7 @@ export class Core {
     this.#embedders = o.embedders;
     this.llm = o.llm;
     this.#recogniser = o.recogniser;
+    this.#gate = o.gate ?? new Gate({ places: o.store.places, state: o.store });
     this.#wordsWeight = o.wordsWeight ?? WORDS_WEIGHT;
     this.#onStatus = o.onStatus;
     this.#onThemes = o.onThemes;
@@ -116,12 +125,31 @@ export class Core {
     core.#themes = JSON.parse((await core.#store.getState('themes')) ?? 'null') as ThemeState | null ?? undefined;
     core.#matched = new Map(Object.entries(JSON.parse((await core.#store.getState('genres')) ?? '{}') as Record<string, Matched>));
     for (const e of core.#embedders) core.#done.set(e.fingerprint, (await core.#store.coverage(e.fingerprint)).done);
+    core.#gate.onChange = () => {
+      if (!core.#stop.signal.aborted) core.#reporting ??= setTimeout(() => {
+        core.#reporting = undefined;
+        core.#report();
+      }, REPORT_MS);
+    };
+    core.#gate.know([...(core.llm ? [placeOf(core.llm)] : []), ...core.#embedders.map(placeOf), ...(core.#recogniser?.resources ?? [])]);
     return core;
   }
   async close(): Promise<void> {
     this.#stop.abort();
+    clearTimeout(this.#reporting);
+    await this.#gate.close();
     await Promise.allSettled([...this.#working.values(), this.#naming, this.#sorting]);
     await this.#store.close();
+  }
+
+  // ---- Asking a model, when it is its turn ----
+
+  #llmFor(kind: Kind, viewer?: string): Asks | undefined {
+    const { llm } = this;
+    return llm && { chatJson: (request) => this.#gate.run(placeOf(llm), { kind, viewer, signal: request.signal }, (seen) => llm.chatJson({ ...request, seen })) };
+  }
+  #embedderFor(e: Embedder, kind: Kind, viewer?: string): Embedder {
+    return { fingerprint: e.fingerprint, embed: (texts, of, signal) => this.#gate.run(placeOf(e), { kind, viewer, signal }, (seen) => e.embed(texts, of, signal, seen)) };
   }
 
   get store(): SearchStore {
@@ -146,6 +174,7 @@ export class Core {
       embedders: this.#embedders.map((e) => ({
         name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0, working: this.#working.has(e.fingerprint),
       })),
+      queues: this.#gate.status(),
     };
   }
   #report(): void {
@@ -198,6 +227,7 @@ export class Core {
   }
   async #embed(e: Embedder): Promise<void> {
     const { signal } = this.#stop;
+    const model = this.#embedderFor(e, 'documents');
     while (!signal.aborted) {
       const todo = await this.#store.missing(e.fingerprint, BATCH);
       const { done } = await this.#store.coverage(e.fingerprint);
@@ -205,7 +235,11 @@ export class Core {
       this.#report();
       if (!todo.length) return;
       try {
-        const vectors = await e.embed(todo.map((t) => t.text), 'document', signal);
+        const texts = todo.map((t) => t.text);
+        const vectors: number[][] = [];
+        // On this machine a viewer waits for one text at most, and not for all of them.
+        if (placeOf(e).at === 'here') for (const t of texts) vectors.push(...(await model.embed([t], 'document', signal)));
+        else vectors.push(...(await model.embed(texts, 'document', signal)));
         await this.#store.putVectors(e.fingerprint, todo.map((t, i) => ({ ...t, vector: vectors[i] ?? [] })));
         this.#vectors = undefined;
       } catch {
@@ -245,7 +279,9 @@ export class Core {
     const skip = new Set<string>();
     const failed = new Set<string>();
     let unfinished = 0;
-    while (this.llm && !signal.aborted) {
+    const llm = this.#llmFor('genres');
+    if (!llm) return;
+    while (!signal.aborted) {
       const quiet = this.#quietUntil - Date.now();
       if (quiet > 0) {
         await this.#wait(quiet);
@@ -255,7 +291,7 @@ export class Core {
       if (!item) break;
       this.#aside = new AbortController();
       try {
-        const genres = await matchGenres(item, this.llm, AbortSignal.any([signal, this.#aside.signal]));
+        const genres = await matchGenres(item, llm, AbortSignal.any([signal, this.#aside.signal]));
         // It may have changed or gone while the model was thinking.
         if (this.#items.get(item.id) !== item) continue;
         this.#matched.set(item.id, { key: keyOf(item), genres });
@@ -267,6 +303,11 @@ export class Core {
         this.#report();
       } catch (e) {
         if (this.#aside.signal.aborted) continue;
+        // A full server says nothing about the title.
+        if (isBusy(e) || refused(e)) {
+          await this.#wait(RETRY_MS);
+          continue;
+        }
         // The server may be off for a while. A title that fails twice waits until the library is read again.
         const again = (e as { kind?: string }).kind !== 'bad-reply' && !failed.has(item.id);
         (again ? failed : skip).add(item.id);
@@ -323,13 +364,21 @@ export class Core {
   /** One at a time, since the model is slow and nobody is waiting. */
   async #nameThemes(): Promise<void> {
     const state = this.#themes;
-    if (!state || !this.llm) return;
+    const llm = this.#llmFor('theme');
+    if (!state || !llm) return;
     let better = false;
     for (const [i, theme] of state.themes.entries()) {
       if (theme.written || this.#tried.has(theme.id)) continue;
       this.#tried.add(theme.id);
       const taken = state.themes.filter((t) => t.written).map((t) => t.name);
-      const named = await nameTheme(theme, this.#items, this.llm, taken, this.#stop.signal);
+      let named: Theme | undefined;
+      try {
+        named = await nameTheme(theme, this.#items, llm, taken, this.#stop.signal);
+      } catch {
+        // Too busy, so this one and the rest are asked about another time.
+        this.#tried.delete(theme.id);
+        break;
+      }
       if (this.#themes !== state) return;
       if (!named) continue;
       state.themes[i] = named;
@@ -365,11 +414,11 @@ export class Core {
 
   // ---- Asking it ----
 
-  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal } = {}): Promise<SearchAnswer> {
-    const { filter = {}, limit = 60, episodes = 12, signal } = options;
+  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal | undefined; viewer?: string | undefined } = {}): Promise<SearchAnswer> {
+    const { filter = {}, limit = 60, episodes = 12, signal, viewer } = options;
     const words = text.trim();
     if (!words) return { titles: [], episodes: [], meaning: false };
-    const asked = await embedQuery(words, this.#ready(), signal);
+    const asked = await embedQuery(words, this.#ready().map((e) => this.#embedderFor(e, 'query', viewer)), signal);
     signal?.throwIfAborted();
     const types = filter.types ?? TITLES;
     const wantsTitles = types.filter((t) => t !== 'Episode');
@@ -401,22 +450,26 @@ export class Core {
     return readPrompt(text, this.#vocabulary(lists));
   }
   /** What was said, with names from the library put right. Empty when nothing was. */
-  async hear(audio: Float32Array, visible?: Visible, signal?: AbortSignal): Promise<string> {
+  async hear(audio: Float32Array, visible?: Visible, signal?: AbortSignal, viewer?: string): Promise<string> {
     if (!this.#recogniser) throw new Error('There is no speech model');
-    const text = await this.#recogniser.transcribe(audio, signal);
+    const text = await this.#recogniser.transcribe(audio, signal, (resource, work) => this.#gate.run(resource, { kind: 'speech', viewer, signal }, work)).catch((e: unknown) => {
+      if (isBusy(e) || refused(e)) throw new AiError('busy', 'Too many people are speaking at once. Try again in a moment');
+      throw e;
+    });
     const titles = visible ? new TitleIndex([...this.#items.values()].filter((i) => i.type !== 'Episode' && visible.has(i.id))) : this.titles;
     return correct(text, { titles, people: this.people });
   }
-  /** What the language model makes of it. Undefined without one, or when it fails. */
-  async plan(text: string, lists: readonly string[] = [], signal?: AbortSignal): Promise<QueryPlan | undefined> {
+  /** What the language model makes of it. Undefined without one, when it fails, or when it is too busy. */
+  async plan(text: string, lists: readonly string[] = [], signal?: AbortSignal, viewer?: string): Promise<QueryPlan | undefined> {
     this.#quietUntil = Date.now() + QUIET_MS;
     this.#aside?.abort();
-    return this.llm && planPrompt(text, this.llm, this.#vocabulary(lists), signal ? { signal } : {});
+    const llm = this.#llmFor('question', viewer);
+    return llm && planPrompt(text, llm, this.#vocabulary(lists), signal ? { signal } : {});
   }
 
   /** Carries out a plan. `only` and `not` are ids that depend on the viewer, such as what they have watched. */
-  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; limit?: number; visible?: Visible } = {}): Promise<PlanAnswer> {
-    const { limit = 60, visible } = options;
+  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; limit?: number; visible?: Visible; signal?: AbortSignal; viewer?: string } = {}): Promise<PlanAnswer> {
+    const { limit = 60, visible, signal, viewer } = options;
     const { filters: f, sort } = plan;
     const filter: Filter = {
       genres: f.genres, people: f.people, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
@@ -445,7 +498,7 @@ export class Core {
     }
     if (text) {
       // Enough to still fill the page after the viewer's own limits.
-      const found = await this.search(text, { filter, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible ? { episodes: 200 } : {}) });
+      const found = await this.search(text, { filter, signal, viewer, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible ? { episodes: 200 } : {}) });
       return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference };
     }
     const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && matches(i, filter));
@@ -525,6 +578,10 @@ export class Core {
       .slice(0, limit);
   }
 }
+
+/** Which queue its requests belong in. One that does not say runs here, if it makes vectors. */
+const placeOf = (model: AiProvider | Embedder): Resource =>
+  model.resource ?? ('chatJson' in model ? { key: 'llm', name: 'language model', job: 'llm', at: 'hosted' } : BUILT_IN_MODELS);
 
 /** The same rules as the stores apply, for lists made without them. */
 function matches(i: IndexItem | undefined, f: Filter): boolean {

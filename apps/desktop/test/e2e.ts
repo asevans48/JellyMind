@@ -1020,13 +1020,13 @@ try {
         await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
       });
       await step('an AI server is chosen in Settings, and its key stays out of sight', async () => {
-        const asked: { route: string; key: string; genres: boolean }[] = [];
+        const asked: { route: string; key: string; genres: boolean; probe: boolean }[] = [];
         const ai = createServer((req, res) => void (async () => {
           let body = '';
           for await (const chunk of req) body += String(chunk);
           // It answers one question only: which genres a title belongs to.
           const genres = body.includes('"name":"genres"');
-          asked.push({ route: req.url ?? '', key: req.headers.authorization ?? '', genres });
+          asked.push({ route: req.url ?? '', key: req.headers.authorization ?? '', genres, probe: body.includes('Count from') });
           const ok = req.headers.authorization === 'Bearer mock-ai-key';
           const fits = body.includes('Signal North (') ? [{ genre: 'Western', score: 8 }] : [];
           res.writeHead(!ok ? 401 : genres || req.url === '/v1/models' ? 200 : 500, { 'Content-Type': 'application/json' });
@@ -1045,6 +1045,9 @@ try {
         await shot('ai-server');
         await button('Use these').click();
         await page.locator('.facts dd', { hasText: 'talker' }).waitFor();
+        // It does not answer when it is measured, so the safe limit stays.
+        await page.getByText('Takes 2 requests at a time.').waitFor({ timeout: 20_000 });
+        await shot('ai-queue');
         const known = await page.evaluate(() => (globalThis as unknown as { jellymind: { aiServer(): Promise<unknown> } }).jellymind.aiServer());
         assert.deepEqual(known, { ok: { url: address, hasKey: true, fromEnvironment: false, llm: 'talker' } });
         assert(!readFileSync(join(data, 'ai-server')).includes('mock-ai-key'), 'the key was saved in the clear');
@@ -1069,7 +1072,7 @@ try {
         await page.getByRole('alert').filter({ hasText: 'did not accept that key' }).waitFor();
         assert.deepEqual(elsewhere, ['']);
         await button('Cancel').click();
-        const plans = () => asked.filter((a) => a.route === '/v1/chat/completions' && !a.genres && a.key === 'Bearer mock-ai-key').length;
+        const plans = () => asked.filter((a) => a.route === '/v1/chat/completions' && !a.genres && !a.probe && a.key === 'Bearer mock-ai-key').length;
         const before = plans();
         await page.getByLabel('Search', { exact: true }).fill('people who slowly stop trusting each other somewhere cold');
         await page.keyboard.press('Enter');

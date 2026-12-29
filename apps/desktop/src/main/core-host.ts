@@ -17,10 +17,13 @@ export function viewOf(phase: Phase, status: IndexStatus | undefined): IndexView
   const embedders = status?.embedders ?? [];
   const best = embedders.find((e) => !e.working) ?? embedders.toSorted((a, b) => b.done - a.done)[0];
   const items = status?.items ?? 0;
+  const queues = status?.queues?.filter((q) => q.job !== 'built-in') ?? [];
+  const queue = queues.find((q) => q.job === 'llm') ?? queues[0];
   const learning = best !== undefined && best.done < items;
   return {
     state: phase === 'open' ? (learning ? 'learning' : 'ready') : phase,
     items, matched: status?.matched ?? 0, ...(status?.sorted ? { sorted: status.sorted } : {}), usable: phase !== 'failed' && (status?.usable ?? false), hears: phase !== 'failed' && (status?.hears ?? false), learned: best?.done ?? 0, builtIn: best?.name.startsWith('local:') ?? false,
+    ...(queue && phase !== 'failed' ? { queue: { limit: queue.limit, waiting: queue.waiting } } : {}),
     ...(best ? { model: best.name.replace(/^\w+:/, '').replace(/[@:].*$/, '') } : {}),
   };
 }

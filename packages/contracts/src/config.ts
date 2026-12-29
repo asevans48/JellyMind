@@ -23,6 +23,7 @@ const EnvSchema = z.object({
   JELLYMIND_JELLYFIN_ALLOW_SIGN_IN: flag(false),
   JELLYMIND_AI_BASE_URL: httpUrl.optional(),
   JELLYMIND_AI_API_KEY: z.string().optional(),
+  JELLYMIND_AI_MAX_PARALLEL: z.coerce.number().int().min(1).optional(),
   JELLYMIND_EMBEDDINGS_SOURCE: z.enum(['auto', 'built-in', 'server']).default('auto'),
   JELLYMIND_EMBEDDINGS_MODEL: z.string().optional(),
   JELLYMIND_EMBEDDINGS_DIMENSIONS: z.coerce.number().int().positive().optional(),
@@ -49,6 +50,8 @@ export interface AiConfig {
   embeddings?: { model: string; dimensions?: number };
   llm?: { model: string };
   stt?: { model: string };
+  /** How many requests each of its models gets at once. Without it that is found out. */
+  maxParallel?: number | undefined;
 }
 
 /** auto: the AI server when it has a model, with the built-in model kept ready behind it. */
@@ -117,6 +120,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
       ? {
           baseUrl: e.JELLYMIND_AI_BASE_URL,
           apiKey: e.JELLYMIND_AI_API_KEY,
+          maxParallel: e.JELLYMIND_AI_MAX_PARALLEL,
           embeddings: e.JELLYMIND_EMBEDDINGS_MODEL
             ? { model: e.JELLYMIND_EMBEDDINGS_MODEL, dimensions: e.JELLYMIND_EMBEDDINGS_DIMENSIONS }
             : undefined,

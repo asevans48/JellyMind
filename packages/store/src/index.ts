@@ -55,6 +55,19 @@ export interface StoredItem {
   text: string;
 }
 
+/** Places at a model that several processes share. One that dies gives its places back when they run out. */
+export interface Places {
+  /**
+   * A place for `ticket`, when fewer than `most` are taken and nobody who asked earlier is owed it. Answers how many are
+   * taken with this one, or undefined. Asking again soon with the same ticket keeps its turn; viewers go before background work.
+   */
+  take(resource: string, ticket: string, most: number, background: boolean): Promise<number | undefined>;
+  /** Still in use. */
+  keep(resource: string, ticket: string): Promise<void>;
+  /** Gives back a place, or a turn. */
+  leave(ticket: string): Promise<void>;
+}
+
 /** Where the index lives. Every implementation must pass the suite in conformance.ts. */
 export interface SearchStore {
   hashes(): Promise<Map<string, string>>;
@@ -79,5 +92,7 @@ export interface SearchStore {
   /** Small values Core keeps, such as named themes. */
   getState(key: string): Promise<string | undefined>;
   setState(key: string, value: string): Promise<void>;
+  /** Only where several processes can use the index at once. */
+  readonly places?: Places | undefined;
   close(): Promise<void>;
 }

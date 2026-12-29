@@ -46,6 +46,12 @@ describe('loadConfig', () => {
       baseUrl: 'http://ai.test:4000', embeddings: undefined,
     });
   });
+  it('takes a whole number of requests at once, from one', () => {
+    const ai = { ...base, JELLYMIND_AI_BASE_URL: 'http://ai.test:4000' };
+    expect(loadConfig(ai).ai?.maxParallel).toBeUndefined();
+    expect(loadConfig({ ...ai, JELLYMIND_AI_MAX_PARALLEL: '3' }).ai?.maxParallel).toBe(3);
+    for (const v of ['0', '1.5', 'many']) expect(failure({ ...ai, JELLYMIND_AI_MAX_PARALLEL: v }).message).toContain('JELLYMIND_AI_MAX_PARALLEL');
+  });
 
   it('will not offload embeddings to a server that is not set', () => {
     expect(loadConfig(base).embeddingsSource).toBe('auto');
