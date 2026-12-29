@@ -753,7 +753,9 @@ move it for the others. The server keeps what a channel is and where each viewer
 works out the lineup, from the same code as on the desktop, with what it reads from Jellyfin.
 
 **4. The server on Windows.** It starts with `node` and a settings file, with no bash and no
-Docker, and can be set to start with the machine. To check there: the DuckDB full-text extension,
+Docker, and can be set to start with the machine, as a Windows service, so that it comes and goes with
+the computer like Jellyfin does. An app is given one address, the JellyMind server's, and learns
+Jellyfin's from it. To check there: the DuckDB full-text extension,
 the built-in models, a clean stop (Windows does not send the signal the server waits for today),
 and how much memory and processor it takes beside Jellyfin.
 
@@ -1192,6 +1194,7 @@ it is used with read-only mode off.
 | 20 | Which computer runs the JellyMind server for the Fire TV? | Settled by the owner: the micro PC that runs Jellyfin. Windows 11, 16 GB, an old i5, no Docker, and busy with ripping and other programs. The AI server is another, powerful machine that serves large language models only: no embeddings, no speech |
 | 21 | How big a machine is assumed? | Settled by the owner: a small one. An enthusiast's server is one modest computer that does other things too, so the default is one JellyMind process with a DuckDB file and built-in models, taking turns and leaving room for the rest. Larger setups are scaled up to from there |
 | 22 | Clustering? | Settled by the owner: later. What it needs is put in now: requests that need nothing from the one before, shared things (places at the AI server, a viewer's data, channels) behind interfaces with a one-process form and a Postgres form, and roles that can be split. Running several processes is built after everything else in section 4.11 |
+| 23 | Replace Jellyfin with a server of our own, or put JellyMind inside it? | Settled by the owner on 2026-12-29: neither. Jellyfin stays the media server: it finds and names the files, converts what a device cannot play, and serves every other Jellyfin app in the house. JellyMind runs beside it as its own process, so one can stop or be updated without the other. Dropping Jellyfin would free a few hundred megabytes on a small machine and none of the work of converting video. What a viewer owns is kept by a neutral viewer and media server id, so another media source later needs no change to the tables |
 
 ## 9. References
 
