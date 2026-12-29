@@ -1,3 +1,4 @@
+import { renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ARRAY, arrayValue, DOUBLE, DuckDBInstance, FLOAT, INTEGER, LIST, listValue, VARCHAR, version,
@@ -34,6 +35,55 @@ export interface DuckDbOptions {
   path: string;
   /** The full-text extension, which ships with the app. Nothing is downloaded. */
   ftsExtension: string;
+  log?: ((line: string) => void) | undefined;
+}
+
+const quoted = (v: string) => `'${v.replaceAll("'", "''")}'`;
+const named = (v: string) => `"${v.replaceAll('"', '""')}"`;
+
+/** Another process has the file open. Its message is DuckDB's own, or that of Windows. */
+export const isInUse = (e: unknown): boolean => /could not set lock|used by another process/i.test((e as Error).message);
+
+/** Fails when the file is no JellyMind database, is damaged, or is in use. Changes nothing. */
+export async function checkFile(path: string): Promise<void> {
+  const db = await DuckDBInstance.create(path, { access_mode: 'READ_ONLY', autoinstall_known_extensions: 'false', autoload_known_extensions: 'false' });
+  try {
+    const c = await db.connect();
+    try {
+      for (const table of ['viewer_rows', 'channels', 'state']) await c.runAndReadAll(`SELECT * FROM ${table}`);
+    } finally {
+      c.closeSync();
+    }
+  } finally {
+    db.closeSync();
+  }
+}
+
+/**
+ * Takes away an index that this version cannot use: of another shape, or with a part missing. It is read from the
+ * media server again. The file stays, and so does everything in it that is not the index, above all what belongs to viewers.
+ */
+async function dropUnusableIndex(c: DuckDBConnection): Promise<boolean> {
+  const rows = (await c.runAndReadAll(`SELECT table_name, column_name, data_type FROM duckdb_columns()
+    WHERE database_name = current_database() AND schema_name = 'main' AND NOT internal ORDER BY table_name, column_index`)).getRowObjects();
+  const tables = new Map<string, string[]>();
+  for (const r of rows) {
+    const table = String(r['table_name']);
+    tables.set(table, [...(tables.get(table) ?? []), `${String(r['column_name'])} ${String(r['data_type'])}`]);
+  }
+  const is = (table: string, columns: string[]) => tables.get(table)?.join() === columns.join();
+  const itemsFit = !tables.has('items') || is('items', COLUMNS.map(([n, sql]) => `${n} ${sql.replace(' PRIMARY KEY', '')}`));
+  let vectorsFit = !tables.has('embedders') || is('embedders', ['fingerprint VARCHAR', 'tbl VARCHAR', 'size INTEGER']);
+  if (vectorsFit && tables.has('embedders')) {
+    const kept = (await c.runAndReadAll('SELECT tbl, size FROM embedders')).getRowObjects();
+    vectorsFit = kept.every((r) => is(String(r['tbl']), ['id VARCHAR', 'text VARCHAR', `v FLOAT[${Number(r['size'])}]`]));
+  }
+  if (itemsFit && vectorsFit) return false;
+  await c.run('BEGIN');
+  await c.run('DROP SCHEMA IF EXISTS fts_main_items CASCADE');
+  for (const table of tables.keys()) if (table === 'items' || table === 'embedders' || /^vectors_\d+$/.test(table)) await c.run(`DROP TABLE ${table}`);
+  await c.run('COMMIT');
+  return true;
 }
 
 /** One file on this machine. One process may write to it. */
@@ -45,19 +95,25 @@ export class DuckDbStore implements SearchStore {
   readonly #tables = new Map<string, { table: string; size: number }>();
   readonly viewers: DuckDbViewers;
   #writing: Promise<unknown> = Promise.resolve();
+  readonly #path: string;
+  #copying: Promise<void> | undefined;
+  #copier: DuckDBConnection | undefined;
+  #closing = false;
 
-  private constructor(db: DuckDBInstance, reader: DuckDBConnection, writer: DuckDBConnection) {
+  private constructor(path: string, db: DuckDBInstance, reader: DuckDBConnection, writer: DuckDBConnection) {
+    this.#path = path;
     this.#db = db;
     this.viewers = new DuckDbViewers(db);
     this.#reader = reader;
     this.#writer = writer;
   }
 
-  static async open({ path, ftsExtension }: DuckDbOptions): Promise<DuckDbStore> {
+  static async open({ path, ftsExtension, log }: DuckDbOptions): Promise<DuckDbStore> {
     const db = await DuckDBInstance.create(path, { autoinstall_known_extensions: 'false', autoload_known_extensions: 'false', threads: '4' });
     const [reader, writer] = [await db.connect(), await db.connect()];
-    await writer.run(`LOAD '${ftsExtension.replaceAll("'", "''")}'`);
-    const store = new DuckDbStore(db, reader, writer);
+    await writer.run(`LOAD ${quoted(ftsExtension)}`);
+    if (await dropUnusableIndex(writer)) log?.('The index in the database does not fit this version, so it is made again. What belongs to viewers stays.');
+    const store = new DuckDbStore(path, db, reader, writer);
     await writer.run(`CREATE TABLE IF NOT EXISTS items (${COLUMNS.map(([n, sql]) => `${n} ${sql}`).join(', ')})`);
     await writer.run('CREATE TABLE IF NOT EXISTS embedders (fingerprint VARCHAR PRIMARY KEY, tbl VARCHAR, size INTEGER)');
     await writer.run('CREATE TABLE IF NOT EXISTS state (key VARCHAR PRIMARY KEY, value VARCHAR)');
@@ -70,8 +126,49 @@ export class DuckDbStore implements SearchStore {
     return store;
   }
 
+  /**
+   * Readers and writers go on meanwhile: the copy is what the database was when it began. It gets its name only once it
+   * is complete.
+   */
+  async copyTo(path: string): Promise<void> {
+    if (this.#copying) throw new Error('A copy is being made already');
+    this.#copying = this.#copy(path).finally(() => (this.#copying = undefined));
+    return this.#copying;
+  }
+  async #copy(path: string): Promise<void> {
+    const part = `${path}.part`;
+    const clear = () => [part, `${part}.wal`].forEach((f) => rmSync(f, { force: true }));
+    const c = (this.#copier = await this.#db.connect());
+    try {
+      clear();
+      const [from] = (await c.runAndReadAll('SELECT current_database() AS name')).getRowObjects();
+      const to = `copy_${Date.now()}`;
+      await c.run(`ATTACH ${quoted(part)} AS ${to}`);
+      try {
+        if (this.#closing) throw new Error('The database is closing');
+        await c.run(`COPY FROM DATABASE ${named(String(from?.['name']))} TO ${to}`);
+      } finally {
+        // Also writes the last of it to the file.
+        await c.run(`DETACH ${to}`);
+      }
+      renameSync(part, path);
+    } catch (e) {
+      clear();
+      throw e;
+    } finally {
+      this.#copier = undefined;
+      c.closeSync();
+    }
+  }
+  size(): number {
+    return [this.#path, `${this.#path}.wal`].reduce((sum, f) => sum + (statSync(f, { throwIfNoEntry: false })?.size ?? 0), 0);
+  }
+
   async close(): Promise<void> {
-    await Promise.all([this.#writing, this.viewers.idle()]);
+    // A copy that is not finished is worth less than a quick stop. The next one is made after the next start.
+    this.#closing = true;
+    this.#copier?.interrupt();
+    await Promise.all([this.#writing, this.viewers.idle(), this.#copying?.catch(() => {})]);
     this.#reader.closeSync();
     this.#writer.closeSync();
     this.#db.closeSync();

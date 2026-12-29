@@ -1,0 +1,2 @@
+# The same line ends on every system, so scripts run and files compare equal after a checkout on Windows.
+* text=auto eol=lf

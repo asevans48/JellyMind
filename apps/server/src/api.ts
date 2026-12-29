@@ -3,8 +3,10 @@ import { fromPcm, isBusy } from '@jellymind/ai';
 import { AddMineSchema, PutMineSchema, QueryPlanSchema, RemoveChannelSchema, RemoveMineSchema, SaveChannelSchema } from '@jellymind/contracts';
 import type { Core } from '@jellymind/core';
 import { z } from 'zod';
+import type { JellyfinForApps } from './address.ts';
 import type { Keeper } from './keeper.ts';
 import { Refused } from './refused.ts';
+import type { Usage } from './usage.ts';
 import type { Viewer, Viewers } from './viewers.ts';
 
 /** Room for the ids of a large library, and no more. */
@@ -50,9 +52,9 @@ function limitIn(issues: readonly z.core.$ZodIssue[]): string | undefined {
   return undefined;
 }
 
-interface Call { core: Core; keeper: Keeper; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
+interface Call { core: Core; keeper: Keeper; usage: () => Usage; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
 const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
-  'GET /v1/status': async ({ core }) => core.status(),
+  'GET /v1/status': async ({ core, usage }) => ({ ...core.status(), usage: usage() }),
   'POST /v1/read': async ({ core, body }) => {
     const { text, lists } = Prompt.parse(await body());
     return core.read(text, lists);
@@ -97,15 +99,27 @@ const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
   'POST /v1/channels/remove': async ({ keeper, viewer, body }) => keeper.delete(viewer, RemoveChannelSchema.parse(await body()).id),
 };
 
+export interface ApiOptions {
+  /** Undefined while the index is opening. */
+  ready: () => Core | undefined;
+  viewers: Viewers;
+  keeper: Keeper;
+  /** Told to anyone. `host` is where the caller reached this server. */
+  jellyfin: (host: string | undefined) => JellyfinForApps;
+  usage: () => Usage;
+}
+
 /**
  * JellyMind's index over HTTP, and what it keeps for each viewer. It answers with ids only, and only ones the caller
  * may see or gave it. The app reads the titles themselves from Jellyfin with its own sign-in.
  */
-export function createApi(ready: () => Core | undefined, viewers: Viewers, keeper: Keeper): Server {
+export function createApi({ ready, viewers, keeper, jellyfin, usage }: ApiOptions): Server {
   const answer = async (req: IncomingMessage, signal: AbortSignal): Promise<unknown> => {
     const url = new URL(req.url ?? '/', 'http://here');
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /health') return true;
+    // For an app that knows only this server's address and has yet to sign in.
+    if (route === 'GET /v1/jellyfin') return jellyfin(req.headers.host);
     const handler = Object.hasOwn(ROUTES, route) ? ROUTES[route] : undefined;
     const token = tokenOf(req.headers.authorization);
     if (!token) throw new Refused(401, 'Send your Jellyfin access token');
@@ -117,7 +131,7 @@ export function createApi(ready: () => Core | undefined, viewers: Viewers, keepe
     if (!handler) throw new Refused(404, 'No such route');
     const core = ready();
     if (!core) throw new Refused(503, 'The index is still opening');
-    return handler({ core, keeper, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
+    return handler({ core, keeper, usage, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
   };
   const server = createServer((req, res) => {
     const gone = new AbortController();
@@ -133,8 +147,8 @@ export function createApi(ready: () => Core | undefined, viewers: Viewers, keepe
       },
     ).then(([status, body]) => {
       if (res.destroyed) return;
-      // Whatever was not read is thrown away with the connection.
-      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(status === 413 ? { Connection: 'close' } : {}) });
+      // Whatever was not read is thrown away with the connection. A server that is stopping takes no more on it.
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(status === 413 || !server.listening ? { Connection: 'close' } : {}) });
       res.end(JSON.stringify(body));
     }).catch(() => res.destroy());
   });

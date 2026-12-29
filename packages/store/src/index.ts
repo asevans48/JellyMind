@@ -134,5 +134,9 @@ export interface SearchStore {
   readonly viewers: ViewerStore;
   /** Only where several processes can use the index at once. */
   readonly places?: Places | undefined;
+  /** Only where the store is a file: a copy of everything as it is at one moment, made while the store is in use. */
+  copyTo?(path: string): Promise<void>;
+  /** Bytes on disk. Only where the store is a file. */
+  size?(): number;
   close(): Promise<void>;
 }

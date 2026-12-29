@@ -71,7 +71,18 @@ export interface AppConfig {
 
 export class ConfigError extends Error {
   override name = 'ConfigError';
+  /** Names of settings, so that each can be explained where it is set. */
+  readonly missing: string[];
+  readonly invalid: string[];
+  constructor(message: string, { missing = [], invalid = [] }: { missing?: string[]; invalid?: string[] } = {}) {
+    super(message);
+    this.missing = missing;
+    this.invalid = invalid;
+  }
 }
+
+/** Every setting `loadConfig` knows. */
+export const CONFIG_KEYS: readonly string[] = Object.keys(EnvSchema.shape);
 
 const JELLYFIN_ID = /^[0-9a-f]{32}$/i;
 
@@ -83,7 +94,7 @@ export function loadConfig(env: Record<string, string | undefined>): AppConfig {
   const parsed = EnvSchema.safeParse(present);
   if (!parsed.success) {
     const keys = [...new Set(parsed.error.issues.map((i) => String(i.path[0])))];
-    throw new ConfigError(`Missing or invalid settings: ${keys.join(', ')}`);
+    throw new ConfigError(`Missing or invalid settings: ${keys.join(', ')}`, { missing: keys.filter((k) => !(k in present)), invalid: keys.filter((k) => k in present) });
   }
   const e = parsed.data;
   const warnings: string[] = [];

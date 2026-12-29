@@ -22,7 +22,7 @@ import { fingerprint } from '@jellymind/sync';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
 import { openPlayback } from './playback.ts';
-import { keepAs, RemoteCore } from './remote-core.ts';
+import { jellyfinBehind, keepAs, RemoteCore } from './remote-core.ts';
 import { ServerData, type Copy } from './server-data.ts';
 import { onDevice } from './viewer-data.ts';
 
@@ -379,7 +379,8 @@ function moveIndex(c: Connected, server: string | undefined): void {
 }
 const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
 const Text = z.string().trim().min(1).max(500);
-const ConnectOptionsSchema = z.object({ url: Url, readOnly: z.boolean(), remember: z.boolean(), apiKey: Key });
+const Server = z.object({ url: Url, jellyfin: z.object({ address: Url, name: z.string().max(200) }) });
+const ConnectOptionsSchema = z.object({ url: Url, server: Server.optional(), readOnly: z.boolean(), remember: z.boolean(), apiKey: Key });
 const Connect = ConnectOptionsSchema.extend({ username: Text, password: z.string().max(500) });
 type Options = z.output<typeof ConnectOptionsSchema>;
 const signInConfig = ({ url, readOnly }: Options): JellyfinConfig => {
@@ -394,10 +395,23 @@ const signInConfig = ({ url, readOnly }: Options): JellyfinConfig => {
 async function listWith(client: JellyfinClient, key: string | undefined): Promise<void> {
   if (!(await client.useApiKey(key))) throw new Friendly('The server did not accept that API key');
 }
+/** A JellyMind server only accepts the sign-ins of its own Jellyfin server, so another one at that address is found out before signing in. */
+async function isBehind(client: JellyfinClient, server: Options['server']): Promise<void> {
+  if (!server) return;
+  const { id } = await jellyfinBehind(server.url);
+  if ((await client.serverInfo()).Id !== id) throw new Friendly('At that address is another Jellyfin server than the one your JellyMind server uses. Its settings name the address');
+}
 /** Opens the library and keeps the connection, if asked to. The password is never kept. */
 async function finish(client: JellyfinClient, username: string, o: Options, extra?: string): Promise<void> {
   const now: Saved = { url: client.baseUrl, userId: client.userId, username, token: client.accessToken, readOnly: o.readOnly, ...(extra ? { apiKey: extra } : {}) };
-  await begin(client, username, false, [], { ...now, remembered: o.remember && safeStorage.isEncryptionAvailable() });
+  const before = chosen.read();
+  if (o.server) chosen.write(o.server.url);
+  try {
+    await begin(client, username, false, [], { ...now, remembered: o.remember && safeStorage.isEncryptionAvailable() });
+  } catch (e) {
+    if (o.server) chosen.write(before);
+    throw e;
+  }
   if (o.remember) saved.write(now);
   else saved.forget();
 }
@@ -405,6 +419,7 @@ async function finish(client: JellyfinClient, username: string, o: Options, extr
 async function readyToSignIn(o: Options): Promise<JellyfinClient> {
   const client = makeClient(signInConfig(o));
   await client.checkVersion();
+  await isBehind(client, o.server);
   await listWith(client, o.apiKey);
   return client;
 }
@@ -420,6 +435,13 @@ type Handlers = { [K in Exclude<keyof Api, `on${string}`>]: (...args: unknown[])
 const handlers: Handlers = {
   status: async () => (status.phase === 'ready' ? { ...status, localChanges: connected?.library.localChanges ?? 0 } : status),
   retry: () => startup(),
+  findServer: async (input) => {
+    const parsed = Url.safeParse(input);
+    if (!parsed.success || new URL(parsed.data).username) throw new Friendly('That is not a web address');
+    const url = parsed.data;
+    const { address, name } = await jellyfinBehind(url);
+    return { url, jellyfin: { address: address.replace(/\/+$/, ''), name } };
+  },
   connect: async (input) => {
     const parsed = Connect.safeParse(input);
     if (!parsed.success) throw new Friendly('Fill in the server address and your username');
@@ -428,6 +450,7 @@ const handlers: Handlers = {
       if (r.readOnly && !r.password && r.apiKey) {
         const client = makeClient({ url: r.url, username: r.username, apiKey: r.apiKey, readOnly: true, allowTranscode: false, allowSignIn: false });
         await client.connect();
+        await isBehind(client, r.server);
         await finish(client, r.username, r);
       } else {
         const client = await readyToSignIn(r);
@@ -436,7 +459,7 @@ const handlers: Handlers = {
       }
     } catch (e) {
       // The form was replaced by the loading screen, so what it said is given to the next one.
-      if (status.phase !== 'connect') setStatus({ phase: 'connect', url: r.url, username: r.username, problem: explain(e) });
+      if (status.phase !== 'connect') setStatus({ phase: 'connect', url: r.url, username: r.username, problem: explain(e), ...(r.server ? { server: r.server } : {}) });
       throw e;
     }
   },
@@ -455,7 +478,7 @@ const handlers: Handlers = {
         await client.quickConnectFinish(secret);
         return finish(client, client.username ?? 'You', o, o.apiKey);
       }
-    })().catch((e: unknown) => setStatus({ phase: 'connect', url: o.url, problem: explain(e) }));
+    })().catch((e: unknown) => setStatus({ phase: 'connect', url: o.url, problem: explain(e), ...(o.server ? { server: o.server } : {}) }));
     return { code };
   },
   setApiKey: async (input) => {

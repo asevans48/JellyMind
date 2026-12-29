@@ -1233,6 +1233,47 @@ try {
           await page.getByRole('radio', { name: 'Watch later 0' }).waitFor();
         });
       });
+      await step('a new device needs only the address of the JellyMind server', async () => {
+        const here = { app, page, problems };
+        ({ app, page, problems } = await launch({}));
+        try {
+          await button('Use a JellyMind server').click();
+          const address = page.getByLabel('JellyMind server address');
+          await address.fill(mock.url);
+          await button('Continue').click();
+          await page.getByRole('alert').filter({ hasText: 'That is not a JellyMind server' }).waitFor();
+          await address.fill('http://127.0.0.1:1');
+          await button('Continue').click();
+          await page.getByRole('alert').filter({ hasText: 'could not be reached' }).waitFor();
+          await address.fill('127.0.0.1:18765');
+          await shot('one-address');
+          await button('Continue').click();
+          const found = page.getByRole('group', { name: 'Jellyfin server' });
+          await found.getByText('Mock', { exact: true }).waitFor();
+          await found.getByText(mock.url, { exact: true }).waitFor();
+          assert.equal(await page.getByLabel('Server address').count(), 0);
+          await page.getByRole('switch').click();
+          await page.getByLabel('Username').fill('demo');
+          await page.getByLabel('Password').fill('wrong');
+          await button('Sign in').click();
+          await page.getByRole('alert').filter({ hasText: 'did not accept' }).waitFor();
+          await found.waitFor();
+          await shot('one-address-found');
+          await page.getByLabel('Password').fill('demo');
+          await button('Sign in').click();
+          await movie('Night Ferry');
+          await rated(5);
+          await button('Settings').click();
+          await page.getByText('The index is on the JellyMind server at 127.0.0.1:18765').waitFor();
+          all.push(...problems);
+        } catch (e) {
+          if (shots) await page.screenshot({ path: join(shots, 'failure-elsewhere.png') });
+          throw e;
+        } finally {
+          await app.close();
+          ({ app, page, problems } = here);
+        }
+      });
       await step('says so when that server stops, and moves back to this computer', async () => {
         server.kill('SIGTERM');
         assert.equal(await stopped, 0, said);

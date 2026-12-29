@@ -300,6 +300,8 @@ select.pill { appearance: none; }
 .switch input:checked { background: var(--teal); }
 .switch input:checked::after { translate: 16px; background: var(--on-teal); }
 .problem { color: var(--error); font-size: 14px; }
+.found { display: grid; gap: 6px; justify-items: start; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
+.found p:first-child { display: grid; gap: 2px; }
 .quick { display: grid; gap: 6px; text-align: center; color: var(--dim); font-size: 14px; }
 .quick strong { font-size: 32px; letter-spacing: 0.16em; color: var(--text); font-variant-numeric: tabular-nums; }
 .loading { display: flex; align-items: center; gap: 16px; color: var(--dim); }

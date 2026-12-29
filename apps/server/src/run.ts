@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname } from 'node:path';
 import { embeddersFor, OpenAiCompatibleProvider, recogniserFor, type Embedder, type Gate, type Recogniser } from '@jellymind/ai';
@@ -6,11 +6,14 @@ import type { AppConfig } from '@jellymind/contracts';
 import { Core } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import type { SearchStore } from '@jellymind/store';
-import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
+import { DuckDbStore, ftsExtensionIn, isInUse } from '@jellymind/store-duckdb';
 import { connect, PostgresStore } from '@jellymind/store-postgres';
 import { indexPages, readCollections, visibleIds } from '@jellymind/sync';
+import { addressFor, isLoopback } from './address.ts';
 import { createApi } from './api.ts';
+import { Copies, copiesIn } from './copies.ts';
 import { Keeper } from './keeper.ts';
+import { Meter } from './usage.ts';
 import { Viewers, type Lookup } from './viewers.ts';
 
 export interface RunOptions {
@@ -20,6 +23,10 @@ export interface RunOptions {
   /** Used unless the settings name a database. */
   file: string;
   vendor: string;
+  /** Copies of the file. */
+  copies?: { folder: string; everyHours: number; keep: number } | undefined;
+  /** Jellyfin's address as apps reach it. Worked out from the one in `config` without it. */
+  jellyfinForApps?: string | undefined;
   builtIn: () => Promise<Embedder | undefined>;
   speech?: (() => Promise<Recogniser | undefined>) | undefined;
   /** Instead of the store the settings describe. */
@@ -30,13 +37,29 @@ export interface RunOptions {
 }
 const EVERY_MS = 15 * 60_000;
 const SOON_MS = 5000;
+/** Docker ends a container 10 seconds after asking it to stop. */
+const FINISH_MS = 8000;
 
 const identity = { deviceId: 'jellymind-server', deviceName: 'JellyMind server', version: '0.1.0' };
 
-function openStore({ config, file, vendor }: RunOptions): Promise<SearchStore> {
+/**
+ * The database holds what viewers own, which cannot be made again. So it is never deleted or replaced here: a file that
+ * does not open, or that is gone while there are copies of it, stops the start instead.
+ */
+async function openStore({ config, file, vendor, copies, log }: RunOptions): Promise<SearchStore> {
   if (config.databaseUrl) return PostgresStore.open({ db: connect(config.databaseUrl) });
-  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
-  return DuckDbStore.open({ path: file, ftsExtension: ftsExtensionIn(vendor) });
+  const ftsExtension = ftsExtensionIn(vendor);
+  if (!existsSync(ftsExtension)) throw new Error(`${ftsExtension} is missing. "node packages/store-duckdb/scripts/fetch-fts.ts" fetches it`);
+  if (file !== ':memory:') {
+    if (copies && !existsSync(file) && copiesIn(copies.folder).length) {
+      throw new Error(`The database ${file} is gone, but there are copies of it in ${copies.folder}. Restore one with "manage.ts restore", or move that folder away to start with nothing`);
+    }
+    mkdirSync(dirname(file), { recursive: true });
+  }
+  return DuckDbStore.open({ path: file, ftsExtension, log }).catch((e: unknown) => {
+    if (isInUse(e)) throw new Error(`The database ${file} is in use. Is JellyMind running already?`, { cause: e });
+    throw new Error(`The database ${file} could not be opened, and was left as it is. "manage.ts restore" goes back to a copy. DuckDB says: ${(e as Error).message}`, { cause: e });
+  });
 }
 
 /** Reads with the caller's own token, and never writes. */
@@ -57,14 +80,14 @@ const lookupIn = (config: AppConfig): Lookup => async (token, user) => {
   }
 };
 
-export interface Running { url: string; core: Core; synced: Promise<void>; close(): Promise<void> }
+export interface Running { url: string; core: Core; synced: Promise<void>; /** Lets requests finish for this long. */ close(waitMs?: number): Promise<void> }
 
 export async function run(options: RunOptions): Promise<Running> {
   const { config, log = () => {} } = options;
   // It has no reason to change anything on Jellyfin, so it cannot, whatever the settings say.
   const client = new JellyfinClient({ ...config.jellyfin, readOnly: true, allowTranscode: false, allowSignIn: false }, identity);
   await client.connect();
-  const { Id: source } = await client.serverInfo();
+  const { Id: source, ServerName: name = 'Jellyfin' } = await client.serverInfo();
   if (!source) throw new Error('The Jellyfin server did not say which one it is');
   const store = options.store ?? (await openStore(options));
   const embedders = await embeddersFor(config, options.builtIn);
@@ -107,18 +130,32 @@ export async function run(options: RunOptions): Promise<Running> {
     },
   });
 
-  const server = createApi(() => core, viewers, new Keeper(store.viewers, source));
+  const jellyfin = options.jellyfinForApps ?? config.jellyfin.url;
+  if (isLoopback(jellyfin)) {
+    log(options.jellyfinForApps
+      ? 'JELLYMIND_JELLYFIN_PUBLIC_URL is an address that works on this computer only, so apps on other devices are given the one they reached JellyMind at, with that port'
+      : "Jellyfin's address in the settings works on this computer only, so apps on other devices are given the one they reached JellyMind at, with Jellyfin's port. If that is not right, set JELLYMIND_JELLYFIN_PUBLIC_URL");
+  }
+  const meter = new Meter();
+  const copies = options.copies && options.file !== ':memory:' ? new Copies({ store, ...options.copies, log }) : undefined;
+  const server = createApi({
+    ready: () => core, viewers, keeper: new Keeper(store.viewers, source), usage: () => meter.usage(store.size?.()),
+    jellyfin: (host) => ({ address: addressFor(jellyfin, host), id: source, name }),
+  });
   await new Promise<void>((ok, no) => server.once('error', no).listen(options.port, options.host, ok));
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://${options.host.includes(':') ? `[${options.host}]` : options.host}:${port}`, core, synced,
-    close: async () => {
+    close: async (waitMs = FINISH_MS) => {
       closed.abort();
+      copies?.stop();
+      meter.close();
       clearInterval(timer);
       clearTimeout(soon);
       unwatch();
-      server.closeAllConnections();
+      const cut = setTimeout(() => server.closeAllConnections(), waitMs);
       await new Promise<void>((done) => server.close(() => done()));
+      clearTimeout(cut);
       await syncing?.catch(() => {});
       await core.close();
     },

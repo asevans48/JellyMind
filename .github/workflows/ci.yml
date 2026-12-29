@@ -22,6 +22,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm model
       - run: pnpm check
+      # Plain node, which refuses syntax that the tests let through.
+      - name: Run the server as its owner does
+        run: node apps/server/test/smoke.ts
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .node-version, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm model
+      - run: pnpm typecheck
+      - run: pnpm test
+      # Settings in a folder with a space; start, stop, copies, a hard end and restoring, against the mock Jellyfin.
+      - name: Run the server as its owner does
+        run: node apps/server/test/smoke.ts
+      # The runner's account is an administrator, so the task is really registered, started, ended, held and removed.
+      - name: Install it as a startup task, and remove it
+        run: node apps/server/test/smoke.ts --task
   image:
     runs-on: ubuntu-latest
     steps:

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Status } from '../api.ts';
+import type { FoundServer, Status } from '../api.ts';
 import { api, message } from './bridge.ts';
 
 export function Connect({ status }: { status: Extract<Status, { phase: 'connect' }> }) {
@@ -9,10 +9,14 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
   const [apiKey, setApiKey] = useState('');
   const [remember, setRemember] = useState(true);
   const [readOnly, setReadOnly] = useState(true);
+  /** The JellyMind server that said where Jellyfin is. */
+  const [server, setServer] = useState<FoundServer | undefined>(status.server);
+  /** Its address, while that is being asked for. */
+  const [asking, setAsking] = useState<string>();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(status.problem ?? '');
-  const options = { url, readOnly, remember, ...(apiKey ? { apiKey } : {}) };
+  const options = { url: server?.jellyfin.address ?? url, ...(server ? { server } : {}), readOnly, remember, ...(apiKey ? { apiKey } : {}) };
   const attempt = async (f: () => Promise<unknown>) => {
     setBusy(true);
     setProblem('');
@@ -23,6 +27,31 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
       setBusy(false);
     }
   };
+  if (asking !== undefined) {
+    return (
+      <main className="connect">
+        <form className="panel connect-card" onSubmit={(e) => {
+          e.preventDefault();
+          void attempt(async () => {
+            setServer(await api.findServer(asking));
+            setAsking(undefined);
+            setBusy(false);
+          });
+        }}>
+          <p className="brand"><span className="dot" />JellyMind</p>
+          <h1>Use a JellyMind server</h1>
+          <label>JellyMind server address<input value={asking} onChange={(e) => setAsking(e.target.value)} placeholder="http://media-box:8765" autoFocus spellCheck={false} required /></label>
+          <p className="meta">It says which Jellyfin server to sign in to. Your sign-in is sent to it with each question, and it keeps your ratings, lists, channels and Watch later queue for all your devices. Use only a server you trust.</p>
+          {problem && <p className="problem" role="alert">{problem}</p>}
+          <button type="submit" className="primary" disabled={busy || !asking.trim()}>{busy ? 'Asking it…' : 'Continue'}</button>
+          <button type="button" className="text-button" onClick={() => {
+            setAsking(undefined);
+            setProblem('');
+          }}>Sign in with the address of Jellyfin instead</button>
+        </form>
+      </main>
+    );
+  }
   return (
     <main className="connect">
       <form
@@ -34,14 +63,22 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
       >
         <p className="brand"><span className="dot" />JellyMind</p>
         <h1>Sign in to Jellyfin</h1>
-        <label>Server address<input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://jellyfin.local:8096" autoFocus={!url} spellCheck={false} required /></label>
-        <label>Username<input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" spellCheck={false} required /></label>
-        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={!!url && !!username} /></label>
+        {server ? (
+          <div className="found" role="group" aria-label="Jellyfin server">
+            <p><strong>{server.jellyfin.name}</strong><span className="meta">{server.jellyfin.address}</span></p>
+            <p className="meta">Named by the JellyMind server at {new URL(server.url).host}</p>
+            <button type="button" className="text-button" disabled={busy} onClick={() => setServer(undefined)}>Use another server</button>
+          </div>
+        ) : (
+          <label>Server address<input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://jellyfin.local:8096" autoFocus={!url} spellCheck={false} required /></label>
+        )}
+        <label>Username<input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus={!!server && !username} autoComplete="off" spellCheck={false} required /></label>
+        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={(!!url || !!server) && !!username} /></label>
         <label className="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>Remember me</span></label>
         <label className="switch">
           <input type="checkbox" role="switch" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
           <span><strong>Read-only</strong><span className="meta">{readOnly
-            ? 'Your library is never changed. Your progress and lists stay on this device.'
+            ? `Your library is never changed. Your progress and lists ${server ? 'are kept on your JellyMind server' : 'stay on this device'}.`
             : 'Your progress and lists are saved to your Jellyfin account.'}</span></span>
         </label>
         <details>
@@ -57,6 +94,10 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
               setCode((await api.quickConnect(options)).code);
               setBusy(false);
             })}>Use Quick Connect</button>}
+        {!server && <button type="button" className="text-button" disabled={busy} onClick={() => {
+          setProblem('');
+          setAsking('');
+        }}>Use a JellyMind server</button>}
         {status.again && <button type="button" className="text-button" onClick={() => void api.retry()}>Try the last connection again</button>}
         {remember && <p className="meta">Your password is not kept. The sign-in is encrypted with a key in this device's keychain.</p>}
       </form>

@@ -243,6 +243,8 @@ export class Core {
         await this.#store.putVectors(e.fingerprint, todo.map((t, i) => ({ ...t, vector: vectors[i] ?? [] })));
         this.#vectors = undefined;
       } catch {
+        // Closing ends the request too, and the signal does not come a second time.
+        if (signal.aborted) return;
         // The AI server may be off for a while. The next embedder keeps searches working meanwhile.
         await new Promise<void>((done_) => {
           const timer = setTimeout(done_, RETRY_MS);

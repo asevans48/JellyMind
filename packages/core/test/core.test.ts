@@ -37,6 +37,12 @@ describe('what the model reads', () => {
 });
 
 describe.skipIf(!existsSync(ftsExtension))('core', () => {
+  it('closes at once while it is learning the library', async () => {
+    const c = await core();
+    const started = performance.now();
+    await c.close();
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
   it('finds by plot, name and person, and says why', async () => {
     const c = await core();
     await c.embedded();

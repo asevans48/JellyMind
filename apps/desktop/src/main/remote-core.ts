@@ -1,5 +1,6 @@
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Found, Home, IndexStatus, PlanAnswer, Reading } from '@jellymind/core';
+import { z } from 'zod';
 import type { IndexView } from '../api.ts';
 import { viewOf, type Index, type Phase } from './core-host.ts';
 
@@ -22,6 +23,22 @@ export const askAs = (url: string, who: { token: string; userId: string }, close
   };
 };
 const KEEP_WAIT_MS = 8000;
+const Behind = z.object({ ok: z.object({ address: z.url({ protocol: /^https?$/ }).refine((u) => !new URL(u).username), id: z.string().min(1), name: z.string() }) });
+/** Which Jellyfin server a JellyMind server belongs to. It tells anyone, so nothing is sent. */
+export async function jellyfinBehind(url: string): Promise<z.output<typeof Behind>['ok']> {
+  let response: Response;
+  try {
+    response = await fetch(`${url}/v1/jellyfin`, { redirect: 'error', signal: AbortSignal.timeout(KEEP_WAIT_MS) });
+  } catch (e) {
+    throw new Error('The JellyMind server could not be reached', { cause: e });
+  }
+  const reply: unknown = await response.json().catch(() => undefined);
+  const said = Behind.safeParse(reply);
+  if (said.success) return said.data.ok;
+  // One from before this question asks for a sign-in instead.
+  if (response.status === 401 && typeof (reply as { problem?: unknown } | undefined)?.problem === 'string') throw new Error('That JellyMind server is an older version. Update it, or sign in with the address of Jellyfin');
+  throw new Error('That is not a JellyMind server');
+}
 /** The same for what the server keeps for the viewer. */
 export const keepAs = (url: string, who: { token: string; userId: string }): Ask => {
   const ask = askAs(url, who);

@@ -5,13 +5,17 @@ import type { Card, Channel, ChannelDraft, Cue, Entry, HomeParts, Library, ListC
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
   /** `again`: there is a saved connection that can be tried once more. */
-  | { phase: 'connect'; url: string; username?: string; problem?: string; again?: boolean }
+  | { phase: 'connect'; url: string; username?: string; problem?: string; again?: boolean; server?: FoundServer }
   | { phase: 'loading' }
   | { phase: 'ready'; user: string; server: string; version: string; readOnly: boolean; fromEnvironment: boolean; warnings: string[]; localChanges: number; remembered: boolean; hasApiKey: boolean }
   | { phase: 'error'; message: string };
 
+/** A JellyMind server, and the Jellyfin server it says it belongs to. */
+export interface FoundServer { url: string; jellyfin: { address: string; name: string } }
 export interface ConnectOptions {
   url: string;
+  /** Use the index of this one from the start. */
+  server?: FoundServer;
   /** Nothing about the library is changed on the server. */
   readOnly: boolean;
   /** Kept in this device's keychain. Otherwise it lasts until the app closes. */
@@ -140,6 +144,8 @@ export interface Api {
   status(): Promise<Status>;
   /** Tries the configured or saved connection again. */
   retry(): Promise<void>;
+  /** Asks a JellyMind server which Jellyfin server to sign in to. */
+  findServer(url: string): Promise<FoundServer>;
   connect(request: ConnectRequest): Promise<void>;
   quickConnect(options: ConnectOptions): Promise<{ code: string }>;
   signOut(): Promise<void>;
@@ -216,7 +222,7 @@ export interface Api {
   onCues(f: (key: string, run: number, cues: Cue[]) => void): () => void;
 }
 export const CALLS = [
-  'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
+  'status', 'retry', 'findServer', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
   'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setRating', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

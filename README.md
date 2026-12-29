@@ -11,7 +11,7 @@ pnpm install
 pnpm model      # the built-in models for search and speech, 280 MB, once
 pnpm app:mock   # an invented library; nothing leaves this machine
 pnpm app        # your own server, from .env.local and secrets/; or the connect screen if none is set
-pnpm server     # one index for every device, read from your server; see docs/PLAN.md 4.7
+pnpm server     # one index for every device, read from your server; see docs/PLAN.md 4.7. On Windows, see below
 ```
 
 JellyMind starts in read-only mode: it changes nothing on the server, and keeps your list and
@@ -34,6 +34,53 @@ your AI server.
 
 The built-in search model is EmbeddingGemma, and the speech model is Moonshine (MIT). Gemma is provided under and subject to the Gemma Terms of Use
 found at gemma.ai/resources/terms.
+
+## Running the server on Windows
+
+The JellyMind server runs beside Jellyfin on the same PC. It reads your library from Jellyfin and changes
+nothing there. Your ratings, lists and channels are kept in its own database.
+
+1. **Install Node.js 24 or newer** from [nodejs.org](https://nodejs.org), with the normal installer.
+2. **Put JellyMind in a folder** such as `C:\JellyMind`: download it as a ZIP from GitHub and unpack it, or use `git clone`.
+3. **Open a terminal in that folder** (right-click in it, "Open in Terminal") and run these, once. They work in PowerShell and in cmd.
+   The second one downloads the search and speech models, 280 MB, and the third DuckDB's text search.
+
+   ```
+   npx.cmd -y pnpm@12.31.0 install --prod --frozen-lockfile --filter "@jellymind/server..."
+   node scripts/fetch-model.ts
+   node packages/store-duckdb/scripts/fetch-fts.ts
+   node apps/server/src/manage.ts setup
+   ```
+
+4. **Fill in the two files** that `setup` names. They are in `%LOCALAPPDATA%\JellyMindServer`; paste that into Explorer's address bar.
+   - `secrets.env`: an API key (in Jellyfin: Dashboard, API Keys) and the name of a Jellyfin user who sees everything.
+   - `settings.env`: Jellyfin's address, which is right already when Jellyfin is on this PC. The rest can stay as it is.
+5. **Try it**: `node apps/server/src/main.ts`. It says "JellyMind is listening", or what is missing. Ctrl+C stops it.
+6. **Let it start with Windows**: right-click Start, choose "Terminal (Admin)", go to the folder with `cd C:\JellyMind`, and run
+   `node apps/server/src/manage.ts install`. It then starts with the PC, also before anyone signs in, and comes back within
+   a minute if it dies. It runs under your account without administrator rights, and Windows' firewall lets your home network reach it.
+
+In the app, choose "Use a JellyMind server" and type this PC's address, such as `http://192.168.1.10:8765`. The app learns from it where
+Jellyfin is. When it gets that wrong, set `JELLYMIND_JELLYFIN_PUBLIC_URL`.
+
+Once it is installed, these need "Terminal (Admin)" too:
+
+| | |
+|---|---|
+| `node apps/server/src/manage.ts stop` | Stops it properly. It stays off, also after a restart of the PC, until `start` |
+| `node apps/server/src/manage.ts start` | Starts it again. After a change to the settings, use `stop` and then `start`. After a change of the port or the host, `install` again |
+| `node apps/server/src/manage.ts remove` | Takes it out of Windows. The settings and the database stay |
+| `node apps/server/src/manage.ts restore` | Lists the copies of the database |
+
+**The log** is `logs\server.log` in the folder with the settings. It starts a new file at 2 MB and keeps three older ones.
+
+**The copies.** Once a day the database, `jellymind.duckdb` in the same folder, is copied to `copies` beside it, and the last 7 are kept.
+Another disk is safer: set `JELLYMIND_COPIES_FOLDER`. Do not delete the database to "start fresh": your ratings, lists and channels are in it.
+
+To go back to a copy, run `stop`, then `restore newest` or `restore` with a name from the list, then `start`. The database that was there is kept
+beside it, with `before-restore` in its name.
+
+**To update**, run `stop`, replace the folder's contents with the new version, run the first three commands of step 3 again, and then `start`.
 
 ## Package it
 

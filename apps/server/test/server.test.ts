@@ -5,7 +5,9 @@ import { LIBRARY, MOCK_API_KEY, MOCK_CHILD, MOCK_USER, MockJellyfin, RESTRICTED,
 import { PostgresStore } from '@jellymind/store-postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pglite } from '../../../packages/store-postgres/test/pglite.ts';
+import { addressFor, isLoopback } from '../src/address.ts';
 import { run, type Running } from '../src/run.ts';
+import { Meter } from '../src/usage.ts';
 import { Viewers } from '../src/viewers.ts';
 
 let mock: MockJellyfin;
@@ -129,6 +131,61 @@ it('turns away everything else', async () => {
   expect((await fetch(`${server.url}/v1/read`, { method: 'POST', headers: { Authorization: `Bearer ${tokens['demo']}` }, body: '{' })).status).toBe(400);
   expect((await call('demo', 'read', { text: 'x', lists: ['y'.repeat(5_000_000)] })).status).toBe(413);
   expect(await (await fetch(`${server.url}/health`)).json()).toEqual({ ok: true });
+});
+it('tells anyone which Jellyfin server it belongs to, and nothing else', async () => {
+  const r = await fetch(`${server.url}/v1/jellyfin`);
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({ ok: { address: mock.url, id: 'mock', name: 'Mock' } });
+  expect((await fetch(`${server.url}/v1/jellyfin`, { method: 'POST' })).status).toBe(401);
+});
+it('gives apps an address that works where they are', () => {
+  const here = 'http://127.0.0.1:8096';
+  expect(addressFor('http://media-box:8096', '203.0.113.10:8765')).toBe('http://media-box:8096');
+  expect(addressFor(here, '203.0.113.10:8765')).toBe('http://203.0.113.10:8096');
+  expect(addressFor(`${here}/jellyfin`, 'media-box:8765')).toBe('http://media-box:8096/jellyfin');
+  expect(addressFor('http://localhost:8096', '[fd00::1]:8765')).toBe('http://[fd00::1]:8096');
+  for (const odd of [undefined, '', 'a/b', 'user@evil.test', 'x y']) expect(addressFor(here, odd)).toBe(here);
+  expect(['http://127.0.0.1', 'http://localhost', 'http://[::1]:1'].every(isLoopback)).toBe(true);
+  expect(isLoopback('http://203.0.113.10:8096')).toBe(false);
+});
+it('says what it takes from the machine', async () => {
+  const { usage } = await ok<{ usage: Record<string, number> }>('demo', 'status');
+  expect(usage['memory']).toBeGreaterThan(usage['heap'] ?? Infinity);
+  expect(usage).not.toHaveProperty('database');
+  let [at, used] = [0, 5];
+  const meter = new Meter(() => used, () => at * 1000);
+  for (; at < 100; at += 5) {
+    used += at < 50 ? 5 : 1;
+    meter.note();
+  }
+  // The first half was all of one processor, and the last minute is mostly after that.
+  expect(meter.lastMinute()).toBeGreaterThan(0.2);
+  expect(meter.lastMinute()).toBeLessThan(0.5);
+  meter.close();
+});
+it('lets a request finish when it stops, for a while', async () => {
+  const at = { hearing: () => {} };
+  const slow = async (ms: number) => run({
+    config: loadConfig({ JELLYMIND_JELLYFIN_URL: mock.url, JELLYMIND_JELLYFIN_API_KEY: MOCK_API_KEY, JELLYMIND_JELLYFIN_USERNAME: 'demo' }), host: '127.0.0.1', port: 0, file: ':memory:', vendor: '',
+    builtIn: async () => new FakeEmbedder(), store: await PostgresStore.open({ db: await pglite() }),
+    speech: async () => ({ name: 'slow', transcribe: (_, signal) => new Promise((done, no) => {
+      at.hearing();
+      const timer = setTimeout(() => done('night ferry'), ms);
+      signal?.addEventListener('abort', () => (clearTimeout(timer), no(signal.reason as Error)));
+    }) }),
+  });
+  const stopWhileHearing = async (ms: number, waitMs?: number) => {
+    const s = await slow(ms);
+    await s.synced;
+    const hearing = new Promise<void>((r) => (at.hearing = r));
+    const pcm = new Uint8Array(new Int16Array(16_000).map((_, i) => 9000 * Math.sin(i / 10)).buffer);
+    const asked = fetch(`${s.url}/v1/hear`, { method: 'POST', headers: { Authorization: `Bearer ${tokens['demo']}` }, body: pcm }).then((r) => r.status, () => 'cut');
+    await hearing;
+    await s.close(waitMs);
+    return asked;
+  };
+  expect(await stopWhileHearing(500)).toBe(200);
+  expect(await stopWhileHearing(60_000, 200)).toBe('cut');
 });
 it('only reads from Jellyfin', () => {
   expect(mock.writes.map((w) => w.route)).toEqual(['POST /Users/AuthenticateByName', 'POST /Users/AuthenticateByName']);

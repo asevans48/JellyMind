@@ -517,8 +517,9 @@ can use the platform's on-device recogniser instead.
 
 | Route | Purpose |
 |---|---|
-| `GET /health` | Whether it is running. The only route without a sign-in |
-| `GET /v1/status` | How much is indexed, which embedders are in use, whether there is a language model, and the queue at each model |
+| `GET /health` | Whether it is running. Needs no sign-in |
+| `GET /v1/jellyfin` | The address, id and name of the Jellyfin server it belongs to. Needs no sign-in |
+| `GET /v1/status` | How much is indexed, which embedders are in use, whether there is a language model, the queue at each model, and the memory, processor time and disk the server uses |
 | `POST /v1/read` | A prompt read by the rules, at once |
 | `POST /v1/hear` | Speech to text: 16-bit samples at 16 kHz, up to 4 MB |
 | `POST /v1/plan` | A prompt read by the language model, in seconds |
@@ -665,7 +666,7 @@ Built on the same embeddings as search. Full design in
 
 ### 4.11 Many viewers: the server at scale
 
-Items 1, 2 and 3 are built. The rest is the design, in the order it will be built: what a small home
+Items 1 to 4 are built, the fourth not yet tried on Windows. The rest is the design, in the order it will be built: what a small home
 server needs first, more than one process last. The owner settled the open questions on 2026-12-29
 (section 8, decisions 17 to 22).
 
@@ -786,12 +787,38 @@ watching does not move it for the others. The server keeps what a channel is and
 is; the app works out the lineup, from the same code as on the desktop, with what it reads from
 Jellyfin.
 
-**4. The server on Windows.** It starts with `node` and a settings file, with no bash and no
-Docker, and can be set to start with the machine, as a Windows service, so that it comes and goes with
-the computer like Jellyfin does. An app is given one address, the JellyMind server's, and learns
-Jellyfin's from it. To check there: the DuckDB full-text extension,
-the built-in models, a clean stop (Windows does not send the signal the server waits for today),
-and how much memory and processor it takes beside Jellyfin.
+**4. The server on Windows, and looking after its database.** Built, and tested on a Mac against the mock.
+CI has a Windows job for it. The README says how to run it.
+
+- *Starting.* `node apps/server/src/main.ts` reads `settings.env`, and `secrets.env` beside it, from the user's own
+  `JellyMindServer` folder, or from where `--settings` says. The environment wins over the files, and when it names a
+  Jellyfin server the files are not looked at, so development is as before. Each setting that is missing or wrong gets
+  a line of its own. The database, the log and the copies are in the same folder.
+- *Starting with the machine.* `manage.ts install` makes a scheduled task. A Windows service has to answer the service manager, which
+  node cannot do without a program in between. The task starts with Windows and is looked at every minute, which starts
+  it again when it died. It runs as the owner, signed in or not, without a password kept and without
+  administrator rights. Installing also lets the home network through Windows' firewall. The log starts a new file at 2 MB and keeps three older ones.
+- *Stopping.* Windows has no signal for it, so `manage.ts stop` leaves a file in the settings folder that the server looks for
+  every second. It first keeps the task from starting the server again. Ctrl+C, Ctrl+Break and closing the window work too. Requests get 8
+  seconds to finish, or 2 when the window is closed. A second request ends it at once. Windows does not tell node when the machine shuts down, so then the server is cut off.
+  Nothing that was saved is lost: the database puts itself right when it is opened next, which the tests do.
+- *One address.* `GET /v1/jellyfin` tells anyone which Jellyfin server it is, and nothing that Jellyfin does not tell. The address is
+  `JELLYMIND_JELLYFIN_PUBLIC_URL`, or else the one the server uses. When that one only works on the
+  machine itself, the server says so in its log and gives an app the address it reached JellyMind at, with
+  Jellyfin's port. The app shows the server's name and address, checks its id, and signs in there.
+- *Copies.* Once a day, the last 7 kept, made while the server runs. On a Mac, with 27,500 titles and their
+  vectors (145 MB), a copy took 1 second, and searches meanwhile at most 33 ms instead of 18. With Postgres
+  it is the administrator's work, and the log says so. `manage.ts restore` goes back to a copy and
+  keeps the database that was there under another name.
+- *Never replaced.* A database that does not open, or that is gone while there are copies of it, stops the start with a sentence
+  about restoring. An index that does not fit this version is dropped inside the file and read again. The
+  viewers' tables are never touched.
+- *What it costs.* `/v1/status` has a `usage` part. Idle on a Mac with the 26 titles of the mock: 301 MB with the built-in search model
+  loaded, 88 MB without it, and no processor time worth naming.
+
+Still to check, by CI after a push: the DuckDB full-text extension and the built-in models on Windows, the task itself, and
+the stop. Only on the owner's PC: starting after a restart with nobody signed in, Ctrl+C in a console,
+the firewall rule from another device, and memory and processor beside Jellyfin with the real library.
 
 **5. Converting video for the Fire TV.** Playing a file as it is stays between the app and
 Jellyfin, so any number of viewers on the same title or different ones is Jellyfin's work, and
