@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { channelTitles, drawOf, episodesFrom, lineupOf, type Card, type Turn } from '../src/index.ts';
+import { ALIKE, channelTitles, closest, episodesFrom, finishedAt, fitting, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
+
+interface Turn { card: Card; episodes: Card[] }
 
 const card = (id: string, over: Partial<Card> = {}): Card => ({
   id, type: 'Movie', title: id, genres: [], overview: '', favourite: false, played: false, position: 0, ...over,
@@ -14,9 +16,20 @@ const show = (id: string, count: number, seen = 0, since = 1): Turn => ({
 });
 const movie = (id: string, over: Partial<Card> = {}): Turn => ({ card: card(id, over), episodes: [] });
 const ids = (cards: readonly Card[]) => cards.map((c) => c.id);
-const shuffle = { order: 'shuffle', seed: 7 } as const;
-const inOrder = { order: 'order', seed: 7 } as const;
+const settings = { seed: 7 };
+const lineup = (all: readonly Turn[], place: Place = START, entries = 40, o: { seed: number; unwatched?: boolean } = settings) => {
+  const { entries: line, missing } = lineupOf(all.map((t) => t.card), new Map(all.map((t) => [t.card.id, t.episodes])), o, place, entries);
+  expect(missing).toEqual([]);
+  return line;
+};
+const played = (t: Turn, id: string, at: number): Turn => (t.card.id === id ? { ...t, card: { ...t.card, played: true, lastPlayed: day(at) } } : change(t, id, { played: true, position: 0, lastPlayed: day(at) }));
 const change = (t: Turn, id: string, over: Partial<Card>): Turn => ({ ...t, episodes: t.episodes.map((e) => (e.id === id ? { ...e, ...over } : e)) });
+
+/** One was seen just now, one is half-watched, and one has no season at all. */
+const withSpecials = (t: Turn): Turn => {
+  const special = (id: string, over: Partial<Card>) => card(id, { type: 'Episode', seriesId: t.card.id, ...over });
+  return { ...t, episodes: [...t.episodes, special('s1', { season: 0, played: true, lastPlayed: day(20) }), special('s2', { season: 0, position: 60, lastPlayed: day(21) }), special('s3', {})] };
+};
 
 describe('the episodes of a show', () => {
   const from = (t: Turn, unwatched = false) => ids(episodesFrom(t.episodes, unwatched));
@@ -36,64 +49,114 @@ describe('the episodes of a show', () => {
     expect(from(change(show('a', 3, 3), 'a2', { lastPlayed: day(20), position: 60 }))[0]).toBe('a2');
     expect(from(show('a', 3, 3), true)).toEqual([]);
   });
-  it('come before specials', () => {
-    const special = card('s', { type: 'Episode', seriesId: 'a', season: 0, played: true, lastPlayed: day(20) });
-    const a = show('a', 3, 1);
-    expect(from({ ...a, episodes: [...a.episodes, special] })).toEqual(['a2', 'a3', 's', 'a1']);
+  it('leave specials out, which change nothing about the rest', () => {
+    for (const a of [show('a', 3, 1), show('a', 3, 3)]) {
+      expect(from(withSpecials(a))).toEqual(from(a));
+      expect(from(withSpecials(a), true)).toEqual(from(a, true));
+    }
   });
 });
 
 describe('a lineup', () => {
-  it('takes turns, with each show in its own order', () => {
-    expect(ids(lineupOf([show('a', 9), show('b', 9, 2, 1), show('c', 9)], inOrder, 7))).toEqual(['c1', 'a1', 'b3', 'c2', 'a2', 'b4', 'c3']);
-    const line = lineupOf([show('a', 30), show('b', 30, 4), show('c', 30)], shuffle);
-    expect(line).toHaveLength(40);
-    for (const [id, first] of [['a', 1], ['b', 5], ['c', 1]] as const) {
-      const numbers = line.filter((c) => c.seriesId === id).map((c) => c.episode);
-      expect(numbers.length).toBeGreaterThanOrEqual(13);
-      expect(numbers).toEqual(numbers.map((_, i) => first + i));
+  const many = [...Array.from({ length: 50 }, (_, i) => show(`s${i}x`, 3)), ...Array.from({ length: 20 }, (_, i) => movie(`m${i}`))];
+  it('gives every title a turn before any comes round again, however many there are', () => {
+    const line = lineup(many, START, 210);
+    for (const round of [0, 1, 2]) {
+      const turn = line.slice(round * 70, (round + 1) * 70);
+      expect(new Set(turn.map(titleOf)).size).toBe(70);
+      expect(turn.every((e) => e.round === round)).toBe(true);
     }
+    // Another order each time round, and a show goes on with its next episode.
+    expect(line.slice(0, 70).map(titleOf)).not.toEqual(line.slice(70, 140).map(titleOf));
+    expect(ids(line.filter((e) => e.seriesId === 's7x'))).toEqual(['s7x1', 's7x2', 's7x3']);
   });
-  it('does not show the same show twice in a row while there is another', () => {
+  it('gets to all of them in stretches too, from where the viewer is', () => {
+    let place = START;
+    const seen: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const line = lineup(many, place);
+      seen.push(...line.map(titleOf));
+      for (const e of line) place = finishedAt(startedAt(many.map((t) => t.card), 7, place, e, day(1)), titleOf(e), day(1));
+    }
+    expect(new Set(seen.slice(0, 70)).size).toBe(70);
+    expect(new Set(seen.slice(70, 140)).size).toBe(70);
+  });
+  it('never ends, starts a show again after its last episode, and does not play one title twice in a row', () => {
     for (let seed = 0; seed < 50; seed++) {
-      const line = lineupOf([show('a', 50), show('b', 50), movie('m')], { order: 'shuffle', seed });
-      expect(line.every((c, i) => c.type === 'Movie' || c.seriesId !== line[i - 1]?.seriesId), `seed ${seed}`).toBe(true);
+      const line = lineup([show('a', 2), show('b', 3, 3), movie('m')], START, 100, { seed });
+      expect(line).toHaveLength(100);
+      expect(line.every((e, i) => titleOf(e) !== (line[i - 1] && titleOf(line[i - 1] as Card))), `seed ${seed}`).toBe(true);
+      expect(ids(line.filter((e) => e.seriesId === 'a')).slice(0, 4)).toEqual(['a1', 'a2', 'a1', 'a2']);
+    }
+    expect(ids(lineup([movie('m')], START, 3))).toEqual(['m', 'm', 'm']);
+  });
+  it('is the same for a seed, another for another seed, and keeps its order when a title is added', () => {
+    expect(lineup(many)).toEqual(lineup(many));
+    expect(ids(lineup(many))).not.toEqual(ids(lineup(many, START, 40, { seed: 8 })));
+    const line = lineup(many, START, 70);
+    const more = lineup([movie('new'), ...many], START, 71);
+    expect(more.map((e) => e.id)).toContain('new');
+    expect(ids(more.filter((e) => e.id !== 'new'))).toEqual(ids(line));
+  });
+  it('leaves out what was watched when asked to, and then does end', () => {
+    const all = [show('a', 3, 1), show('b', 2, 2), movie('m'), movie('old', { played: true })];
+    const line = lineup(all, START, 40, { seed: 7, unwatched: true });
+    expect(ids(line).toSorted()).toEqual(['a2', 'a3', 'm']);
+    expect(ids(line).indexOf('a2')).toBeLessThan(ids(line).indexOf('a3'));
+    expect(lineup([show('b', 2, 2)], START, 40, { seed: 7, unwatched: true })).toEqual([]);
+  });
+  it('is empty without titles, and passes over a show without episodes', () => {
+    expect(lineup([])).toEqual([]);
+    expect(lineup([show('a', 0)])).toEqual([]);
+    expect(ids(lineup([show('a', 0), movie('m')], START, 2))).toEqual(['m', 'm']);
+  });
+  it('has no specials, and no turn for a show that has nothing else', () => {
+    const all = [show('a', 3), show('b', 2), movie('m')];
+    const only = withSpecials(show('only', 0));
+    expect(ids(lineup([withSpecials(all[0] as Turn), withSpecials(all[1] as Turn), all[2] as Turn, only], START, 30))).toEqual(ids(lineup(all, START, 30)));
+    expect(lineup([only])).toEqual([]);
+  });
+  it('asks only for the episodes that it needs', () => {
+    const cards = many.map((t) => t.card);
+    const { missing, entries } = lineupOf(cards, new Map(), settings, START, 5);
+    expect(entries).toEqual([]);
+    expect(missing.length).toBeGreaterThan(0);
+    expect(missing.length).toBeLessThanOrEqual(5);
+  });
+});
+
+describe('the place on a channel', () => {
+  const all = [show('a', 9), show('b', 9), show('c', 9), movie('m'), movie('n')];
+  const cards = all.map((t) => t.card);
+  const line = lineup(all, START, 12);
+  const watch = (turns: Turn[], id: string, at: number) => turns.map((t) => (t.card.id === id || t.episodes.some((e) => e.id === id) ? played(t, id, at) : t));
+  it('stays at what is being watched, and moves on once that is over', () => {
+    const [first] = line;
+    const place = startedAt(cards, 7, START, first as (typeof line)[0], day(5));
+    expect(ids(lineup(all, place, 12))).toEqual(ids(line));
+    const id = first?.id ?? '';
+    const after = lineup(watch(all, id, 5), finishedAt(place, titleOf(first as Card), day(5)), 11);
+    expect(ids(after)).toEqual(ids(line.slice(1)));
+  });
+  it('begins with the entry that was pressed, also one of the next time round', () => {
+    for (const at of [3, 7]) {
+      const entry = line[at] as (typeof line)[0];
+      const now = lineup(all, startedAt(cards, 7, START, entry, day(5)), 5);
+      expect(now[0]).toMatchObject({ id: entry.id, round: entry.round });
+      expect(now.slice(0, 5 - (at % 5)).map(titleOf)).toEqual(line.slice(at, at + 5 - (at % 5)).map(titleOf));
     }
   });
-  it('is the same for a seed, and another for another seed', () => {
-    const all = [show('a', 9), show('b', 9), show('c', 9), show('d', 9), movie('m'), movie('n')];
-    expect(lineupOf(all, shuffle)).toEqual(lineupOf(all, shuffle));
-    expect(ids(lineupOf(all, shuffle))).not.toEqual(ids(lineupOf(all, { ...shuffle, seed: 8 })));
+  it('does not move with what is watched elsewhere, once it was shown', () => {
+    const { episodes } = lineupOf(cards, new Map(all.map((t) => [t.card.id, t.episodes])), settings, START, 12);
+    const elsewhere = watch(watch(watch(all, 'a1', 3), 'b1', 4), 'm', 5);
+    expect(ids(lineup(elsewhere, { ...START, episodes }, 12))).toEqual(ids(line));
+    expect(ids(lineup(elsewhere, START, 12))).not.toEqual(ids(line));
   });
-  it('plays finished shows again, or leaves them out', () => {
-    const all = [show('a', 2, 2), show('b', 3, 1, 5)];
-    expect(ids(lineupOf(all, inOrder, 6))).toEqual(['a1', 'b2', 'a2', 'b3', 'a1', 'b1']);
-    expect(ids(lineupOf(all, { ...inOrder, unwatched: true }))).toEqual(['b2', 'b3']);
-    expect(lineupOf([show('a', 2, 2)], { ...inOrder, unwatched: true })).toEqual([]);
-  });
-  it('has each movie once, watched ones last and spread between the episodes', () => {
-    const seen = { played: true, lastPlayed: day(1) };
-    const all = [movie('old', seen), show('a', 50), movie('m'), movie('n'), movie('o')];
-    const line = ids(lineupOf(all, shuffle));
-    const movies = line.filter((id) => !id.startsWith('a'));
-    expect(movies.toSorted()).toEqual(['m', 'n', 'o', 'old']);
-    expect(movies.at(-1)).toBe('old');
-    expect(line.slice(0, 8).filter((id) => id.startsWith('a'))).toEqual(['a1', 'a2', 'a3', 'a4']);
-    expect(ids(lineupOf([movie('m'), movie('old', seen)], { ...shuffle, unwatched: true }))).toEqual(['m']);
-  });
-  it('goes on after the show watched last, or with what is half-watched', () => {
-    const all = [show('a', 5), show('b', 5, 1, 9), show('c', 5, 1, 3)];
-    expect(ids(lineupOf(all, inOrder, 3))).toEqual(['c2', 'a1', 'b2']);
-    // Only opened for a moment.
-    expect(ids(lineupOf([change(show('a', 5), 'a1', { lastPlayed: day(25) }), ...all.slice(1)], inOrder, 3))).toEqual(['c2', 'a1', 'b2']);
-    const half = { position: 60, lastPlayed: day(20) };
-    expect(ids(lineupOf([...all.slice(0, 1), change(show('b', 5, 1), 'b2', half), show('c', 5)], inOrder, 3))).toEqual(['b2', 'c1', 'a1']);
-    expect(ids(lineupOf([...all, movie('m'), movie('n', half)], inOrder, 2))).toEqual(['n', 'a1']);
-  });
-  it('does not repeat the only episode there is, and is empty without titles', () => {
-    expect(ids(lineupOf([show('a', 1)], shuffle))).toEqual(['a1']);
-    expect(lineupOf([], shuffle)).toEqual([]);
-    expect(lineupOf([show('a', 0)], shuffle)).toEqual([]);
+  it('keeps an episode of a rerun that was only opened for a moment', () => {
+    const again = [show('a', 3, 3, 1)];
+    const [first] = lineup(again, START, 1);
+    const place = startedAt([show('a', 3, 3).card], 7, START, first as NonNullable<typeof first>, day(9));
+    expect(ids(lineup([change(again[0] as Turn, 'a1', { lastPlayed: day(9) })], place, 2))).toEqual(['a1', 'a2']);
   });
 });
 
@@ -101,17 +164,79 @@ describe('the titles of a channel', () => {
   const titles = [
     card('b', { type: 'Series', genres: ['Crime'] }), card('a', { genres: ['Comedy', 'Crime'], played: true }), card('c', { genres: ['Comedy'] }), card('d', { genres: ['Comedy'], hidden: true }),
   ];
-  it('are those chosen, without what left the library', () => expect(ids(channelTitles(titles, { items: ['c', 'gone', 'b', 'c'] }))).toEqual(['c', 'b']));
+  it('are those chosen, without what left the library', () => expect(ids(channelTitles(titles, { items: ['c', 'gone', 'b', 'c'] }, new Map([['c', ['a']]])))).toEqual(['c', 'b']));
   it('are those that match the rules, by name, without what the viewer is not interested in', () => {
     expect(ids(channelTitles(titles, { rules: {} }))).toEqual(['a', 'b', 'c']);
     expect(ids(channelTitles(titles, { rules: { genres: ['Comedy', 'Crime'] } }))).toEqual(['a']);
     expect(ids(channelTitles(titles, { rules: { genres: ['Comedy', 'Crime'], anyGenre: true, type: 'Movie' } }))).toEqual(['a', 'c']);
     expect(ids(channelTitles(titles, { rules: {}, unwatched: true }))).toEqual(['b', 'c']);
   });
-  it('keep their places when one is added', () => {
-    const many = Array.from({ length: 20 }, (_, i) => card(`t${i}`));
-    const without = many.filter((c) => c.id !== 't5');
-    expect(ids(drawOf(many, shuffle)).filter((id) => id !== 't5')).toEqual(ids(drawOf(without, shuffle)));
-    expect(ids(drawOf(many, shuffle))).not.toEqual(ids(many));
+  it('are filled up with titles like those chosen, each bringing one in turn', () => {
+    const c = { items: ['c', 'b'], alike: true };
+    expect(ids(channelTitles(titles, c, new Map([['c', ['d', 'b', 'a']], ['b', ['gone', 'a']]])))).toEqual(['c', 'b', 'a']);
+    const lots = Array.from({ length: 80 }, (_, i) => card(`t${i}`));
+    const range = (from: number) => Array.from({ length: 40 }, (_, i) => `t${from + i}`);
+    const on = ids(channelTitles(lots, { items: ['t0', 't79'], alike: true }, new Map([['t0', range(1)], ['t79', range(39)]])));
+    expect(on).toHaveLength(2 + ALIKE);
+    expect(on.slice(0, 6)).toEqual(['t0', 't79', 't1', 't39', 't2', 't40']);
+    // One with little to offer leaves its share to the other.
+    expect(channelTitles(lots, { items: ['t0', 't79'], alike: true }, new Map([['t0', range(1)], ['t79', ['t50']]]))).toHaveLength(2 + ALIKE);
+  });
+});
+
+describe('likeness without an index', () => {
+  const seed = card('seed', { genres: ['Mystery', 'Thriller'], year: 2019, overview: 'A lighthouse keeper finds a boat with no crew' });
+  const like = (others: Card[]) => likeness([seed, ...others])(seed, 10);
+  it('goes by how much of both genre lists is shared, not by how many genres there are', () => {
+    expect(like([card('all', { genres: ['Mystery', 'Thriller', 'Drama', 'Comedy', 'Family', 'Action'] }), card('one', { genres: ['Thriller'] }), card('both', { type: 'Series', genres: ['Thriller', 'Mystery'] }), card('none', { genres: ['Family'] })])).toEqual(['both', 'one', 'all']);
+  });
+  it('counts rare words that both descriptions have, and age', () => {
+    const genres = ['Thriller'];
+    expect(like([card('old', { genres, year: 1950 }), card('near', { genres, year: 2015 }), card('said', { genres, year: 1950, overview: 'The lighthouse and its keeper' })])).toEqual(['said', 'near', 'old']);
+    expect(like([card('words', { genres: ['Drama'], overview: 'An empty boat near a lighthouse' }), card('common', { overview: 'He finds a story with their family' })])).toEqual(['words']);
+  });
+});
+
+describe('the times in the guide', () => {
+  const NOW = Date.UTC(2026, 0, 1, 20);
+  const minutes = (all: Card[]) => scheduleOf(all, NOW).map((s) => [(s.start - NOW) / 60_000, (s.end - NOW) / 60_000]);
+  it('follow each other without gaps, with a sensible length where none is known', () => {
+    expect(minutes([card('a', { duration: 1800 }), card('m'), card('e', { type: 'Episode' }), card('b', { duration: 600 })])).toEqual([[0, 30], [30, 130], [130, 175], [175, 185]]);
+  });
+  it('began earlier for one that is half-watched, and count only what is left of a later one', () => {
+    expect(minutes([card('a', { duration: 3600, position: 1200 }), card('b', { duration: 3600, position: 600 }), card('c', { duration: 60 })])).toEqual([[-20, 40], [40, 90], [90, 91]]);
+  });
+});
+
+describe('finding a channel', () => {
+  const channel = (id: string, on: string[], over: Partial<Channel> = {}) => ({ channel: { id, title: id, seed: 1, items: on, ...over } as Channel, on });
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `t${from + i}`);
+  const hits = range(0, 40).map((id, i) => ({ id, score: 1 / (60 + i) }));
+  const find = (all: ReturnType<typeof channel>[], text = 'space adventures', genres?: string[]) => fitting(all, text, { hits, genres, library: 100 });
+  it('goes by how many of the best titles are on it, with the best three as the reason', () => {
+    const fits = find([channel('few', ['t1', ...range(60, 63)]), channel('most', ['t9', 't4', 't0', 't2', 't3', 't70']), channel('one weak', ['t3']), channel('none', range(30, 60))]);
+    expect(fits.map((f) => f.id)).toEqual(['most', 'few']);
+    expect(fits[0]?.titles).toEqual(['t0', 't2', 't3']);
+  });
+  it('does not find one that has everything, which fits only by chance', () => {
+    expect(find([channel('all', range(0, 100)), channel('some', range(0, 10))]).map((f) => f.id)).toEqual(['some']);
+  });
+  it('counts the name, and the genres of the rules', () => {
+    const by = [channel('Space nights', []), channel('Space adventure', []), channel('Laughs', [], { items: undefined, rules: { genres: ['Sci-fi', 'Comedy'] } })];
+    expect(find(by).map((f) => f.id)).toEqual(['Space adventure', 'Space nights']);
+    expect(find(by, 'scary', ['Comedy'])).toMatchObject([{ id: 'Laughs', titles: [], genres: ['Comedy'] }]);
+    expect(find(by, 'a few comedies')).toMatchObject([{ id: 'Laughs', genres: ['Comedy'] }]);
+  });
+  it('takes a name that was typed for that title alone', () => {
+    const named = [{ id: 't50', score: 0.95 }, ...hits];
+    expect(fitting([channel('has it', ['t50']), channel('everything', range(0, 100)), channel('others', range(0, 10))], 'x', { hits: named, library: 100 }).map((f) => f.id)).toEqual(['has it', 'everything']);
+    expect(closest(named).map((h) => h.id)).toEqual(['t50']);
+  });
+  it('looks for the words where there is no index: all of them, or else any', () => {
+    const titles = [card('a', { genres: ['Comedy'], overview: 'A petrol station heist' }), card('b', { overview: 'An old petrol pump' }), card('c', { overview: 'Nothing of note' })];
+    const found = (text: string) => hitsByWord(titles, text).map((h) => h.id);
+    expect(found('something with a petrol station')).toEqual(['a']);
+    expect(found('comedies about petrol prices')).toEqual(['a', 'b']);
+    expect(found('zebra')).toEqual([]);
   });
 });

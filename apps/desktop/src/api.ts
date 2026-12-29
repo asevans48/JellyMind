@@ -1,6 +1,6 @@
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Agent, Desk } from '@jellymind/agents/types';
-import type { Card, Channel, ChannelDraft, Cue, HomeParts, Library, ListCard } from '@jellymind/app-logic';
+import type { Card, Channel, ChannelDraft, Cue, Entry, HomeParts, Library, ListCard } from '@jellymind/app-logic';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
@@ -112,10 +112,20 @@ export interface ChannelCard {
   /** Made from what the viewer is watching, and not kept. */
   automatic?: boolean;
   reason?: string;
+  /** The one watched last. */
+  current?: boolean;
 }
+/** Where an entry stands: which channel, and which time round. */
+export interface OnChannel { id: string; round: number }
 export interface ChannelPage extends ChannelCard {
-  /** What plays, one after another. */
-  lineup: Card[];
+  /** What plays, one after another, from where the viewer is on it. */
+  lineup: Entry[];
+}
+export interface ChannelSearch {
+  /** Channels that fit, best first, with the titles on them that fit best, and the genres of their rules that were asked for. */
+  fits: { id: string; titles: string[]; genres: string[] }[];
+  /** The best titles of the library for the same words, to make a channel from. */
+  seeds: string[];
 }
 
 export interface Api {
@@ -154,8 +164,10 @@ export interface Api {
   /** Puts a title in the Watch later queue, at the end unless told where, or takes it off. */
   setLater(id: string, on: boolean, place?: number): Promise<void>;
   channels(): Promise<ChannelCard[]>;
-  /** Undefined when it is not there any more. */
-  channel(id: string): Promise<ChannelPage | undefined>;
+  /** By a name or a description. */
+  findChannels(text: string): Promise<ChannelSearch>;
+  /** Undefined when it is not there any more. With `entries` no more of what plays than that. */
+  channel(id: string, options?: { entries?: number }): Promise<ChannelPage | undefined>;
   /** Changes the channel with that id, or makes one, and answers its id. */
   saveChannel(channel: ChannelDraft): Promise<string>;
   removeChannel(id: string): Promise<void>;
@@ -169,7 +181,7 @@ export interface Api {
   useAiServer(choice: AiChoice | undefined): Promise<void>;
   /** A similar movie, or an episode of a similar show, to start when this one is over. */
   after(id: string): Promise<Card | undefined>;
-  play(id: string, options: { fromStart?: boolean; hevc: boolean }): Promise<Playback>;
+  play(id: string, options: { fromStart?: boolean; hevc: boolean; channel?: OnChannel }): Promise<Playback>;
   progress(key: string, position: number, event: 'start' | 'tick' | 'stop'): Promise<void>;
   /** Tasks and agents, for the console. */
   desk(): Promise<Desk>;
@@ -195,6 +207,6 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setLater', 'channels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

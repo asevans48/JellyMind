@@ -766,23 +766,44 @@ sort runs both ways, with titles that lack the value last. Choices last until th
 
 ### Channels
 
-The Channels tab holds lineups that play one after another, like a TV channel. There are three kinds:
+A channel is not a playlist. The viewer chooses what it starts from, and it fills itself, in random
+order, and never ends. There are three kinds:
 
-- From shows: the viewer picks shows, and movies too.
-- From rules: movies, shows or both, genres (any or all of them), decades, ratings and runtimes. What
-  matches is worked out each time, so the channel follows the library. Not interested titles stay off.
+- From shows: one or more shows or movies to start from. The channel adds up to 24 shows and movies
+  most like them, by the meaning index. Several starting titles take turns in adding one. Without the
+  index, likeness is counted from shared genres, rare words that both descriptions have, age and
+  rating. "Add titles like these" can be turned off, and then only the chosen titles play.
+- From rules: movies, shows or both, genres (any or all of them), decades, ratings and runtimes.
 - For you, made from what is being watched and never stored: "Now watching" with the shows in progress,
-  and up to three "More like" channels from the index, or from shared genres until that is ready. "Keep
-  this channel" saves one as a channel from shows.
+  and up to three "More like" channels, each started from one title. "Keep this channel" saves one.
 
-A lineup has up to 40 entries. Titles take turns. A show gives its next episode, in its own order, and
-starts again once all are watched. A movie plays once, unwatched ones first. A channel can also leave
-out everything watched. The shuffle comes from a number kept with the channel, so the page shows what
-will play, and it goes on after the show watched last. Channels are kept on this device, one file per
-server and viewer, and nothing is written to Jellyfin.
+What is on a channel is worked out each time, so new titles join by themselves and deleted ones leave.
+Titles marked Not interested stay off, unless chosen by hand. Only movies and regular episodes play:
+specials are left out, and so is a show that has nothing else.
 
-Left out: a guide with times, channels on the JellyMind server or the Fire TV app, and making channels
-from the prompt box or the console.
+**Rotation.** Every title has one turn before any comes again, and each time round has a new order. A
+show gives its next episode and starts again after the last. A channel remembers its place on this
+device, and only watching it moves that place. "Shuffle again" gives a new order. A channel set to
+"Only what I have not watched" is the exception: it ends when all is watched.
+
+**Guide.** The Channels tab opens on a schedule like that of cable TV: a row for each channel with what
+is on now and the next few, each with its start and end time. The times say how long each part takes,
+counted from now. Nothing is missed: a channel waits. The channel watched last shows how far in it is,
+and the others keep the same titles in the same order until they are watched. Cards have a fixed least
+width, so a narrow window shows three and a wide one five. Where a length is unknown, a movie counts as
+100 minutes and an episode as 45. Pressing a card plays the channel from there. The page of a channel
+shows the next six.
+
+**Finding a channel.** The guide has a search box for a name or a description. The meaning index finds
+the 12 best titles for the words, and a channel counts by how many of them are on it, less what its size
+would give by chance. Its name and the genres of its rules count too. Each row says which titles made it
+fit. Without the index the words themselves are looked for. Where no channel fits, one press starts a
+channel from the best titles.
+
+Channels are kept on this device, one file per server and viewer, and nothing is written to Jellyfin.
+
+Left out: programmes that start at fixed times whether or not anyone watches, channels on the JellyMind
+server or the Fire TV app, and making channels from the prompt box or the console.
 
 ### Fire TV: what the Vega test app showed
 

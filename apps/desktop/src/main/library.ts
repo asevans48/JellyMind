@@ -10,6 +10,8 @@ import { WatchLater } from './watch-later.ts';
 
 const TICKS = 10_000_000;
 const PAGE = 500;
+/** For what a server does not tell of. */
+const EPISODES_FOR = 5 * 60_000;
 const SMART = /\s*\[smart\]\s*$/i;
 
 const CODECS: Record<string, string> = { mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', h264: 'H.264', hevc: 'HEVC', vc1: 'VC-1' };
@@ -33,6 +35,8 @@ export class LibraryService {
   #libraries: { id: string; type: string | undefined }[] = [];
   /** While the library is read again: what the server has given since that began. */
   #seen: Set<string> | undefined;
+  /** Which episodes a show has, for `episodeCards`. What was watched is not in it. */
+  readonly #episodes = new Map<string, { ids: Promise<string[]>; at: number }>();
 
   constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists(), later = new WatchLater()) {
     this.#client = client;
@@ -66,6 +70,7 @@ export class LibraryService {
       for (const id of this.#items.keys()) if (!this.#seen.has(id)) this.#items.delete(id);
     } finally {
       this.#seen = undefined;
+      this.#episodes.clear();
     }
   }
   async #load(): Promise<void> {
@@ -259,6 +264,18 @@ export class LibraryService {
     return this.#keep(page.items).toSorted(
       (a, b) => (season(a) === season(b) ? 0 : season(a) - season(b)) || (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0),
     );
+  }
+
+  /** The same as cards, asked for once until the library is read again. The cards are as fresh as any other. */
+  async episodeCards(seriesId: string): Promise<Card[]> {
+    let kept = this.#episodes.get(seriesId);
+    if (!kept || Date.now() - kept.at > EPISODES_FOR) {
+      const ids = this.episodes(seriesId).then((all) => all.flatMap((e) => e.Id ?? []));
+      const mine = (kept = { ids, at: Date.now() });
+      this.#episodes.set(seriesId, mine);
+      ids.catch(() => this.#episodes.get(seriesId) === mine && this.#episodes.delete(seriesId));
+    }
+    return (await kept.ids).flatMap((id) => this.known(id) ?? []);
   }
 
   titles(): Card[] {

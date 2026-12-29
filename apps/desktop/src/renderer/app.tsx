@@ -89,6 +89,10 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
     document.documentElement.scrollTop = place.scroll;
   }, [place, text === '']);
 
+  /** What follows on a channel, unless the viewer has moved on. */
+  const more = useCallback((of: PlayRequest, next: NonNullable<PlayRequest['channel']>['next']) => {
+    setPlaying((now) => (now === of && now.channel ? { ...now, channel: { ...now.channel, next } } : now));
+  }, []);
   const closePlayer = useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen();
     setPlaying(undefined);
@@ -252,7 +256,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           ))}
         </div>
       </div>
-      {playing && <Player request={playing} close={closePlayer} hears={hears} />}
+      {playing && <Player request={playing} close={closePlayer} hears={hears} more={more} />}
     </StoreContext.Provider>
   );
 

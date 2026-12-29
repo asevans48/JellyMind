@@ -197,7 +197,7 @@ try {
     const all = await ask<{ automatic?: boolean }[]>('channels');
     const listed = Date.now() - from;
     // Kept in this run's own folder, and taken away again.
-    const id = await ask<string>('saveChannel', { title: 'Check', order: 'shuffle', seed: 1, rules: { type: 'Series' } });
+    const id = await ask<string>('saveChannel', { title: 'Check', seed: 1, rules: { type: 'Series' } });
     from = Date.now();
     const made = await ask<{ count: number; lineup: { seriesId?: string }[] }>('channel', id);
     const ms = Date.now() - from;

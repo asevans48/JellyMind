@@ -5,14 +5,14 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { Refusal, type Runner } from '@jellymind/agents';
-import { RUNTIMES, tasteOf, type ChannelDraft } from '@jellymind/app-logic';
+import { LINEUP, RUNTIMES, settle, tasteOf, type ChannelDraft } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
 import { OpenAiCompatibleProvider } from '@jellymind/ai';
-import type { AiChoice, AiServer, Api, IndexView, Status } from '../api.ts';
+import type { AiChoice, AiServer, Api, IndexView, OnChannel, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
-import { ask, think } from './ask.ts';
+import { ask, think, titlesFor } from './ask.ts';
 import { ChannelService, ChannelStore } from './channels.ts';
 import { openDesk } from './desk.ts';
 import { LocalLists } from './local-lists.ts';
@@ -143,7 +143,7 @@ interface Connected {
   /** Opens the index on a JellyMind server, or on this computer. */
   openIndex(server: string | undefined): Index;
   tryServer(server: string): Promise<void>;
-  playing: Map<string, { itemId: string; duration: number }>;
+  playing: Map<string, { itemId: string; duration: number; channel?: OnChannel | undefined }>;
   /** Missing when the connection comes from the settings files. */
   saved?: (Saved & { remembered: boolean }) | undefined;
   stop(): void;
@@ -270,6 +270,9 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const channels = new ChannelService(library, new ChannelStore(data(`channels-${who}.json`)), async (id, limit) => {
     const { core } = live();
     return core.view().usable ? (await core.similar(id, limit)).map((f) => f.id) : [];
+  }, async (text) => {
+    const { core } = live();
+    return core.view().usable ? titlesFor(core, text) : undefined;
   });
   const clock = setInterval(() => desk.tick(), 5 * 60_000);
   const first = setTimeout(() => desk.tick(), 60_000);
@@ -373,11 +376,11 @@ async function readyToSignIn(o: Options): Promise<JellyfinClient> {
 const ChannelId = z.union([Id, z.literal('now'), z.string().regex(/^like:[0-9a-f-]{32,36}$/i)]);
 const Among = <T extends z.ZodType>(value: T) => z.array(value.nullable()).max(100).optional();
 const ChannelSchema = z.object({
-  id: Id.optional(), title: z.string().trim().min(1).max(100), order: z.enum(['shuffle', 'order']), seed: z.int().min(0), unwatched: z.boolean().optional(),
+  id: Id.optional(), title: z.string().trim().min(1).max(100), seed: z.int().min(0), unwatched: z.boolean().optional(),
 }).and(z.union([
-  z.object({ items: z.array(Id).min(1).max(2000), rules: z.undefined().optional() }),
+  z.object({ items: z.array(Id).min(1).max(2000), alike: z.boolean().optional(), rules: z.undefined().optional() }),
   z.object({
-    items: z.undefined().optional(),
+    items: z.undefined().optional(), alike: z.undefined().optional(),
     rules: z.object({
       type: z.enum(['Movie', 'Series']).optional(), genres: z.array(z.string().max(200)).max(200).optional(), anyGenre: z.boolean().optional(),
       decades: Among(z.int()), ratings: Among(z.int()), runtimes: Among(z.custom<number>((v) => RUNTIMES.includes(v as number))),
@@ -502,7 +505,8 @@ const handlers: Handlers = {
   setHidden: async (id, on) => live().library.setHidden(Id.parse(id), on === true),
   setLater: (id, on, place) => live().library.setLater(Id.parse(id), on === true, z.int().min(0).optional().parse(place)),
   channels: () => live().channels.list(),
-  channel: (id) => live().channels.page(ChannelId.parse(id)),
+  channel: (id, options) => live().channels.page(ChannelId.parse(id), z.object({ entries: z.int().min(1).max(LINEUP).optional() }).optional().parse(options)?.entries),
+  findChannels: (text) => live().channels.search(Prompt.min(1).parse(text)),
   saveChannel: async (channel) => {
     const parsed = ChannelSchema.safeParse(channel);
     if (!parsed.success) throw new Friendly('A channel needs a name, and at least one title or rules');
@@ -558,13 +562,13 @@ const handlers: Handlers = {
   },
   play: async (id, options) => {
     const { client, library, media, playing } = live();
-    const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean() }).parse(options);
+    const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean(), channel: z.object({ id: ChannelId, round: z.int().min(0) }).optional() }).parse(options);
     const p = await openPlayback(client, library, media, Id.parse(id), { hevc: o.hevc, ...(o.fromStart ? { fromStart: true } : {}) });
-    playing.set(p.key, { itemId: p.itemId, duration: p.duration });
+    playing.set(p.key, { itemId: p.itemId, duration: p.duration, channel: o.channel });
     return p;
   },
   progress: async (key, position, event) => {
-    const { library, media, playing } = live();
+    const { library, media, playing, channels } = live();
     const p = playing.get(z.string().parse(key));
     if (!p) return;
     const e = z.enum(['start', 'tick', 'stop']).parse(event);
@@ -572,7 +576,11 @@ const handlers: Handlers = {
       playing.delete(String(key));
       media.close(String(key));
     }
-    if (await library.record(p.itemId, z.number().min(0).parse(position), p.duration, e)) send('library-changed');
+    const at = z.number().min(0).parse(position);
+    if (e === 'start' && p.channel) void channels.started(p.channel, p.itemId);
+    const news = await library.record(p.itemId, at, p.duration, e);
+    if (e === 'stop' && p.channel && settle(at, p.duration).played) await channels.finished(p.channel.id, p.itemId);
+    if (news || (e === 'stop' && p.channel)) send('library-changed');
   },
 };
 

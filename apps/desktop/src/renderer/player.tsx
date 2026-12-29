@@ -9,31 +9,48 @@ import { useVoice, VoiceButton } from './voice.tsx';
 
 const hevc = document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.B0"') !== '';
 
+/** Entries of a channel asked for at the start of each. One is enough, and the rest is for when the next cannot be read. */
+const AHEAD = 6;
+/** What plays after this. Undefined at the end of a list. */
+function following({ channel, queue }: PlayRequest, p: Playback): PlayRequest | undefined {
+  if (channel) {
+    const [head, ...next] = channel.next;
+    return head && { id: head.id, channel: { id: channel.id, round: head.round, next } };
+  }
+  const [head, ...rest] = queue ?? [p.next?.id];
+  return head === undefined ? undefined : { id: head, ...(queue ? { queue: rest as string[] } : {}) };
+}
+
 /** One load of the video. Converted video cannot be searched, so moving starts another run. */
 interface Run { n: number; from: number; direct: boolean; audio: number; subtitle: number | undefined }
 
-export function Player({ request, close, hears }: { request: PlayRequest; close(): void; hears: boolean }) {
-  const [playback, setPlayback] = useState<Playback>();
+type More = (of: PlayRequest, next: NonNullable<PlayRequest['channel']>['next']) => void;
+export function Player({ request, close, hears, more }: { request: PlayRequest; close(): void; hears: boolean; more: More }) {
+  const [opened, setOpened] = useState<{ of: string; playback: Playback }>();
   const [problem, setProblem] = useState('');
   const { id, fromStart } = request;
+  // The same title may come round again on a small channel.
+  const [channel, round] = [request.channel?.id, request.channel?.round];
+  const of = `${id} ${round}`;
+  const playback = opened?.of === of ? opened.playback : undefined;
   useEffect(() => {
     let current = true;
-    setPlayback(undefined);
+    setOpened(undefined);
     setProblem('');
-    api.play(id, { hevc, ...(fromStart ? { fromStart } : {}) }).then(
-      (p) => (current ? setPlayback(p) : void api.progress(p.key, p.startAt, 'stop')),
+    api.play(id, { hevc, ...(fromStart ? { fromStart } : {}), ...(channel !== undefined && round !== undefined ? { channel: { id: channel, round } } : {}) }).then(
+      (p) => (current ? setOpened({ of, playback: p }) : void api.progress(p.key, p.startAt, 'stop')),
       (e: unknown) => current && setProblem(message(e)),
     );
     return () => {
       current = false;
     };
-  }, [id, fromStart]);
+  }, [id, fromStart, channel, round, of]);
   if (problem) return <div className="player"><div className="player-message"><p role="alert">{problem}</p><button type="button" className="secondary" onClick={close}>Back</button></div></div>;
   if (!playback) return <div className="player"><div className="player-message"><span className="spinner" /></div></div>;
-  return <Screen key={playback.key} p={playback} request={request} close={close} hears={hears} />;
+  return <Screen key={playback.key} p={playback} request={request} close={close} hears={hears} more={more} />;
 }
 
-function Screen({ p, request, close, hears }: { p: Playback; request: PlayRequest; close(): void; hears: boolean }) {
+function Screen({ p, request, close, hears, more }: { p: Playback; request: PlayRequest; close(): void; hears: boolean; more: More }) {
   const { play } = useStore();
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -102,8 +119,22 @@ function Screen({ p, request, close, hears }: { p: Playback; request: PlayReques
     };
   }, [p.key, p.startAt]);
 
-  useEffect(() => api.onCues((key, n, more) => {
-    if (key === p.key && n === current.current.n) cues.current.push(...more);
+  // What follows on a channel is asked for again with each entry, once that is known to have begun. So it does
+  // not end, and an episode that was passed over is still the next of its show.
+  const asked = useRef(request);
+  asked.current = request;
+  useEffect(() => {
+    const { channel } = asked.current;
+    if (!channel) return;
+    api.channel(channel.id, { entries: AHEAD }).then((c) => {
+      const all = c?.lineup ?? [];
+      const next = all.slice(all.findIndex((e) => e.id === p.itemId && e.round === channel.round) + 1).map(({ id, round }) => ({ id, round }));
+      more(asked.current, next);
+    }, () => {});
+  }, [p.key, p.itemId, more]);
+
+  useEffect(() => api.onCues((key, n, some) => {
+    if (key === p.key && n === current.current.n) cues.current.push(...some);
   }), [p.key]);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -152,8 +183,9 @@ function Screen({ p, request, close, hears }: { p: Playback; request: PlayReques
     return () => removeEventListener('keydown', onKey);
   }, [toggle, nudge, full, close, wake, menu, ended]);
 
-  const nextId = request.queue ? request.queue[0] : p.next?.id;
-  const playNext = nextId ? () => play({ id: nextId, ...(request.queue ? { queue: request.queue.slice(1) } : {}) }) : undefined;
+  const next = following(request, p);
+  const nextId = next?.id;
+  const playNext = next ? () => play(next) : undefined;
   const src = run.direct ? `${p.base}/src/${p.key}` : `${p.base}/play/${p.key}?t=${run.from.toFixed(3)}&a=${run.audio}&n=${run.n}${run.subtitle === undefined ? '' : `&s=${run.subtitle}`}`;
   const choose = (audio: number, subtitle: number | undefined) => {
     setMenu(false);

@@ -1,4 +1,4 @@
-import { differs } from '@jellymind/app-logic';
+import { differs, type Hit } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import { refine, type Found, type PlanAnswer, type Reading } from '@jellymind/core';
 import type { Answer, Match } from '../api.ts';
@@ -57,4 +57,12 @@ export async function think(mind: Mind, library: LibraryService, text: string, b
   // A different wording of the same thing would only shuffle what the viewer is looking at.
   if (!plan || !differs(plan, read.plan)) return undefined;
   return carryOut(mind, library, before ? refine(before, plan) : plan, true, within);
+}
+
+/** Titles for a description or a name, without the language model and without what depends on the viewer. */
+export async function titlesFor(mind: Mind, text: string): Promise<{ hits: Hit[]; genres: string[] }> {
+  const { plan } = await mind.read(text, []);
+  const { titles, reference } = await mind.find(plan, {});
+  const rest = reference && plan.intent !== 'similar_to' ? [] : titles;
+  return { hits: [...(reference ? [{ id: reference.id, score: rest[0]?.score ?? 1 }] : []), ...rest.map(({ id, score }) => ({ id, score }))], genres: plan.filters.genres };
 }

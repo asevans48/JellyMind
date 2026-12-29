@@ -43,8 +43,8 @@ const toTheEnd = async () => {
   assert(bar);
   await page.mouse.click(bar.x + bar.width * 0.992, bar.y + bar.height / 2);
 };
-const connectReadOnly = async () => {
-  await page.getByLabel('Server address').fill(mock.url);
+const connectReadOnly = async (url = mock.url) => {
+  await page.getByLabel('Server address').fill(url);
   await page.getByLabel('Username').fill('demo');
   await page.getByText('API key, for playlists').click();
   await page.getByLabel('API key', { exact: true }).fill('mock-api-key');
@@ -608,55 +608,81 @@ try {
     ({ app, page, data, problems } = await launch({}));
   }
   const before = mock.writes.length;
-  const lineup = () => page.getByRole('region', { name: 'Up next' }).locator('.episode strong').allTextContents();
+  // The order is made from a number the app draws, so what is checked holds for every order.
+  const entries = () => page.getByRole('region', { name: 'Up next' }).locator('.episode').evaluateAll((found) => found.map((e) => ({
+    name: e.querySelector('strong')?.lastChild?.textContent ?? '', line: e.querySelector('.meta')?.textContent ?? '',
+  })));
+  const names = async () => (await entries()).map((e) => e.name);
   const tile = (section: string, name: string) => page.getByRole('region', { name: section }).locator('.tile', { hasText: name });
-  const playing = (words: string) => page.locator('.player-top', { hasText: words }).waitFor();
+  const row = (name: string) => page.getByRole('row', { name, exact: true });
+  /** A row's entries: what they are, and when. */
+  const blocks = async (name: string) => {
+    await row(name).locator('.block').first().waitFor();
+    return row(name).locator('.block').evaluateAll((found) => found.map((b) => {
+      const [title = '', more = ''] = [...b.querySelectorAll('strong, strong + .meta')].map((e) => e.textContent ?? '');
+      const [start, end] = (/([\d:]+\s?[AP]?M?) – ([\d:]+\s?[AP]?M?)/.exec(b.getAttribute('aria-label') ?? '') ?? []).slice(1);
+      const { left, right } = b.getBoundingClientRect();
+      return { title: `${title} ${more}`, start, end, left, right };
+    }));
+  };
+  const what = async (name: string) => (await blocks(name)).map((b) => b.title);
+  const playing = async () => (await page.locator('.player-top > div').innerText()).replace(/\s*\n\s*/, ' ');
+  const same = (block: string, shown: string) => assert.equal(shown.replace(/ \d{4}.*$/, ''), block.replace(/ \d{4}.*$/, ''));
   const leave = async () => {
     await page.keyboard.press('Escape');
     await page.locator('.player').waitFor({ state: 'detached' });
   };
-  await step('a channel is made from shows', async () => {
+  /** All of it, since it counts as usable while the last titles are still on their way. Before it is read it is "ready" too. */
+  const learned = async () => {
+    for (let i = 0; i < 200; i++) {
+      const { ok } = await page.evaluate(() => (globalThis as unknown as { jellymind: { index(): Promise<{ ok?: { state: string; usable: boolean } }> } }).jellymind.index());
+      if (ok?.usable && ok.state === 'ready') return;
+      await page.waitForTimeout(200);
+    }
+    throw new Error('the library was not learned in time');
+  };
+  await step('a channel made from one show fills itself with titles like it', async () => {
     await connectReadOnly();
     await tab('Channels');
     await page.getByText('You have no channels yet').waitFor();
     await shot('channels-empty');
+    await learned();
     await button('New channel from shows').click();
     assert(await button('Save channel').isDisabled());
     await page.getByLabel('Channel name').fill('Northern nights');
+    await page.getByRole('switch', { name: 'Add titles like these', checked: true }).waitFor();
+    await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
+    await page.getByText('Starts from 1 title', { exact: true }).waitFor();
+    await shot('channel-picker');
+    await button('Save channel').click();
+    await page.getByText('Starts from Signal North, and fills itself with titles like it').waitFor();
+    await page.locator('.episode').first().waitFor();
+    const line = await entries();
+    assert.equal(line.length, 6);
+    const titles = line.map((e) => (/ · (Signal North|Hollow Pines) · /.exec(e.line)?.[1]) ?? e.name);
+    assert.equal(new Set(titles).size, 6, titles.join());
+    await page.getByText('20 titles', { exact: true }).waitFor();
+    await page.getByText('The channel carries on after these').waitFor();
+    assert(line.every((e) => / – /.test(e.line)), 'an entry has no times');
+    await shot('channel');
+  });
+  await step('a channel can also play only what was chosen', async () => {
+    await tab('Channels');
+    await button('New channel from shows').click();
+    await page.getByLabel('Channel name').fill('Just these');
+    await page.getByRole('switch', { name: 'Add titles like these' }).click();
     await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
     await page.locator('.grid .card-main', { hasText: 'Hollow Pines' }).click();
     await page.getByRole('radio', { name: 'All', exact: true }).click();
     await page.getByLabel('Find a title').fill('ferry');
     await page.locator('.grid .card-main', { hasText: 'Night Ferry' }).click();
-    await page.getByRole('radio', { name: 'In order' }).click();
-    await page.getByLabel('Find a title').fill('');
     await page.getByText('3 titles', { exact: true }).waitFor();
-    await shot('channel-picker');
     await button('Save channel').click();
-    await page.locator('.list-head h1', { hasText: 'Northern nights' }).waitFor();
+    await page.locator('.list-head h1', { hasText: 'Just these' }).waitFor();
     await page.locator('.episode').first().waitFor();
-    assert.deepEqual((await lineup()).slice(0, 5), ['1Icebound', '2Arrival', '3Night Ferry', '4Static', '5The Quarry']);
-    await shot('channel');
-  });
-  await step('it plays its lineup, and goes on from there the next time', async () => {
-    await page.locator('.list-head').getByRole('button', { name: 'Play', exact: true }).click();
-    await moving(page);
-    await playing('S1 E1 · Icebound');
-    await toTheEnd();
-    // The next show, and not the next episode of this one.
-    await page.locator('.up-next', { hasText: 'Arrival' }).waitFor({ timeout: 40_000 });
-    await shot('channel-next');
-    await button('Play now').click();
-    await playing('S1 E1 · Arrival');
-    await moving(page);
-    await page.mouse.move(400, 300);
-    await button('Next').click();
-    await playing('Night Ferry');
-    await moving(page);
-    await leave();
-    await page.waitForFunction(() => document.querySelector('.episode strong')?.textContent === '1Arrival');
-    assert.deepEqual((await lineup()).slice(0, 3), ['1Arrival', '2Night Ferry', '3Static']);
-    assert.equal(mock.writes.length, before);
+    const line = await names();
+    for (let i = 0; i < 6; i += 3) assert(line.slice(i, i + 3).includes('Night Ferry'), line.join());
+    assert.deepEqual(line.filter((n) => ['Icebound', 'Static', 'Thaw'].includes(n)), ['Icebound', 'Static']);
   });
   await step('a channel is made from rules, with a count that follows them', async () => {
     await tab('Channels');
@@ -683,15 +709,16 @@ try {
     assert.equal(await page.getByLabel('Channel name').inputValue(), 'Laughs and heists');
     await button('Save channel').click();
     await page.getByText('Movies · Comedy or Crime').waitFor();
-    assert.deepEqual((await lineup()).map((t) => t.replace(/^\d+/, '')).toSorted(), ['Copper Wire', 'Corner Bakery', 'Late Shift', 'Raincheck', 'Spare Keys']);
+    await page.locator('.episode').first().waitFor();
+    assert.deepEqual((await names()).slice(0, 5).toSorted(), ['Copper Wire', 'Corner Bakery', 'Late Shift', 'Raincheck', 'Spare Keys']);
     await shot('channel-from-rules');
-    const first = await lineup();
+    const first = await names();
     // Another order may by chance be the same one.
-    for (let i = 0; i < 5 && (await lineup()).join() === first.join(); i++) {
+    for (let i = 0; i < 5 && (await names()).join() === first.join(); i++) {
       await button('Shuffle again').click();
       await page.waitForTimeout(500);
     }
-    assert.notDeepEqual(await lineup(), first);
+    assert.notDeepEqual(await names(), first);
   });
   await step('filters on the Movies page become a channel', async () => {
     await tab('Movies');
@@ -702,22 +729,145 @@ try {
     await button('Cancel').click();
     await button('Make a channel from these filters').waitFor();
   });
-  await step('channels made from what is being watched appear, and can be kept and changed', async () => {
+  const own = ['Just these', 'Laughs and heists', 'Northern nights'];
+  await step('the guide has a row for each channel, with times that follow each other', async () => {
     await tab('Channels');
-    await tile('For you', 'Now watching').click();
+    await row(own[0] ?? '').locator('.block').first().waitFor();
+    const columns = await row(own[0] ?? '').locator('.block').evaluateAll((found) => found.map((b) => b.getBoundingClientRect().left));
+    for (const name of own) {
+      const line = await blocks(name);
+      assert.equal(line.length, 4);
+      await row(name).locator('.block').first().getByText('On now').waitFor();
+      assert.equal(await row(name).getByText('On now').count(), 1);
+      line.slice(1).forEach((b, i) => {
+        assert.equal(b.start, line[i]?.end, `${name}: ${b.title}`);
+        assert(Math.abs(b.left - (line[i]?.right ?? 0)) < 3, `${name}: a gap before ${b.title}`);
+      });
+      assert(line.every((b, i) => b.right - b.left >= 218 && Math.abs(b.left - (columns[i] ?? 0)) < 3), `${name} is out of line`);
+    }
+  });
+  await step('arrow keys move through the guide, and Enter plays', async () => {
+    const focused = () => page.evaluate(() => ({ row: document.activeElement?.closest('[role=row]')?.getAttribute('aria-label'), at: [...(document.activeElement?.closest('.guide-line')?.querySelectorAll('.block') ?? [])].indexOf(document.activeElement as Element) }));
+    await row('Just these').locator('.block').first().focus();
+    await page.keyboard.press('ArrowRight');
+    assert.deepEqual(await focused(), { row: 'Just these', at: 1 });
+    await page.keyboard.press('ArrowDown');
+    assert.deepEqual(await focused(), { row: 'Laughs and heists', at: 1 });
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowLeft');
+    assert.deepEqual(await focused(), { row: 'Just these', at: 0 });
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Open Just these');
+    await page.keyboard.press('ArrowRight');
+    const [first = ''] = await what('Just these');
+    await page.keyboard.press('Enter');
+    await moving(page);
+    same(first, await playing());
+    await leave();
+  });
+  await step('watching a channel moves its row, and no other', async () => {
+    const [mine, others] = [await what('Just these'), [await what('Laughs and heists'), await what('Northern nights')]];
+    await row('Just these').locator('.block').nth(1).click();
+    await moving(page);
+    same(mine[1] ?? '', await playing());
+    await toTheEnd();
+    // The next on the channel, and not the next episode of this show.
+    const next = page.locator('.up-next');
+    await next.waitFor({ timeout: 40_000 });
+    await shot('channel-next');
+    await button('Play now').click();
+    await moving(page);
+    same(mine[2] ?? '', await playing());
+    const bar = await page.getByLabel('Position').boundingBox();
+    assert(bar);
+    await page.mouse.click(bar.x + bar.width / 2, bar.y + bar.height / 2);
+    await moving(page);
+    await leave();
+    // Half-way through, it is on now and began earlier.
+    await row('Just these').getByText(/ in · .* left$/).waitFor();
+    assert.match((await row('Just these').locator('.block').first().getAttribute('aria-label')) ?? '', /^On now: .* left$/);
+    const after = await what('Just these');
+    assert.equal(after[0], mine[2]);
+    // The first one was passed over, so its show has not moved on, but everything keeps its turn.
+    const shows = (line: string[]) => line.slice(0, 3).map((t) => t.replace(/ S\d.*/, ''));
+    assert.deepEqual(shows(after).slice(0, 2), shows(mine.slice(2)));
+    assert.deepEqual([await what('Laughs and heists'), await what('Northern nights')], others);
+    await shot('guide-watched');
+    assert.equal(mock.writes.length, before);
+  });
+  await step('a channel goes on when what the guide showed of it is over', async () => {
+    const line = await what('Laughs and heists');
+    await row('Laughs and heists').locator('.block').last().click();
+    await moving(page);
+    same(line.at(-1) ?? '', await playing());
+    await page.mouse.move(400, 300);
+    await button('Next').click();
+    await page.waitForFunction((was) => !document.querySelector('.player-top')?.textContent?.startsWith(was) && !!document.querySelector('.player-top'), (line.at(-1) ?? '').replace(/ \d{4}.*$/, ''));
+    await moving(page);
+    assert(['Copper Wire', 'Corner Bakery', 'Late Shift', 'Raincheck', 'Spare Keys'].includes((await playing()).trim()), await playing());
+    await leave();
+  });
+  await step('a channel is found by what is on it, and one is made where none fits', async () => {
+    const find = page.getByLabel('Find a channel');
+    const rows = () => page.locator('.guide-row:not(.times)').evaluateAll((found) => found.map((r) => r.getAttribute('aria-label')));
+    // Neither word is in the name, nor in a genre.
+    await find.fill('a heist at a petrol station');
+    await page.getByText(/channels? fits?, best first/).waitFor();
+    assert.equal((await rows())[0], 'Laughs and heists');
+    await row('Laughs and heists').getByText(/^Has .*Late Shift/).waitFor();
+    await shot('guide-search');
+    // Best on a channel by its name.
+    await find.fill('northern nights');
+    await page.waitForFunction(() => document.querySelector('.guide-row:not(.times)')?.getAttribute('aria-label') === 'Northern nights');
+    await page.keyboard.press('Escape');
+    await page.getByText('Times count from now').waitFor();
+    assert.equal((await rows()).length >= 3, true);
+    // A title by its name: only channels that have it.
+    await find.fill('Kite Season');
+    await row('Northern nights').getByText('Has Kite Season', { exact: true }).waitFor();
+    assert.equal((await rows()).some((name) => name === 'Laughs and heists' || name === 'Just these'), false);
+    const none = page.getByText('No channel fits “a botanist raising a child in the hills”');
+    await find.fill('a botanist raising a child in the hills');
+    await none.waitFor();
+    await shot('guide-no-match');
+    await button('Make a channel from this').click();
+    assert.equal(await page.getByLabel('Channel name').inputValue(), 'A botanist raising a child in the hills');
+    await button('Remove Fern Valley').waitFor();
+    await page.getByRole('switch', { name: 'Add titles like these', checked: true }).waitFor();
+    await shot('channel-from-search');
+    await button('Cancel').click();
+    // The way back keeps what was typed.
+    await none.waitFor();
+    await button('Clear').click();
+    await row('Just these').waitFor();
+  });
+  await step('channels made from what is being watched appear, and can be kept and changed', async () => {
+    // One show in progress, whatever the channels happened to play.
+    await tab('Shows');
+    await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
+    const mark = (name: string) => page.locator('.hero').getByRole('button', { name, exact: true });
+    await mark('Mark as watched').click();
+    await mark('Mark as not watched').click();
+    await mark('Mark as watched').waitFor();
+    await page.locator('.episode', { hasText: 'Icebound' }).getByRole('button', { name: 'Mark as watched' }).click();
+    await page.locator('.episode.done', { hasText: 'Icebound' }).waitFor();
+    await tab('Channels');
+    await row('Now watching').locator('.block').first().waitFor();
+    await page.getByRole('radio', { name: 'Channels' }).click();
+    await tile('For you', 'More like Signal North').click();
     await page.locator('.episode').first().waitFor();
-    assert.equal((await lineup())[0], '1Static');
     await shot('channel-automatic');
     await button('Keep this channel').click();
+    await page.getByText('Starts from Signal North, and fills itself').waitFor();
     await button('Edit').click();
     await page.getByLabel('Channel name').fill('My evenings');
+    await page.getByRole('switch', { name: 'Add titles like these' }).click();
     await page.getByRole('switch', { name: 'Only what I have not watched' }).click();
     await button('Save channel').click();
     await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
-    assert.deepEqual(await lineup(), ['1Static', '2Thaw']);
+    assert.deepEqual(await names(), ['Static', 'Thaw']);
     await tab('Channels');
     await tile('For you', 'Now watching').waitFor();
-    await tile('For you', 'More like Signal North').waitFor({ timeout: 40_000 });
     await tile('Your channels', 'My evenings').waitFor();
     await shot('channels');
   });
@@ -729,16 +879,63 @@ try {
     await page.locator('.toast', { hasText: 'My evenings deleted' }).getByRole('button', { name: 'Undo' }).click();
     await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
   });
+  await tab('Channels');
+  await page.getByRole('radio', { name: 'Guide' }).click();
+  const kept = await what('Just these');
   all.push(...problems);
   await app.close();
-  await step('channels are still there after reopening the app', async () => {
+  await step('channels are still there after reopening the app, where they were', async () => {
     ({ app, page, problems } = await launch({}, data));
     await page.locator('.hero h1').waitFor();
     await tab('Channels');
-    for (const name of ['Laughs and heists', 'My evenings', 'Northern nights']) await tile('Your channels', name).waitFor();
+    for (const name of [...own, 'My evenings']) await row(name).locator('.block').first().waitFor();
+    assert.deepEqual(await what('Just these'), kept);
     assert.equal(mock.writes.length, before);
   });
   all.push(...problems);
+  await step('the guide fits, with titles of a usual length', async () => {
+    // Without a file to play, the mock's titles keep the lengths they have.
+    const plain = await new MockJellyfin().start();
+    const other = await launch({});
+    const mine = [app, page, problems] as const;
+    ({ app, page, problems } = other);
+    try {
+      await connectReadOnly(plain.url);
+      await page.locator('.hero h1').waitFor();
+      await learned();
+      const save = (channel: object) => page.evaluate((c) => (globalThis as unknown as { jellymind: { saveChannel(c: object): Promise<{ ok?: string }> } }).jellymind.saveChannel(c), channel);
+      const find = (name: string) => plain.titles.find((t) => t.Name === name)?.Id;
+      for (const [title, rest] of Object.entries({
+        'Northern nights': { items: [find('Signal North')], alike: true }, 'Out at sea': { items: [find('Low Tide'), find('Hollow Pines')], alike: true },
+        'Laughs and heists': { rules: { genres: ['Comedy', 'Crime'], anyGenre: true } }, 'Shows all day': { rules: { type: 'Series' } },
+      })) assert((await save({ title, seed: 5, ...rest })).ok);
+      await tab('Shows');
+      await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
+      await page.locator('.episode', { hasText: 'Icebound' }).getByRole('button', { name: 'Mark as watched' }).click();
+      await page.locator('.episode.done').waitFor();
+      await tab('Channels');
+      for (const name of ['Now watching', 'Northern nights', 'Out at sea', 'Laughs and heists', 'Shows all day']) await row(name).locator('.block').first().waitFor();
+      for (const [width, cards] of [[1360, 4], [900, 3], [1800, 5]] as const) {
+        await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0]?.setSize(w, 860), width);
+        await page.waitForFunction((w) => Math.abs(innerWidth - w) < 40, width);
+        await page.waitForTimeout(300);
+        await shot(`guide-${width}`);
+        assert.equal(await row('Northern nights').locator('.block').count(), cards, `at ${width}`);
+        // Every card is wide enough, and nothing in it is cut off or lies over something else.
+        const wrong = await page.locator('.block').evaluateAll((found) => found.flatMap((b) => [
+          ...(b.getBoundingClientRect().width < 218 ? ['narrow'] : []),
+          ...[b, ...b.querySelectorAll('.when, strong, .meta')].flatMap((e) => (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1 ? [`cut off: ${e.textContent}`] : [])),
+        ]));
+        assert.deepEqual(wrong, [], `at ${width}`);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways');
+      }
+      all.push(...problems);
+    } finally {
+      await app.close();
+      await plain.stop();
+      [app, page, problems] = mine;
+    }
+  });
   }
   if (part === 'updates' || part === 'all') {
   await step('titles added, edited and deleted on a server that does not tell are noticed', async () => {

@@ -1,23 +1,27 @@
-import { filterCards, sortCards, type Filters } from './library.ts';
+import { filterCards, search, sortCards, type Filters } from './library.ts';
 import type { Card } from './types.ts';
 
 /** What a rule channel plays. Without a type it is movies and shows. */
 export type ChannelRules = Pick<Filters, 'type' | 'genres' | 'anyGenre' | 'decades' | 'ratings' | 'runtimes'>;
 export interface ChannelSettings {
   title: string;
-  /** Takes turns either way: in an order made from `seed`, or in the order chosen (by name, for rules). */
-  order: 'shuffle' | 'order';
+  /** The order comes from it. Another number is another order. */
   seed: number;
   /** Only what has not been watched. Without it, a finished show starts again. */
   unwatched?: boolean | undefined;
 }
-/** Movies and shows the viewer chose, or rules that are looked at afresh each time. */
-export type ChannelTitles = { items: string[]; rules?: undefined } | { rules: ChannelRules; items?: undefined };
+/**
+ * What a channel starts from: titles, which with `alike` bring the titles most like them, or rules.
+ * Either way what is on it is worked out afresh each time.
+ */
+export type ChannelTitles = { items: string[]; alike?: boolean | undefined; rules?: undefined } | { rules: ChannelRules; items?: undefined; alike?: undefined };
 export type ChannelDraft = ChannelSettings & ChannelTitles & { id?: string | undefined };
 export type Channel = ChannelDraft & { id: string };
 
-/** How many episodes and movies are lined up at a time. */
+/** The most entries lined up at a time. What follows is worked out when it is needed. */
 export const LINEUP = 40;
+/** Titles that join those a channel starts from: with an episode or movie of each, about a day before anything comes round again. */
+export const ALIKE = 24;
 export const newSeed = (): number => Math.floor(Math.random() * 2 ** 31);
 
 /** The same for the same words, and otherwise as good as random. */
@@ -29,98 +33,273 @@ export function hashOf(text: string): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-/** The movies and shows on a channel. Those that left the library are skipped, and come back if they do. */
-export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<ChannelSettings, 'unwatched'>): Card[] {
-  if (c.items) {
-    const byId = new Map(titles.map((t) => [t.id, t]));
-    return [...new Set(c.items)].flatMap((id) => byId.get(id) ?? []);
+/**
+ * The movies and shows on a channel. Those that left the library are skipped, and come back if they do.
+ * `alike` holds the titles most like each one the channel starts from, best first.
+ */
+export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<ChannelSettings, 'unwatched'>, alike: ReadonlyMap<string, readonly string[]> = new Map()): Card[] {
+  if (c.rules) return sortCards(filterCards(titles.filter((t) => !t.hidden), { ...c.rules, watched: c.unwatched ? false : undefined }), 'title');
+  const byId = new Map(titles.map((t) => [t.id, t]));
+  const on = new Set(c.items.filter((id) => byId.has(id)));
+  if (c.alike) {
+    // Each brings one in turn, so that none crowds out the others.
+    const size = on.size + ALIKE;
+    let left = [...on].map((id) => (alike.get(id) ?? []).filter((a) => byId.has(a) && !byId.get(a)?.hidden));
+    while (left.length && on.size < size) {
+      left = left.flatMap((list) => {
+        const at = list.findIndex((id) => !on.has(id));
+        if (at < 0) return [];
+        if (on.size < size) on.add(list[at] as string);
+        return [list.slice(at + 1)];
+      });
+    }
   }
-  return sortCards(filterCards(titles.filter((t) => !t.hidden), { ...c.rules, watched: c.unwatched ? false : undefined }), 'title');
+  return [...on].flatMap((id) => byId.get(id) ?? []);
 }
 
-/** Swaps movies among their own places, so that watched ones come after the others. */
-function unwatchedFirst<T extends { card: Card }>(all: readonly T[]): T[] {
-  const movies = all.filter((t) => t.card.type === 'Movie').toSorted((a, b) => Number(a.card.played) - Number(b.card.played));
-  return all.map((t) => (t.card.type === 'Movie' ? (movies.shift() as T) : t));
-}
+/** Said of too many titles to mean anything. Shorter words are left out as they are. */
+const COMMON = new Set('about after again against also another back because become becomes been before begins behind being between both came come comes could discover discovers down during each even every face faces find finds first five follow follows forced four from gets gives goes have help helps into just keep keeps know known last later life lives long look looks made make makes many more most much must named need never only other others over past place same season series should show some someone something soon start starts still story take takes than that their them then there these they thing things this those three through time together tries turn turns under until upon very want wants what when where which while will with without work works world would year years young your episode film movie'.split(' '));
+const split = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const wordsOf = (c: Card) => new Set(split(`${c.title} ${c.overview}`).filter((w) => w.length > 3 && !COMMON.has(w)));
+
 /**
- * The order in which titles get a turn. Each has a place of its own for a seed, so one that is
- * added or deleted does not move the others.
+ * Finds the movies and shows most like one, from what the cards say. For when there is no index to ask.
+ * Half is how much of both titles' genres they share. The rest is words that both descriptions have,
+ * where a rare word says more, then age and rating.
  */
-export function drawOf(titles: readonly Card[], { order, seed, unwatched }: Pick<ChannelSettings, 'order' | 'seed' | 'unwatched'>): Card[] {
-  const open = titles.filter((c) => !unwatched || !c.played);
-  const drawn = order === 'order' ? open : open.toSorted((a, b) => hashOf(`${seed}:${a.id}`) - hashOf(`${seed}:${b.id}`));
-  return unwatchedFirst(drawn.map((card) => ({ card }))).map((t) => t.card);
+export function likeness(titles: readonly Card[]): (to: Card, limit: number) => string[] {
+  const words = new Map(titles.map((c) => [c.id, wordsOf(c)]));
+  const seen = new Map<string, number>();
+  for (const all of words.values()) for (const w of all) seen.set(w, (seen.get(w) ?? 0) + 1);
+  const weigh = (all: Iterable<string>) => {
+    let sum = 0;
+    for (const w of all) sum += Math.log(1 + titles.length / (seen.get(w) ?? 1)) ** 2;
+    return sum;
+  };
+  const weights = new Map([...words].map(([id, all]) => [id, weigh(all)]));
+  return (to, limit) => {
+    const mine = words.get(to.id) ?? wordsOf(to);
+    const weight = weights.get(to.id) ?? weigh(mine);
+    return titles.flatMap((c) => {
+      if (c.id === to.id) return [];
+      const shared = c.genres.filter((g) => to.genres.includes(g)).length;
+      const genres = shared && (2 * shared) / (c.genres.length + to.genres.length);
+      const said = weigh([...(words.get(c.id) ?? [])].filter((w) => mine.has(w))) / (Math.sqrt(weight * (weights.get(c.id) ?? 0)) || 1);
+      if (!genres && said < 0.1) return [];
+      const age = c.year && to.year ? Math.max(0, 1 - Math.abs(c.year - to.year) / 20) : 0;
+      const rating = c.rating && to.rating ? Math.max(0, 1 - Math.abs(c.rating - to.rating) / 5) : 0;
+      return [{ id: c.id, score: 0.5 * genres + 0.35 * said + 0.1 * age + 0.05 * rating }];
+    }).toSorted((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, limit).map((x) => x.id);
+  };
 }
 
 /** When any of them was last watched. One that was only opened for a moment has a date too, and does not count. */
 const latest = (cards: readonly Card[]) => cards.map((c) => (c.played || c.position ? (c.lastPlayed ?? '') : '')).toSorted().at(-1) ?? '';
 /**
  * All episodes of a show once, from the one that is next: one that is half-watched, or else the one after
- * the last watched. `episodes` are in order, with specials last.
+ * the last watched. Specials have no place on a channel. `all` are in order.
  */
-export function episodesFrom(episodes: readonly Card[], unwatched = false): Card[] {
-  const regular = episodes.filter((e) => e.season);
-  const watched = regular.findLastIndex((e) => e.played);
+export function episodesFrom(all: readonly Card[], unwatched = false): Card[] {
+  const episodes = all.filter((e) => e.season);
+  const watched = episodes.findLastIndex((e) => e.played);
   const recent = latest(episodes);
   const next = episodes.find((e) => e.position > 0 && !e.played && (e.lastPlayed ?? '') === recent)
-    ?? regular.slice(watched + 1).find((e) => !e.played) ?? regular.find((e) => !e.played) ?? episodes.find((e) => !e.played);
+    ?? episodes.slice(watched + 1).find((e) => !e.played) ?? episodes.find((e) => !e.played);
   // Seen to the end. Then the dates say how far the viewer is with watching it again.
   const again = recent ? episodes.findLastIndex((e) => e.lastPlayed === recent) : -1;
   const start = next ? episodes.indexOf(next) : episodes[again]?.position ? again : again + 1;
-  const all = [...episodes.slice(start), ...episodes.slice(0, start)];
-  return unwatched ? all.filter((e) => !e.played) : all;
+  const line = [...episodes.slice(start), ...episodes.slice(0, start)];
+  return unwatched ? line.filter((e) => !e.played) : line;
 }
 
-/** A title that takes turns. A movie has no episodes. */
-export interface Turn { card: Card; episodes: readonly Card[] }
+/** How far the viewer is on a channel. Only watching the channel moves it. */
+export interface Place {
+  /** Each time round has its own order. */
+  round: number;
+  /** Titles that had their turn this time round. */
+  done: string[];
+  last?: string | undefined;
+  /** The title being watched. It stays in front until it is over. */
+  now?: string | undefined;
+  /** The episode that is next, for shows whose turn has been shown. It stays, whatever is watched elsewhere. */
+  episodes: Record<string, string>;
+  /** When the channel was last watched. */
+  at?: string | undefined;
+}
+export const START: Place = { round: 0, done: [], episodes: {} };
+/** An episode or movie with its place on a channel. A title has one turn in a round. */
+export type Entry = Card & { round: number };
+export const titleOf = (c: Card): string => c.seriesId ?? c.id;
 
-/** Goes on where the viewer left the channel: with what is half-watched, or after the show watched last. */
-function goOn(turns: readonly Turn[]): Turn[] {
-  let from = 0;
-  let last = '';
-  turns.forEach(({ card, episodes }, i) => {
-    const show = card.type === 'Series';
-    const at = show ? latest(episodes) : card.position && !card.played ? (card.lastPlayed ?? '') : '';
-    if (at <= last) return;
-    last = at;
-    from = !show || episodes.some((e) => e.position > 0 && e.lastPlayed === at) ? i : i + 1;
-  });
-  return [...turns.slice(from), ...turns.slice(0, from)];
+/** The titles still to come this time round. Each has a place of its own, so one that is added or deleted does not move the others. */
+function roundOf(titles: readonly Card[], seed: number, { round, done, last, now }: Pick<Place, 'round' | 'done' | 'last' | 'now'>): Card[] {
+  const past = new Set(done);
+  const order = titles.filter((c) => c.id !== now && !past.has(c.id)).map((c) => ({ c, at: hashOf(`${seed}:${round}:${c.id}`) })).toSorted((a, b) => a.at - b.at || a.c.id.localeCompare(b.c.id)).map((x) => x.c);
+  const first = titles.find((c) => c.id === now);
+  if (first) return [first, ...order];
+  // Not the same show twice in a row, while there is another.
+  if (order[1] && order[0]?.id === last) order.unshift(...order.splice(1, 1));
+  return order;
 }
 
+/** Entries with no known length count as this long. Seconds. */
+const ASSUMED = { Movie: 100 * 60, Series: 45 * 60, Episode: 45 * 60 };
+/** How long an entry takes. One that is half-watched goes on where it was. */
+export const lengthOf = (c: Card): number => Math.max(60, (c.duration || ASSUMED[c.type]) - c.position);
+
+export interface Lineup {
+  entries: Entry[];
+  /** Shows whose episodes are needed first. The entries are complete once there are none. */
+  missing: string[];
+  /** Shows that had a turn, with the episode they gave. */
+  episodes: Record<string, string>;
+}
 /**
- * What a channel plays, one after another. Each show gives its next episode when it is its turn, and
- * each movie plays once. The same titles, watched state and seed always give the same lineup.
+ * What a channel plays from its place on, one after another. Every title has a turn before any comes round
+ * again, in another order. A show gives its next episode, and starts again after its last. It only ends when
+ * nothing unwatched is left on a channel that asks for that.
  */
-export function lineupOf(titles: readonly Turn[], { order, seed, unwatched }: Pick<ChannelSettings, 'order' | 'seed' | 'unwatched'>, length = LINEUP): Card[] {
-  const turns = unwatchedFirst(goOn(titles));
-  const movies = turns.filter((t) => t.card.type === 'Movie' && !(unwatched && t.card.played));
-  const shows = turns.filter((t) => t.card.type === 'Series').map((t) => ({ ...t, parts: episodesFrom(t.episodes, unwatched), at: 0 })).filter((s) => s.parts.length);
-  const left = () => shows.filter((s) => !unwatched || s.at < s.parts.length);
-  // Shuffled movies are spread over the rounds. Otherwise a few shows would wait behind all of them.
-  const longest = Math.max(1, ...shows.map((s) => s.parts.length));
-  const needed = shows.length && order === 'shuffle' ? Math.max(1, Math.ceil((length - movies.length) / shows.length)) : 1;
-  const rounds = unwatched ? Math.min(needed, longest) : needed;
-  const out: Card[] = [];
-  let before = '';
-  for (let round = 0; out.length < length; round++) {
-    const some = movies.splice(0, Math.ceil(movies.length / Math.max(1, rounds - round)));
-    const now = new Set([...left(), ...some].map((t) => t.card.id));
-    const turn = turns.filter((t) => now.has(t.card.id));
-    if (round && order === 'shuffle') turn.sort((a, b) => hashOf(`${seed}:${round}:${a.card.id}`) - hashOf(`${seed}:${round}:${b.card.id}`));
-    // Not the same show twice in a row, while there is another.
-    if (turn[1] && turn[0]?.card.id === before) turn.splice(0, 2, turn[1], turn[0]);
-    const size = out.length;
-    for (const { card } of turn) {
-      const show = shows.find((s) => s.card.id === card.id);
-      const next = show ? show.parts[show.at++ % show.parts.length] : card;
-      // The only episode of the only show would follow itself for ever.
-      if (!next || next.id === out.at(-1)?.id) continue;
-      out.push(next);
-      before = card.id;
+export function lineupOf(titles: readonly Card[], episodesOf: ReadonlyMap<string, readonly Card[]>, { seed, unwatched }: Pick<ChannelSettings, 'seed' | 'unwatched'>, place: Place, size: number): Lineup {
+  const entries: Entry[] = [];
+  const missing = new Set<string>();
+  const episodes: Record<string, string> = {};
+  const shows = new Map<string, { parts: Card[]; at: number }>();
+  const partsOf = (show: string, all: readonly Card[]) => {
+    const parts = episodesFrom(all, unwatched);
+    const kept = unwatched && show !== place.now ? -1 : parts.findIndex((e) => e.id === place.episodes[show]);
+    return kept > 0 ? [...parts.slice(kept), ...parts.slice(0, kept)] : parts;
+  };
+  let count = 0;
+  const gone = new Set<string>();
+  let at: Pick<Place, 'round' | 'done' | 'last' | 'now'> = place;
+  for (;;) {
+    const before = count;
+    for (const c of roundOf(titles.filter((t) => !gone.has(t.id)), seed, at)) {
+      let next: Card | undefined = c;
+      if (c.type === 'Series') {
+        const all = episodesOf.get(c.id);
+        if (!all) {
+          // Goes on, to find all that is needed at once.
+          missing.add(c.id);
+          at = { ...at, last: c.id };
+          if (++count >= size) return { entries: [], missing: [...missing], episodes: {} };
+          continue;
+        }
+        const show = shows.get(c.id) ?? { parts: partsOf(c.id, all), at: 0 };
+        shows.set(c.id, show);
+        next = unwatched ? show.parts[show.at] : show.parts[show.at % (show.parts.length || 1)];
+        show.at++;
+        if (next && !episodes[c.id]) episodes[c.id] = next.id;
+      } else if (unwatched) {
+        if (c.played) next = undefined;
+        gone.add(c.id);
+      }
+      if (!next) {
+        gone.add(c.id);
+        continue;
+      }
+      // The second time round nobody is half-way any more.
+      entries.push({ ...next, ...(entries.some((e) => e.id === next.id) ? { position: 0 } : {}), round: at.round });
+      at = { ...at, last: c.id };
+      if (++count >= size) return missing.size ? { entries: [], missing: [...missing], episodes: {} } : { entries, missing: [], episodes };
     }
-    if (out.length === size) break;
+    // What is left of this round may be nothing, but a whole one with nothing is the end.
+    if (count === before && at !== place && !at.done.length) break;
+    at = { round: at.round + 1, done: [], last: at.last };
   }
-  return out.slice(0, length);
+  return missing.size ? { entries: [], missing: [...missing], episodes: {} } : { entries, missing: [], episodes };
+}
+
+/** The viewer starts an entry. What stood before it is passed over, and is on again the next time round. */
+export function startedAt(titles: readonly Card[], seed: number, place: Place, entry: Entry, at: string): Place {
+  const title = titleOf(entry);
+  let now: Place = place;
+  while (now.round < entry.round) {
+    const order = entry.round - now.round > LINEUP ? [] : roundOf(titles, seed, now);
+    now = { ...now, round: order.length ? now.round + 1 : entry.round, done: [], last: order.at(-1)?.id ?? now.last, now: undefined };
+  }
+  const order = roundOf(titles, seed, now).map((c) => c.id);
+  const passed = entry.round < now.round ? [] : order.slice(0, Math.max(0, order.indexOf(title)));
+  return { round: now.round, done: [...now.done, ...passed], last: passed.at(-1) ?? now.last, now: title, episodes: entry.type === 'Episode' ? { [title]: entry.id } : {}, at };
+}
+/** The entry was watched to its end. */
+export function finishedAt(place: Place, title: string, at: string): Place {
+  if (place.now !== title) return place;
+  const { [title]: _, ...episodes } = place.episodes;
+  return { ...place, done: [...place.done, title], last: title, now: undefined, episodes, at };
+}
+
+/** When each entry would be on, in milliseconds, if the first went on now. One that is half-watched began earlier. */
+export function scheduleOf<T extends Card>(entries: readonly T[], now: number): { entry: T; start: number; end: number }[] {
+  let at = now;
+  return entries.map((entry, i) => {
+    const start = at - (i ? 0 : entry.position * 1000);
+    at += lengthOf(entry) * 1000;
+    return { entry, start, end: at };
+  });
+}
+
+/** Words that say nothing about what is looked for. */
+const LITTLE = new Set('a an the and or of in on at to for from with by my me us we i it is are that this some any all but channel channels show shows movie movies'.split(' '));
+const meant = (text: string): string[] => {
+  const words = split(text);
+  const some = words.filter((w) => !LITTLE.has(w) && !COMMON.has(w));
+  return some.length ? some : words;
+};
+/** "Comedies" and "comedy", "night" and "nights". */
+const stem = (w: string) => (w.length > 4 ? w.replace(/(?:ies|es|s|y|e)$/, '') : w);
+const alikeWords = (a: string, b: string) => stem(a) === stem(b) || (a.length > 2 && b.startsWith(a));
+
+/** A title that fits what was typed. More is better, and only compared with others of the same search. */
+export interface Hit { id: string; score: number }
+/** Looks for the words themselves, for when there is no index to ask: titles with all of them, or else with any. */
+export function hitsByWord(titles: readonly Card[], text: string): Hit[] {
+  const words = meant(text);
+  const all = search(titles, words.join(' '));
+  if (all.length) return all.map((c) => ({ id: c.id, score: 1 }));
+  const found = new Map<string, number>();
+  for (const w of words) search(titles, stem(w)).forEach((c, i) => found.set(c.id, (found.get(c.id) ?? 0) + 1 - i / 100));
+  return [...found].map(([id, score]) => ({ id, score })).toSorted((a, b) => b.score - a.score);
+}
+
+/** Without those far below the first: a name that was typed in full stands alone. */
+export const closest = (hits: readonly Hit[]): Hit[] => hits.filter((h) => h.score >= (hits[0]?.score ?? 0) / 10);
+
+/** The titles that fit best decide. This many, and in a small library no more than a quarter of it. */
+const BEST = 12;
+/** Fitting less than this is chance. */
+const FITS = 0.08;
+export interface Fit {
+  id: string;
+  score: number;
+  /** The titles on the channel that fit best, three at most. */
+  titles: string[];
+  /** Genres of its rules that were asked for. */
+  genres: string[];
+}
+/**
+ * The channels that fit what was typed, best first. One counts by how many of the best titles are on it, the
+ * first ones most, less what a channel of its size would have by chance: one with the whole library says nothing.
+ * Its name counts too, and the genres of its rules. `library` is how many titles there are.
+ */
+export function fitting(channels: readonly { channel: Channel; on: readonly string[] }[], text: string, { hits, genres = [], library }: { hits: readonly Hit[]; genres?: readonly string[] | undefined; library: number }): Fit[] {
+  const words = meant(text);
+  const best = closest(hits).slice(0, Math.min(BEST, Math.ceil(library / 4)));
+  const worth = best.map((_, i) => 1 / (1 + i / 4));
+  const total = worth.reduce((a, b) => a + b, 0);
+  return channels.flatMap(({ channel, on }) => {
+    const there = new Set(on);
+    const mine = best.filter((h) => there.has(h.id));
+    // Something is always nearest. One title alone has to be one of the first two.
+    const sound = mine.length > 1 || best.slice(0, 2).some((h) => there.has(h.id));
+    const share = sound && total ? best.reduce((sum, h, i) => sum + (there.has(h.id) ? (worth[i] as number) : 0), 0) / total : 0;
+    const chance = on.length / (library || 1);
+    // Whether one certain title is on a channel is no matter of chance, but a smaller channel is more about it.
+    const content = best.length === 1 ? share * (1 - chance / 2) : Math.max(0, share - chance);
+    const name = split(channel.title);
+    const said = words.filter((w) => name.some((n) => alikeWords(w, n))).length / (words.length || 1);
+    const ruled = (channel.rules?.genres ?? []).filter((g) => genres.includes(g) || split(g).every((part) => words.some((w) => alikeWords(w, part))));
+    const score = content + (said === 1 ? 1 : said / 2) + (ruled.length ? 0.5 : 0);
+    return score >= FITS ? [{ id: channel.id, score, titles: (sound ? mine : []).slice(0, 3).map((h) => h.id), genres: ruled }] : [];
+  }).toSorted((a, b) => b.score - a.score);
 }

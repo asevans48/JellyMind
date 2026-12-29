@@ -1,13 +1,33 @@
-import { useEffect, useMemo, useState } from 'react';
-import { channelTitles, episodeCode, facetsOf, facts, filterCards, newSeed, runtime, search, sortCards, type Card, type Channel, type ChannelDraft, type ChannelRules } from '@jellymind/app-logic';
-import type { ChannelCard, ChannelPage as Page } from '../api.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { channelTitles, episodeCode, facetsOf, facts, filterCards, left, newSeed, progress, runtime, scheduleOf, search, sortCards, type Card, type Channel, type ChannelDraft, type ChannelRules } from '@jellymind/app-logic';
+import type { ChannelCard, ChannelPage as Page, ChannelSearch } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Collage, Grid, Spark, TitleCard } from './cards.tsx';
+import { Bar, Collage, Grid, Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { decadeLabel, EpisodeRow, FilterGroup, Heading, KINDS, Option, RangeGroups, ratingLabel, runtimeLabel, Segmented, titlesOf, toggled, type Kind } from './pages.tsx';
 import { useStore } from './store.tsx';
 
-const kindOf = (c: ChannelCard) => (c.automatic ? 'Made for you' : c.channel.rules ? 'From rules' : 'From shows');
+const kindOf = (c: ChannelCard) => (c.automatic ? 'Made for you' : c.channel.rules ? 'From rules' : c.channel.alike ? 'Fills itself' : 'Only chosen titles');
+const at = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const span = (start: number, end: number) => `${at(start)} – ${at(end)}`;
+/** Plays a channel from one of its entries on. */
+function usePlay() {
+  const { play } = useStore();
+  return ({ channel, lineup }: Page, from = 0) => {
+    const [head, ...rest] = lineup.slice(from);
+    if (head) play({ id: head.id, channel: { id: channel.id, round: head.round, next: rest.map(({ id, round }) => ({ id, round })) } });
+  };
+}
+/** The time, by the minute. A new `on` asks again at once. */
+function useNow(on: unknown): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [on]);
+  return now;
+}
 
 function ChannelTile({ card }: { card: ChannelCard }) {
   const { go } = useStore();
@@ -20,9 +40,148 @@ function ChannelTile({ card }: { card: ChannelCard }) {
   );
 }
 
+/** Entries of a channel in the guide: what is on, and the next few. Fewer where there is no room. */
+const CARDS = 5;
+/** The narrowest a card gets, in pixels. Its times fit on one line. */
+const NARROWEST = 220;
+/** How many cards fit in what is left beside the names. */
+function useRoom() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(CARDS);
+  useEffect(() => {
+    const line = ref.current;
+    if (!line) return;
+    const seen = new ResizeObserver(() => setRoom(Math.max(1, Math.min(CARDS, Math.floor(line.clientWidth / NARROWEST)))));
+    seen.observe(line);
+    return () => seen.disconnect();
+  }, []);
+  return { ref, room };
+}
+
+const why = ({ titles, genres }: ChannelSearch['fits'][number]) =>
+  titles.length ? `Has ${titles.join(', ').replace(/, ([^,]*)$/, ' and $1')}` : genres.length ? `Plays ${genres.join(' and ')}` : 'Fits by its name';
+
+function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Page | undefined; now: number; room: number; fit: ChannelSearch['fits'][number] | undefined }) {
+  const { go } = useStore();
+  const start = usePlay();
+  const { channel } = card;
+  return (
+    <div role="row" aria-label={channel.title} className={card.current ? 'guide-row current' : 'guide-row'}>
+      <div role="rowheader" className="guide-name">
+        <button type="button" aria-label={`Open ${channel.title}`} onClick={() => go({ name: 'channel', id: channel.id })}>
+          <strong>{card.automatic && <Spark />}{channel.title}</strong>
+          <span className="meta">{card.current ? (page?.lineup[0]?.position ? 'Watching' : 'Watched last') : titlesOf(card.count)}</span>
+        </button>
+      </div>
+      <div role="presentation" className="guide-line">
+        {fit && <p className="meta why" role="gridcell" aria-colspan={room}>{why(fit)}</p>}
+        {!page && <p className="meta" role="gridcell">Loading…</p>}
+        {page && !page.lineup.length && <p className="meta" role="gridcell">{nothingOn(page)}</p>}
+        {page && scheduleOf(page.lineup, now).slice(0, room).map(({ entry: e, start: from, end }, i) => {
+          const name = e.seriesTitle ?? e.title;
+          const more = e.type === 'Episode' ? facts(episodeCode(e), e.title) : facts(e.year, e.genres[0]);
+          const partly = i === 0 && e.position > 0;
+          return (
+            <div role="gridcell" key={`${e.round}-${e.id}`} className="guide-cell">
+              <button type="button" className={i ? 'block' : 'block on'} title={facts(name, more)} aria-label={`${i ? '' : 'On now: '}${facts(name, more)}, ${span(from, end)}${partly ? `, ${runtime(left(e))} left` : ''}`} onClick={() => start(page, i)}>
+                <span className="when">{span(from, end)}</span>
+                <strong>{name}</strong>
+                <span className="meta">{more}</span>
+                {i === 0 && <span className="meta foot"><span className="on-now">On now</span>{partly && `${runtime(e.position)} in · ${runtime(left(e))} left`}</span>}
+                {i === 0 && <Bar value={progress(e)} />}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** What was typed in the guide, for the way back from a channel. */
+let typed = '';
+/** Finds channels by what is on them. What was found stays until the next answer is there. */
+function useFound(all: ChannelCard[], text: string): (ChannelSearch & { text: string }) | undefined {
+  const { toast } = useStore();
+  const [found, setFound] = useState<ChannelSearch & { text: string }>();
+  const words = text.trim();
+  useEffect(() => {
+    if (!words) return setFound(undefined);
+    let current = true;
+    const timer = setTimeout(() => {
+      api.findChannels(words).then((f) => current && setFound({ ...f, text: words }), (e: unknown) => current && toast(message(e)));
+    }, 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [words, all, toast]);
+  return words ? found : undefined;
+}
+
+/** What each channel plays now and next, side by side like the page of a TV guide. */
+function Guide({ all }: { all: ChannelCard[] }) {
+  const { go, toast } = useStore();
+  const [pages, setPages] = useState<ReadonlyMap<string, Page>>(new Map());
+  const [text, setText] = useState(typed);
+  const found = useFound(all, text);
+  const { ref, room } = useRoom();
+  const now = useNow(all);
+  // One row after the other, from the top. What was there stays until its row is read again.
+  useEffect(() => {
+    let current = true;
+    void (async () => {
+      for (const { channel: { id } } of all) {
+        const page = await api.channel(id, { entries: CARDS });
+        if (!current) return;
+        if (page) setPages((p) => new Map(p).set(id, page));
+      }
+    })().catch((e: unknown) => current && toast(message(e)));
+    return () => {
+      current = false;
+    };
+  }, [all, toast]);
+  const type = (words: string) => setText((typed = words));
+  const rows = found ? found.fits.flatMap((fit) => all.filter((c) => c.channel.id === fit.id).map((card) => ({ card, fit }))) : all.map((card) => ({ card, fit: undefined }));
+  return (
+    <>
+      <div className="filters">
+        <label className="field find meaning"><Icon name="spark" size={16} />
+          <input type="text" aria-label="Find a channel" placeholder="Find a channel by name or by what is on it" maxLength={200} value={text} spellCheck={false}
+            onChange={(e) => type(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && type('')} />
+          {text && <button type="button" aria-label="Clear" onClick={() => type('')}><Icon name="close" size={16} /></button>}
+        </label>
+        <p className="meta" role="status">{found ? (rows.length ? `${rows.length} ${rows.length === 1 ? 'channel fits' : 'channels fit'}, best first` : '') : 'Times count from now. A channel waits for you, and moves on only when you watch it.'}</p>
+      </div>
+      <div className="guide" role="grid" aria-label="Guide" hidden={!rows.length} style={{ '--room': room } as React.CSSProperties}>
+        <div role="row" className="guide-row times">
+          <div role="columnheader" className="guide-name meta">Channel</div>
+          <div role="presentation" className="guide-line" ref={ref}>
+            <span role="columnheader" className="guide-cell now">Now<span className="meta">{at(now)}</span></span>
+            {room > 1 && <span role="columnheader" className="guide-cell">Next</span>}
+            {room > 2 && <span role="columnheader" className="guide-cell rest" aria-colspan={room - 2}>Later</span>}
+          </div>
+        </div>
+        {rows.map(({ card, fit }) => <GuideRow key={card.channel.id} card={card} page={pages.get(card.channel.id)} now={now} room={room} fit={fit} />)}
+      </div>
+      {found && !rows.length && (
+        <div className="empty">
+          <p>No channel fits “{found.text}”.</p>
+          {found.seeds.length > 0 && (
+            <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: { title: found.text.charAt(0).toUpperCase() + found.text.slice(1, 100), seed: newSeed(), items: found.seeds, alike: true } })}><Icon name="plus" size={18} />Make a channel from this</button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What was chosen last, until the app closes. */
+let chosen: 'guide' | 'channels' | undefined;
 export function Channels() {
   const { library, parts, go, toast } = useStore();
   const [all, setAll] = useState<ChannelCard[]>();
+  const [view, setView] = useState(chosen);
   // Similar titles get better once the library has been learned, which is when `parts` arrive.
   useEffect(() => {
     let current = true;
@@ -31,24 +190,32 @@ export function Channels() {
       current = false;
     };
   }, [library, parts, toast]);
-  const start = (what: { items: string[] } | { rules: ChannelRules }) => go({ name: 'edit-channel', draft: { title: '', order: 'shuffle', seed: newSeed(), ...what } });
+  const begin = (what: { items: string[]; alike: true } | { rules: ChannelRules }) => go({ name: 'edit-channel', draft: { title: '', seed: newSeed(), ...what } });
   const automatic = all?.filter((c) => c.automatic) ?? [];
   const own = all?.filter((c) => !c.automatic) ?? [];
+  const shown = all?.length ? (view ?? 'guide') : 'channels';
   return (
     <main className="page">
-      <Heading title="Channels" sub="Episodes and movies that play one after another, like a TV channel">
-        <button type="button" className="secondary" onClick={() => start({ items: [] })}><Icon name="plus" size={18} />New channel from shows</button>
-        <button type="button" className="secondary" onClick={() => start({ rules: { anyGenre: true } })}><Icon name="plus" size={18} />New channel from rules</button>
+      <Heading title="Channels" sub="They start from what you choose, fill themselves with titles like it, and never end">
+        <button type="button" className="secondary" onClick={() => begin({ items: [], alike: true })}><Icon name="plus" size={18} />New channel from shows</button>
+        <button type="button" className="secondary" onClick={() => begin({ rules: { anyGenre: true } })}><Icon name="plus" size={18} />New channel from rules</button>
       </Heading>
-      {automatic.length > 0 && (
-        <section aria-label="For you"><h2>For you</h2><p className="meta count">From what you are watching. They change as you watch.</p><div className="tiles">{automatic.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div></section>
+      {!!all?.length && (
+        <div className="filters"><Segmented<'guide' | 'channels'> label="View" options={[['guide', 'Guide'], ['channels', 'Channels']]} value={shown} onChange={(v) => setView((chosen = v))} /></div>
       )}
-      <section className={automatic.length ? 'band' : ''} aria-label="Your channels">
-        <h2>Your channels</h2><p className="meta count">Kept on this device</p>
-        {!all ? <p className="meta" role="status">Loading…</p>
-          : own.length ? <div className="tiles">{own.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div>
-          : <p className="empty">You have no channels yet. Choose some shows, or set rules and let the channel fill itself.</p>}
-      </section>
+      {shown === 'guide' && all ? <Guide all={all} /> : (
+        <>
+          {automatic.length > 0 && (
+            <section aria-label="For you"><h2>For you</h2><p className="meta count">From what you are watching. They change as you watch.</p><div className="tiles">{automatic.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div></section>
+          )}
+          <section className={automatic.length ? 'band' : ''} aria-label="Your channels">
+            <h2>Your channels</h2><p className="meta count">Kept on this device</p>
+            {!all ? <p className="meta" role="status">Loading…</p>
+              : own.length ? <div className="tiles">{own.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div>
+              : <p className="empty">You have no channels yet. Choose a show or movie to start from, or set rules, and the channel fills itself.</p>}
+          </section>
+        </>
+      )}
     </main>
   );
 }
@@ -62,31 +229,38 @@ function wordsFor({ type, genres = [], anyGenre, decades = [], ratings = [], run
 }
 function nothingOn({ count, channel }: Page): string {
   if (count && channel.unwatched) return 'You have watched everything on this channel.';
-  if (count) return 'The shows on this channel have no episodes yet.';
+  if (count) return 'There are no regular episodes to play on this channel yet.';
   if (!channel.rules) return 'The titles on this channel are not in your library any more.';
   return channel.unwatched ? 'No titles you have not watched match these rules.' : 'No titles match these rules.';
 }
 
+/** The first few by name. */
+function startsFrom(items: readonly string[], titles: readonly Card[]): string {
+  const names = titles.flatMap((c) => (items.includes(c.id) ? [c.title] : []));
+  return names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1');
+}
+
+/** Entries on the page of a channel. */
+const UP_NEXT = 6;
 export function ChannelPage({ id }: { id: string }) {
-  const { library, back, go, play, toast } = useStore();
+  const { library, parts, back, go, toast } = useStore();
+  const start = usePlay();
   /** Null once it is known to be gone. */
   const [page, setPage] = useState<Page | null>();
   const [changed, setChanged] = useState(0);
+  const now = useNow(page);
   useEffect(() => {
     let current = true;
-    api.channel(id).then((p) => current && setPage(p ?? null), (e: unknown) => toast(message(e)));
+    // One more, to know whether anything follows.
+    api.channel(id, { entries: UP_NEXT + 1 }).then((p) => current && setPage(p ?? null), (e: unknown) => toast(message(e)));
     return () => {
       current = false;
     };
-  }, [id, library, changed, toast]);
+  }, [id, library, parts, changed, toast]);
   if (page === null) return <main className="page"><Heading title="This channel is gone" back={back} /></main>;
   if (!page) return <main className="page"><Heading title="" back={back} /><p className="meta" role="status">Loading…</p></main>;
   const { channel, lineup } = page;
   const save = (draft: ChannelDraft, then: (id: string) => void) => void api.saveChannel(draft).then(then, (e: unknown) => toast(message(e)));
-  const start = (from: number) => {
-    const [head, ...queue] = lineup.slice(from).map((c) => c.id);
-    if (head) play({ id: head, queue });
-  };
   const remove = async (c: Channel) => {
     try {
       await api.removeChannel(c.id);
@@ -104,10 +278,11 @@ export function ChannelPage({ id }: { id: string }) {
         <div>
           <p className="meta">{page.automatic && <Spark />}{kindOf(page)}</p>
           <h1>{channel.title}</h1>
-          <p className="meta">{facts(titlesOf(page.count), channel.order === 'shuffle' ? 'Shuffled' : 'In order', channel.unwatched && 'Only what you have not watched')}</p>
+          <p className="meta">{facts(titlesOf(page.count), channel.unwatched && 'Only what you have not watched')}</p>
           {channel.rules && <p className="meta">{wordsFor(channel.rules)}</p>}
+          {channel.alike && !page.automatic && <p className="meta">Starts from {startsFrom(channel.items, library.titles)}, and fills itself with titles like {channel.items.length === 1 ? 'it' : 'them'}</p>}
           <div className="actions">
-            <button type="button" className="primary" disabled={!lineup.length} onClick={() => start(0)}><Icon name="play" fill size={18} />Play</button>
+            <button type="button" className="primary" disabled={!lineup.length} onClick={() => start(page)}><Icon name="play" fill size={18} />Play</button>
             {page.automatic ? (
               <button type="button" className="secondary" onClick={() => save({ ...channel, id: undefined }, (kept) => {
                 go({ name: 'channel', id: kept }, true);
@@ -116,7 +291,7 @@ export function ChannelPage({ id }: { id: string }) {
             ) : (
               <>
                 <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: channel })}>Edit</button>
-                {channel.order === 'shuffle' && <button type="button" className="secondary" disabled={lineup.length < 2} onClick={() => save({ ...channel, seed: newSeed() }, () => setChanged(changed + 1))}><Icon name="shuffle" size={18} />Shuffle again</button>}
+                <button type="button" className="secondary" disabled={lineup.length < 2} onClick={() => save({ ...channel, seed: newSeed() }, () => setChanged(changed + 1))}><Icon name="shuffle" size={18} />Shuffle again</button>
                 <button type="button" className="secondary" onClick={() => void remove(channel)}>Delete</button>
               </>
             )}
@@ -128,11 +303,12 @@ export function ChannelPage({ id }: { id: string }) {
         <section aria-label="Up next">
           <h2>Up next</h2>
           <ol className="episodes">
-            {lineup.map((c, i) => (
-              <EpisodeRow key={`${i}-${c.id}`} card={c} number={i + 1} next={false} onPlay={() => start(i)}
-                line={c.type === 'Episode' ? facts(c.seriesTitle, episodeCode(c), runtime(c.duration)) : facts(c.year, runtime(c.duration), c.genres[0])} />
+            {scheduleOf(lineup, now).slice(0, UP_NEXT).map(({ entry: c, start: from, end }, i) => (
+              <EpisodeRow key={`${c.round}-${c.id}`} card={c} number={i + 1} next={false} onPlay={() => start(page, i)}
+                line={facts(span(from, end), ...(c.type === 'Episode' ? [c.seriesTitle, episodeCode(c)] : [c.year, c.genres[0]]), runtime(c.duration))} />
             ))}
           </ol>
+          <p className="meta count">{lineup.length <= UP_NEXT ? 'After that you have seen everything on this channel.' : channel.unwatched ? 'The channel carries on after these, until you have watched everything on it.' : 'The channel carries on after these, and never ends.'}</p>
         </section>
       ) : <p className="empty">{nothingOn(page)}</p>}
     </main>
@@ -164,19 +340,19 @@ export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
   return (
     <main className="page editor">
       <Heading title={draft.id ? 'Edit channel' : c.rules ? 'New channel from rules' : 'New channel from shows'} back={back}
-        sub={c.rules ? 'Every title that matches is on the channel, also those added to your library later' : 'Choose shows, and movies if you like. Each show goes on after the last episode you watched'} />
+        sub={c.rules ? 'Every title that matches is on the channel, also those added to your library later' : 'Choose what the channel starts from. It fills itself with shows and movies like that, also those added to your library later'} />
       <form className="channel-form" onSubmit={(e) => {
         e.preventDefault();
         save();
       }}>
         <input type="text" className="field" aria-label="Channel name" placeholder="Name of the channel" maxLength={100} autoFocus={!draft.id} value={c.title} onChange={(e) => setC({ ...c, title: e.target.value })} spellCheck={false} />
-        <Segmented<Channel['order']> label="Order" options={[['shuffle', 'Shuffle'], ['order', 'In order']]} value={c.order} onChange={(order) => setC({ ...c, order })} />
+        {c.items && <label className="switch"><input type="checkbox" role="switch" checked={!!c.alike} onChange={(e) => setC({ ...c, alike: e.target.checked })} /><span>Add titles like these</span></label>}
         <label className="switch"><input type="checkbox" role="switch" checked={!!c.unwatched} onChange={(e) => setC({ ...c, unwatched: e.target.checked })} /><span>Only what I have not watched</span></label>
       </form>
       {c.rules ? <Rules rules={c.rules} on={on} unwatched={!!c.unwatched} set={(rules) => setC({ ...c, rules, items: undefined })} />
         : <Picker items={c.items} on={on} set={(items) => setC({ ...c, items, rules: undefined })} />}
       <div className="floating" role="group" aria-label="Save the channel">
-        <span aria-live="polite">{titlesOf(on.length)}{named ? '' : ' · Give the channel a name'}</span>
+        <span aria-live="polite">{c.alike ? `Starts from ${titlesOf(on.length)}` : titlesOf(on.length)}{named ? '' : ' · Give the channel a name'}</span>
         <button type="button" className="text-button" onClick={back}>Cancel</button>
         <button type="button" className="primary" disabled={!ready} onClick={save}>Save channel</button>
       </div>

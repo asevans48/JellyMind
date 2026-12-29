@@ -202,7 +202,7 @@ function Browse({ page, cards, kinds, genres = [], type }: { page: string; cards
           <p className="meta" aria-live="polite">{shown.length} {shown.length === 1 ? 'title' : 'titles'}</p>
           <span className="spacer" />
           {rules && <button type="button" className="pill" onClick={() => go({ name: 'edit-channel', draft: {
-            title: '', order: 'shuffle', seed: newSeed(), unwatched: f.watched === false,
+            title: '', seed: newSeed(), unwatched: f.watched === false,
             rules: { type, genres: f.genres, decades: f.decades, ratings: f.ratings, runtimes: f.runtimes },
           } })}><Icon name="plus" size={14} />Make a channel from these filters</button>}
           <select aria-label="Sort" className="pill" value={sort} onChange={(e) => set({ sort: e.target.value as Sort, descending: undefined })}>
