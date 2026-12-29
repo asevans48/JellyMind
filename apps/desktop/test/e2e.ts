@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { MockJellyfin } from '@jellymind/jellyfin-mock';
+import { MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
 import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
@@ -613,6 +613,12 @@ try {
     name: e.querySelector('strong')?.lastChild?.textContent ?? '', line: e.querySelector('.meta')?.textContent ?? '',
   })));
   const names = async () => (await entries()).map((e) => e.name);
+  /** Every title on the channel whose page is shown. */
+  const onIt = async () => {
+    const chips = page.getByRole('region', { name: 'On this channel', exact: true }).locator('.on-it');
+    await chips.first().waitFor();
+    return (await chips.allTextContents()).map((s) => s.trim());
+  };
   const tile = (section: string, name: string) => page.getByRole('region', { name: section }).locator('.tile', { hasText: name });
   const row = (name: string) => page.getByRole('row', { name, exact: true });
   /** A row's entries: what they are, and when. */
@@ -653,15 +659,23 @@ try {
     await page.getByRole('switch', { name: 'Add titles like these', checked: true }).waitFor();
     await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
     await page.getByText('Starts from 1 title', { exact: true }).waitFor();
+    await page.getByRole('radio', { name: 'All', exact: true }).click();
+    await page.getByLabel('Find a title').fill('ferry');
+    await page.locator('.grid .card-main', { hasText: 'Night Ferry' }).click();
+    await page.getByText('Starts from 2 titles', { exact: true }).waitFor();
     await shot('channel-picker');
     await button('Save channel').click();
-    await page.getByText('Starts from Signal North, and fills itself with titles like it').waitFor();
+    await page.getByText('Starts from Night Ferry and Signal North, and fills itself with titles like them').waitFor();
     await page.locator('.episode').first().waitFor();
     const line = await entries();
     assert.equal(line.length, 6);
+    // Only what stands out as like them, and not the whole library.
+    const on = await onIt();
+    assert(on.length >= 3 && on.length <= 8, on.join());
+    for (const name of ['Signal North', 'Night Ferry', 'Low Tide']) assert(on.includes(name), on.join());
     const titles = line.map((e) => (/ · (Signal North|Hollow Pines) · /.exec(e.line)?.[1]) ?? e.name);
-    assert.equal(new Set(titles).size, 6, titles.join());
-    await page.getByText('20 titles', { exact: true }).waitFor();
+    assert.equal(new Set(titles).size, Math.min(6, on.length), titles.join());
+    assert(titles.every((t) => on.includes(t)), titles.join());
     await page.getByText('The channel carries on after these').waitFor();
     assert(line.every((e) => / – /.test(e.line)), 'an entry has no times');
     await shot('channel');
@@ -823,8 +837,8 @@ try {
     await page.getByText('Times count from now').waitFor();
     assert.equal((await rows()).length >= 3, true);
     // A title by its name: only channels that have it.
-    await find.fill('Kite Season');
-    await row('Northern nights').getByText('Has Kite Season', { exact: true }).waitFor();
+    await find.fill('Low Tide');
+    await row('Northern nights').getByText('Has Low Tide', { exact: true }).waitFor();
     assert.equal((await rows()).some((name) => name === 'Laughs and heists' || name === 'Just these'), false);
     const none = page.getByText('No channel fits “a botanist raising a child in the hills”');
     await find.fill('a botanist raising a child in the hills');
@@ -854,14 +868,18 @@ try {
     await tab('Channels');
     await row('Now watching').locator('.block').first().waitFor();
     await page.getByRole('radio', { name: 'Channels' }).click();
-    await tile('For you', 'More like Signal North').click();
+    // Nothing here is enough like it for a channel of its own.
+    assert.equal(await tile('For you', 'More like Signal North').count(), 0);
+    await tile('For you', 'Now watching').click();
     await page.locator('.episode').first().waitFor();
-    await shot('channel-automatic');
+    assert.equal(await page.getByRole('button', { name: /^Not on this channel/ }).count(), 0);
     await button('Keep this channel').click();
-    await page.getByText('Starts from Signal North, and fills itself').waitFor();
     await button('Edit').click();
     await page.getByLabel('Channel name').fill('My evenings');
-    await page.getByRole('switch', { name: 'Add titles like these' }).click();
+    for (const name of ['Night Ferry', 'Hollow Pines', 'Copper Wire', 'Corner Bakery', 'Late Shift', 'Raincheck', 'Spare Keys']) {
+      const chosen = button(`Remove ${name}`);
+      if (await chosen.count()) await chosen.click();
+    }
     await page.getByRole('switch', { name: 'Only what I have not watched' }).click();
     await button('Save channel').click();
     await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
@@ -893,6 +911,95 @@ try {
     assert.equal(mock.writes.length, before);
   });
   all.push(...problems);
+  {
+    const sitcoms = new MockJellyfin();
+    sitcoms.titles.push(...structuredClone(SITCOMS));
+    await sitcoms.start();
+    const mine = [app, page, problems] as const;
+    ({ app, page, problems } = await launch({}));
+    /** Described in much the same words, and still never on a channel that starts from people in an office or a family. */
+    const cartoons = ['Agent Mallard', 'Hey Marvin!'];
+    const none = (on: string[]) => assert.deepEqual(on.filter((t) => cartoons.includes(t)), [], on.join());
+    try {
+      await step('a channel is made in the console without AI, and has nothing animated on it', async () => {
+        await connectReadOnly(sitcoms.url);
+        await page.locator('.hero h1').waitFor();
+        await learned();
+        const task = await job('Make a channel called Office hours like The Branch and Five to a Bathroom');
+        await state(task, 'Waiting for you');
+        const plan = task.getByRole('region', { name: 'New channel Office hours' });
+        await plan.getByText('Starts from The Branch and Five to a Bathroom, and fills itself with titles like them').waitFor();
+        none(await plan.locator('.entries strong').allTextContents());
+        await shot('console-channel');
+        // Nothing is made before it is approved.
+        assert.equal(await plan.getByRole('button', { name: 'Open the channel' }).count(), 0);
+        await tab('Channels');
+        await page.getByText('You have no channels yet').waitFor();
+        await tab('Console');
+        await task.getByRole('button', { name: 'Save changes' }).click();
+        await state(task, 'Done');
+        await plan.getByRole('button', { name: 'Open the channel' }).click();
+        await page.locator('.list-head h1', { hasText: 'Office hours' }).waitFor();
+        assert.deepEqual((await onIt()).toSorted(), ['Five to a Bathroom', 'Shared Driveway', 'The Branch', 'Town Hall']);
+        await shot('channel-from-console');
+        await tab('Channels');
+        await row('Office hours').locator('.block').first().waitFor();
+      });
+      await step('a channel by genre is worked out in the console, and discarding it makes none', async () => {
+        const task = await job('make a comedy movie channel');
+        await state(task, 'Waiting for you');
+        await task.getByRole('region', { name: /^New channel/ }).getByText('Movies · Comedy').waitFor();
+        await task.getByRole('button', { name: 'Discard' }).click();
+        await state(task, 'Discarded');
+        await tab('Channels');
+        await row('Office hours').locator('.block').first().waitFor();
+        assert.equal(await page.locator('.guide-row:not(.times)').count(), 1);
+      });
+      await step('a title is taken off a channel, and put back in the editor', async () => {
+        const gone = async (name: string) => page.getByRole('region', { name: 'On this channel', exact: true }).getByRole('button', { name, exact: true }).waitFor({ state: 'detached' });
+        await button('Open Office hours').click();
+        await onIt();
+        await button('Not on this channel: Town Hall').click();
+        await gone('Town Hall');
+        assert.equal((await entries()).some((e) => e.line.includes('Town Hall')), false);
+        await shot('channel-taken-off');
+        await page.locator('.toast', { hasText: 'Town Hall will not be on Office hours' }).getByRole('button', { name: 'Undo' }).click();
+        await button('Not on this channel: Town Hall').click();
+        await gone('Town Hall');
+        await button('Edit').click();
+        await page.getByRole('radio', { name: 'Normal', checked: true }).waitFor();
+        await page.getByRole('radio', { name: 'Wide' }).click();
+        await shot('channel-how-close');
+        const off = page.getByRole('region', { name: 'Not on this channel' });
+        await off.getByRole('button', { name: 'Put Town Hall back' }).click();
+        await off.waitFor({ state: 'detached' });
+        await button('Save channel').click();
+        await page.locator('.list-head h1', { hasText: 'Office hours' }).waitFor();
+        const on = await onIt();
+        assert(on.includes('Town Hall') && on.includes('Staff Party') && on.length > 4, on.join());
+        none(on);
+      });
+      await step('a channel made from what is being watched keeps to the same boundaries', async () => {
+        await tab('Shows');
+        await page.locator('.grid .card-main', { hasText: 'Five to a Bathroom' }).click();
+        await page.locator('.episode', { hasText: 'Hot Water' }).getByRole('button', { name: 'Mark as watched' }).click();
+        await page.locator('.episode.done').waitFor();
+        await tab('Channels');
+        await page.getByRole('radio', { name: 'Channels' }).click();
+        await tile('For you', 'More like Five to a Bathroom').click();
+        const on = await onIt();
+        assert(on.length >= 3, on.join());
+        none(on);
+        await shot('channel-automatic');
+        assert.equal(sitcoms.writes.length, 0);
+      });
+      all.push(...problems);
+    } finally {
+      await app.close();
+      await sitcoms.stop();
+      [app, page, problems] = mine;
+    }
+  }
   await step('the guide fits, with titles of a usual length', async () => {
     // Without a file to play, the mock's titles keep the lengths they have.
     const plain = await new MockJellyfin().start();

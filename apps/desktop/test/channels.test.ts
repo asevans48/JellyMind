@@ -2,8 +2,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
-import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
-import { titleOf, type Card } from '@jellymind/app-logic';
+import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
+import { titleOf, type Card, type Hit } from '@jellymind/app-logic';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ChannelService, ChannelStore, type Meaning } from '../src/main/channels.ts';
 import { LibraryService } from '../src/main/library.ts';
@@ -21,8 +21,8 @@ afterEach(async () => {
   await mock.stop();
 });
 
-const id = (title: string) => LIBRARY.find((i) => i.Name === title)?.Id ?? '';
-async function service(similar: (id: string) => Promise<string[]> = async () => [], meaning?: Meaning) {
+const id = (title: string) => [...LIBRARY, ...SITCOMS].find((i) => i.Name === title)?.Id ?? '';
+async function service(similar: (id: string) => Promise<(string | Hit)[] | undefined> = async () => [], meaning?: Meaning) {
   const client = new JellyfinClient(
     { url: mock.url, apiKey: MOCK_API_KEY, username: 'demo', readOnly: true, allowTranscode: false, allowSignIn: false },
     { deviceId: 't', deviceName: 't', version: '0' },
@@ -30,7 +30,9 @@ async function service(similar: (id: string) => Promise<string[]> = async () => 
   await client.connect();
   const library = new LibraryService(client, new Overlay(join(folder, 'changes.json')));
   await library.load();
-  return { library, channels: new ChannelService(library, new ChannelStore(join(folder, 'channels.json')), similar, meaning) };
+  // Far above any floor, unless a score is given.
+  const near = async (about: string) => (await similar(about))?.map((x) => (typeof x === 'string' ? { id: x, score: 9 } : x));
+  return { library, channels: new ChannelService(library, new ChannelStore(join(folder, 'channels.json')), near, meaning) };
 }
 const settings = { seed: 1 };
 const page = async (channels: ChannelService, channel: string, entries?: number) => {
@@ -69,7 +71,7 @@ it('opens a file of the first version, whose channels play only what was chosen'
 });
 
 it('fills a channel with what is like its titles, now and later', async () => {
-  const like: Record<string, string[]> = { [id('Low Tide')]: ['Cold Pier', 'Hollow Pines'].map(id), [id('Raincheck')]: [id('Spare Keys')] };
+  const like: Record<string, string[]> = { [id('Low Tide')]: ['Cold Pier', 'Night Ferry'].map(id), [id('Raincheck')]: [id('Spare Keys')] };
   let ready = true;
   const { channels, library } = await service(async (about) => {
     if (!ready) throw new Error('not running');
@@ -77,7 +79,7 @@ it('fills a channel with what is like its titles, now and later', async () => {
   });
   const items = [id('Low Tide'), id('Raincheck')];
   const made = channels.save({ ...settings, title: 'Seeds', items, alike: true });
-  expect(await members(channels, made)).toEqual(['Cold Pier', 'Hollow Pines', 'Low Tide', 'Raincheck', 'Spare Keys']);
+  expect(await members(channels, made)).toEqual(['Cold Pier', 'Low Tide', 'Night Ferry', 'Raincheck', 'Spare Keys']);
   const before = names((await page(channels, made)).lineup);
   const pier = mock.titles.find((t) => t.Name === 'Cold Pier');
   mock.titles.push({ ...structuredClone(pier as NonNullable<typeof pier>), Id: 'f'.repeat(32), Name: 'Warm Pier' });
@@ -89,7 +91,7 @@ it('fills a channel with what is like its titles, now and later', async () => {
   mock.titles.splice(mock.titles.findIndex((t) => t.Name === 'Cold Pier'), 1);
   library.setHidden(id('Spare Keys'), true);
   await library.load();
-  expect(await members(channels, made)).toEqual(['Hollow Pines', 'Low Tide', 'Raincheck', 'Warm Pier']);
+  expect(await members(channels, made)).toEqual(['Low Tide', 'Night Ferry', 'Raincheck', 'Warm Pier']);
   // Without the index, the cards say what is alike.
   ready = false;
   const paper = await members(channels, made);
@@ -99,6 +101,73 @@ it('fills a channel with what is like its titles, now and later', async () => {
   expect(await members(channels, made)).toHaveLength(4);
   channels.save({ ...settings, id: made, title: 'Seeds', items, alike: false });
   expect(await members(channels, made)).toEqual(['Low Tide', 'Raincheck']);
+});
+
+it('keeps cartoons and what is for another audience off a sitcom, however like it they are', async () => {
+  mock.titles.push(...structuredClone([...SITCOMS]));
+  const shows = SITCOMS.flatMap((i) => (i.Type === 'Episode' ? [] : [i.Name]));
+  const others = (title: string) => shows.filter((s) => s !== title).map((s, i) => ({ id: id(s), score: 5 - i / 10 }));
+  const { channels, library } = await service(async (about) => others(SITCOMS.find((i) => i.Id === about)?.Name ?? ''));
+  const make = (title: string) => channels.save({ ...settings, title, items: [id(title)], alike: true });
+  const [family, office, cartoon] = [make('Five to a Bathroom'), make('The Branch'), make('Hey Marvin!')];
+  expect(await members(channels, family)).toEqual(['Five to a Bathroom', 'Full House Rules', 'Shared Driveway', 'The Branch', 'Town Hall']);
+  expect(await members(channels, office)).toEqual(['Five to a Bathroom', 'Full House Rules', 'Shared Driveway', 'Staff Party', 'The Branch', 'Town Hall']);
+  expect(await members(channels, cartoon)).toEqual(['Hey Marvin!']);
+  // The count is what is on it.
+  expect((await channels.list()).map((c) => [c.channel.title, c.count])).toEqual([['Five to a Bathroom', 5], ['Hey Marvin!', 1], ['The Branch', 6]]);
+  // One made from what was watched has the same boundary, and so has one without the index.
+  await library.setPlayed(id('The Branch'), true);
+  expect((await channels.list()).find((c) => c.reason)).toMatchObject({ channel: { title: 'More like The Branch' }, count: 6 });
+  const { channels: without } = await service(async () => undefined);
+  const paper = await members(without, office);
+  expect(paper).toEqual(expect.arrayContaining(['Town Hall', 'Staff Party']));
+  expect(paper.filter((t) => t === 'Agent Mallard' || t === 'Hey Marvin!')).toEqual([]);
+});
+
+it('takes only what stands out, as close as the channel asks for', async () => {
+  const like = [['Night Ferry', 2.4], ['Copper Wire', 1.7], ['Cold Pier', 1.2], ['Velvet Circuit', 0.9]] as const;
+  const asked: string[] = [];
+  const { channels } = await service(async (about) => {
+    asked.push(about);
+    return like.map(([title, score]) => ({ id: id(title), score }));
+  });
+  const on = (reach?: 'close' | 'normal' | 'wide') => members(channels, channels.save({ ...settings, title: `Reach ${reach}`, items: [id('Low Tide')], alike: true, reach }));
+  expect(await on('close')).toEqual(['Low Tide', 'Night Ferry']);
+  expect(await on()).toEqual(['Copper Wire', 'Low Tide', 'Night Ferry']);
+  expect(await on('normal')).toEqual(await on());
+  expect(await on('wide')).toEqual(['Cold Pier', 'Copper Wire', 'Low Tide', 'Night Ferry']);
+  // One question serves them all.
+  asked.length = 0;
+  await channels.list();
+  expect(asked).toEqual([id('Low Tide')]);
+});
+
+it('may be small: a show that nothing is like still makes a channel', async () => {
+  const { channels } = await service(async () => []);
+  const made = channels.save({ ...settings, title: 'Alone', items: [id('Hollow Pines')], alike: true });
+  const { count, lineup } = await page(channels, made, 4);
+  // The index said that nothing is like it, so the cards are not asked for a second opinion.
+  expect([count, names(lineup)]).toEqual([1, ['Arrival', 'The Quarry', 'Frost Line', 'Arrival']]);
+});
+
+it('leaves out what was taken off, with all its episodes, and keeps its place when titles go', async () => {
+  const { channels } = await service(async () => [id('Low Tide'), id('Cold Pier'), id('Velvet Circuit')]);
+  const draft = { ...settings, title: 'Mine', items: [id('Night Ferry'), id('Hollow Pines')], alike: true };
+  const made = channels.save(draft);
+  const [, second] = (await page(channels, made)).lineup;
+  await channels.started({ id: made, round: second?.round ?? 0 }, second?.id ?? '');
+  const before = (await page(channels, made)).lineup.filter((e) => !e.round).map(titleOf);
+  expect(before.length).toBeGreaterThan(2);
+  // What is being watched goes, and what followed it comes forward.
+  const gone = before[0] ?? '';
+  channels.save({ ...draft, id: made, without: [gone] });
+  const after = await page(channels, made);
+  expect(after.lineup.filter((e) => !e.round).map(titleOf)).toEqual(before.slice(1));
+  expect(after.titles.map((t) => t.id)).not.toContain(gone);
+  channels.save({ ...draft, id: made, without: [id('Hollow Pines')] });
+  expect((await page(channels, made)).lineup.some((e) => e.seriesId)).toBe(false);
+  channels.save({ ...draft, id: made });
+  expect((await page(channels, made)).titles.map((t) => t.title)).toContain('Hollow Pines');
 });
 
 it('follows the library with rules: new titles come on, deleted ones leave', async () => {
@@ -178,24 +247,24 @@ it('leaves watched titles out when asked to, and says nothing is left', async ()
 });
 
 it('makes channels from what the viewer is watching', async () => {
-  const alike = ['Low Tide', 'Cold Pier', 'Glass Harbor', 'Copper Wire'].map(id);
+  const alike = ['Low Tide', 'Cold Pier', 'Velvet Circuit', 'Copper Wire'].map(id);
   const { channels, library } = await service(async (about) => (about === id('Hollow Pines') ? [id('Signal North')] : alike));
   expect(await channels.list()).toEqual([]);
   await library.setPlayed(id('Arrival'), true);
   await library.setPlayed(id('Night Ferry'), true);
   const list = await channels.list();
-  // One title is too few for a channel like Hollow Pines.
+  // One title is too few for a channel like Hollow Pines, and it has no genre in common.
   expect(list.map((c) => [c.channel.title, c.count, c.automatic])).toEqual([['Now watching', 1, true], ['More like Night Ferry', 5, true]]);
   expect(names((await page(channels, 'now')).lineup).slice(0, 3)).toEqual(['The Quarry', 'Frost Line', 'Arrival']);
   // It never waits, since what is next in those shows is all it is about.
   await library.setPlayed(id('The Quarry'), true);
   expect(names((await page(channels, 'now')).lineup)[0]).toBe('Frost Line');
   const like = `like:${id('Night Ferry')}`;
-  expect(await members(channels, like)).toEqual(['Cold Pier', 'Copper Wire', 'Glass Harbor', 'Low Tide', 'Night Ferry']);
+  expect(await members(channels, like)).toEqual(['Cold Pier', 'Copper Wire', 'Low Tide', 'Night Ferry', 'Velvet Circuit']);
   // Keeping it keeps what it starts from.
   const { channel } = await page(channels, like);
   expect(channel).toMatchObject({ items: [id('Night Ferry')], alike: true });
-  library.setHidden(id('Cold Pier'), true);
+  for (const title of ['Cold Pier', 'Low Tide', 'Velvet Circuit']) library.setHidden(id(title), true);
   expect((await channels.list()).map((c) => c.channel.title)).toEqual(['Now watching']);
 });
 

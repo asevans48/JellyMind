@@ -215,6 +215,11 @@ select.pill { appearance: none; }
 .channel-form .switch { align-items: center; }
 .channel-form .switch input { margin: 0; }
 .editor .chips { margin-bottom: 20px; }
+.reach { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; width: 100%; }
+.off { display: grid; gap: 8px; }
+.on-it { padding-right: 6px; }
+.on-it button { height: 100%; padding: 0 4px; }
+.on-it button:hover { color: var(--teal); }
 .sidebar .segmented { display: flex; margin: 4px 0 8px; }
 .sidebar .segmented button { flex: 1; padding: 0 6px; text-align: center; }
 

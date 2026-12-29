@@ -54,7 +54,8 @@ await Promise.all([1, 2].map(async () => {
     try {
       const { steps, say } = await planSteps(llm, { lists, log: [], request: text, problems: [] }, AbortSignal.timeout(60_000));
       times.push(Date.now() - start);
-      const ok = test(steps, say);
+      // A step for a channel is right for none of these, and has nothing that they look at.
+      const ok = test(steps as Step[], say);
       right += Number(ok);
       console.log(ok ? 'ok   ' : 'WRONG', text, alone ? '(also read without the model)' : '', ok ? '' : JSON.stringify({ steps, say }));
     } catch (e) {

@@ -4,7 +4,7 @@ import type { IndexView } from '../api.ts';
 import type { CoreCalls, OpenOptions, Reply } from '../worker/protocol.ts';
 
 /** The index, wherever it is. */
-export interface Index extends Pick<CoreCalls, 'read' | 'hear' | 'plan' | 'find' | 'home' | 'similar' | 'genres'> {
+export interface Index extends Pick<CoreCalls, 'read' | 'hear' | 'plan' | 'find' | 'home' | 'similar' | 'standouts' | 'genres'> {
   readonly thinks: boolean;
   view(): IndexView;
   sync(): Promise<void>;
@@ -148,6 +148,7 @@ export class CoreHost implements Index {
   }
   home: CoreCalls['home'] = (taste) => this.#ask('home', taste);
   similar: CoreCalls['similar'] = (id, limit) => this.#ask('similar', id, limit);
+  standouts: CoreCalls['standouts'] = (id, atLeast) => this.#ask('standouts', id, atLeast);
 
   genres: CoreCalls['genres'] = () => this.#ask('genres');
 

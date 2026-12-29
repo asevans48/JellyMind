@@ -257,8 +257,15 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai: aiSettings().ai, embeddingsSource: aiSettings().embeddingsSource,
     ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
   }, () => library.indexItems(), changed, () => send('home-changed'));
+  const channels = new ChannelService(library, new ChannelStore(data(`channels-${who}.json`)), async (id, atLeast) => {
+    const { core } = live();
+    return core.view().usable ? core.standouts(id, atLeast) : undefined;
+  }, async (text) => {
+    const { core } = live();
+    return core.view().usable ? titlesFor(core, text) : undefined;
+  });
   const desk = openDesk({
-    library, file: new JsonFile(data(`tasks-${who}.json`)), explain: explainTask,
+    library, channels, file: new JsonFile(data(`tasks-${who}.json`)), explain: explainTask,
     mind: () => live().core,
     llm: () => {
       const { ai } = aiSettings();
@@ -266,13 +273,6 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     },
     changed: () => connected?.desk === desk && send('desk', desk.view()),
     listsChanged: () => send('library-changed'),
-  });
-  const channels = new ChannelService(library, new ChannelStore(data(`channels-${who}.json`)), async (id, limit) => {
-    const { core } = live();
-    return core.view().usable ? (await core.similar(id, limit)).map((f) => f.id) : [];
-  }, async (text) => {
-    const { core } = live();
-    return core.view().usable ? titlesFor(core, text) : undefined;
   });
   const clock = setInterval(() => desk.tick(), 5 * 60_000);
   const first = setTimeout(() => desk.tick(), 60_000);
@@ -377,6 +377,7 @@ const ChannelId = z.union([Id, z.literal('now'), z.string().regex(/^like:[0-9a-f
 const Among = <T extends z.ZodType>(value: T) => z.array(value.nullable()).max(100).optional();
 const ChannelSchema = z.object({
   id: Id.optional(), title: z.string().trim().min(1).max(100), seed: z.int().min(0), unwatched: z.boolean().optional(),
+  reach: z.enum(['close', 'normal', 'wide']).optional(), without: z.array(Id).max(2000).optional(),
 }).and(z.union([
   z.object({ items: z.array(Id).min(1).max(2000), alike: z.boolean().optional(), rules: z.undefined().optional() }),
   z.object({

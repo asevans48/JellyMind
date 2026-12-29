@@ -7,6 +7,8 @@ export interface Card {
   /** Seconds. */
   duration?: number;
   rating?: number;
+  /** Who it is for, as the server writes it: "TV-14", "PG", "FSK 12". */
+  certificate?: string;
   genres: string[];
   /** Those of `genres` that JellyMind added and the server does not list. */
   matched?: string[];

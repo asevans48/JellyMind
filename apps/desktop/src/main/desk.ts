@@ -3,6 +3,8 @@ import { Refusal, Runner, type Desk, type Entry, type ListKind, type SortBy, typ
 import { episodeCode, type Card } from '@jellymind/app-logic';
 import { TitleIndex, plain, type IndexItem } from '@jellymind/core';
 import { ask, think, type Mind } from './ask.ts';
+import { draftOf, workOut } from './channel-job.ts';
+import type { ChannelService } from './channels.ts';
 import type { LibraryService } from './library.ts';
 import type { JsonFile } from './store-file.ts';
 
@@ -14,6 +16,7 @@ const entry = (c: Card): Entry =>
 
 interface Needs {
   library: LibraryService;
+  channels: ChannelService;
   mind(): Mind & { view(): { usable: boolean } };
   llm(): Pick<AiProvider, 'chatJson'> | undefined;
   file: JsonFile<Desk>;
@@ -36,7 +39,7 @@ async function playable(library: LibraryService, cards: Card[], kind: ListKind, 
 }
 
 /** Tasks and agents for the console, working on this viewer's lists. */
-export function openDesk({ library, mind, llm, file, changed, listsChanged, explain }: Needs): Runner {
+export function openDesk({ library, channels, mind, llm, file, changed, listsChanged, explain }: Needs): Runner {
   const byName = () => {
     // The library's own titles, so a name works before the index is ready.
     const cards = library.titles();
@@ -104,6 +107,12 @@ export function openDesk({ library, mind, llm, file, changed, listsChanged, expl
         await library.reloadLists().catch(() => {});
         listsChanged();
       }
+    },
+    channel: (step, loose) => workOut(step, loose, { titles: library.titles(), channels, find: byName() }),
+    makeChannel: async (plan) => channels.save(draftOf(plan)),
+    offer: async (request) => {
+      const titles = library.titles();
+      return { genres: [...new Set(titles.flatMap((c) => c.genres))].toSorted(), titles: await channels.namesFor(request) };
     },
     llm, changed, explain, ready: () => mind().view().usable, save: (desk) => file.write(desk),
   };

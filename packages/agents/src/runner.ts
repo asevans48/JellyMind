@@ -1,8 +1,8 @@
 import type { AiProvider } from '@jellymind/ai';
 import { Draft, plain, Refusal, same, type Rules } from './draft.ts';
 import { planSteps } from './planner.ts';
-import { readSteps, takeCount } from './steps.ts';
-import type { Agent, Desk, Entry, ListChange, ListKind, ListState, SortBy, Step, Task, When } from './types.ts';
+import { makesChannel, readSteps, takeCount } from './steps.ts';
+import type { Agent, ChannelPlan, ChannelStep, Desk, Entry, Job, ListChange, ListKind, ListState, SortBy, Step, Task, When } from './types.ts';
 
 export interface Found {
   entries: Entry[];
@@ -22,6 +22,15 @@ export interface World {
   sort(ids: string[], by: SortBy): string[];
   /** Carries out a change and answers the id of the list. */
   apply(change: ListChange): Promise<string>;
+  /**
+   * Works out a channel without making it. `notes` are what the viewer should know about how it was read.
+   * With `loose`, words that name no title are searched for. Without it they are refused, for a language model to look at.
+   */
+  channel(step: ChannelStep, loose: boolean): Promise<{ plan: Omit<ChannelPlan, 'id'>; notes: string[] }>;
+  /** Makes it and answers its id. */
+  makeChannel(plan: ChannelPlan): Promise<string>;
+  /** For the language model: the genres of the library, and names of titles that may suit a request. */
+  offer(request: string): Promise<{ genres: string[]; titles: string[] }>;
   llm(): Pick<AiProvider, 'chatJson'> | undefined;
   /** Titles can be found, so agents may run. */
   ready(): boolean;
@@ -38,6 +47,7 @@ const ROUNDS = 3;
 /** As many as fit a description before the matches get loose. */
 const CLOSEST = 20;
 const HELP = 'That was not clear. Try “create a playlist called Rainy days with cosy comedies”, “add Night Ferry to Rainy days” or “sort Rainy days by rating”.';
+const CHANNEL_HELP = 'Say what the channel should play. Try “make a channel like” and the name of a show you have, “make a 90s comedy channel”, or “make a channel called Popcorn with” and a few titles.';
 
 /** "Everything in …", for copying a list. */
 const ALL_OF = /^(?:everything|all|all of it|(?:all )?(?:the )?(?:movies|films|shows|titles|contents))(?: that(?: i|['’])s)? (?:in|from|on|of) (.+)$/i;
@@ -52,6 +62,9 @@ export function describeChange(c: ListChange): string {
   ].filter(Boolean);
   return `“${c.title}”: ${parts.join(', ')}`;
 }
+
+/** Something is left for the viewer to save. */
+const open = (t: Task): boolean => t.changes.some((c) => !c.done) || (t.channels ?? []).some((c) => !c.done);
 
 export class Runner {
   readonly #world: World;
@@ -115,7 +128,7 @@ export class Runner {
     const task = this.#task(id);
     if (task.state === 'working' || task.state === 'applying') throw new Refusal('It is still working');
     task.log.push({ who: 'you', text });
-    if (task.state === 'done' || task.state === 'discarded') task.changes = [];
+    if (task.state === 'done' || task.state === 'discarded') [task.changes, task.channels] = [[], []];
     task.state = 'working';
     this.#run(task, (signal) => this.#answer(task, text, signal));
   }
@@ -159,7 +172,7 @@ export class Runner {
         if (control.signal.aborted) return;
         task.log.push({ who: 'problem', text: this.#explain(e) });
         // What is left can be tried again.
-        task.state = task.changes.some((c) => !c.done) ? 'waiting' : 'failed';
+        task.state = open(task) ? 'waiting' : 'failed';
         this.#noteFor(task, this.#explain(e));
       }
     }).finally(() => {
@@ -178,13 +191,15 @@ export class Runner {
     let steps = readSteps(text, (name) => draft.find(name) !== undefined, task.last !== undefined && draft.get(task.last) !== undefined);
     let problems: string[] = [];
     // The plain reading first. It is quick, and the same every time.
-    if (steps) problems = await this.#steps(task, draft, steps, signal);
-    else if (!llm) throw new Refusal(HELP);
+    if (steps) problems = await this.#steps(task, draft, steps, signal, { loose: !llm });
+    else if (!llm) throw new Refusal(makesChannel(text) ? CHANNEL_HELP : HELP);
+    const channels = steps?.filter((s) => s.do === 'channel') ?? [];
+    const offer = llm && (problems.length || !steps) && /\b(?:channel|station)\b/i.test(text) ? await this.#world.offer(text) : undefined;
     let said = false;
     for (let round = 0; (problems.length || !steps) && round < ROUNDS; round++) {
       if (!llm) break;
       const plan = await planSteps(llm, {
-        lists: draft.all(), last: task.last === undefined ? undefined : draft.get(task.last), log: task.log.slice(0, -1), request: text, problems,
+        lists: draft.all(), last: task.last === undefined ? undefined : draft.get(task.last), log: task.log.slice(0, -1), request: text, problems, offer,
       }, signal).catch((e: unknown) => {
         // The plain reading's own problem says more than a failed second opinion.
         if (steps && !signal.aborted) return undefined;
@@ -198,13 +213,15 @@ export class Runner {
         said = plan.say !== '';
         break;
       }
-      problems = await this.#steps(task, draft, plan.steps, signal);
+      problems = await this.#steps(task, draft, plan.steps, signal, { loose: true });
       if (signal.aborted) return;
     }
+    // The model was of no help, so the plain reading does what it can.
+    if (llm && problems.length && !said && channels.length && !task.channels?.some((c) => !c.done)) problems = await this.#steps(task, draft, channels, signal, { loose: true });
     if (signal.aborted) return;
     task.log.push(...problems.map((p) => ({ who: 'problem' as const, text: p })));
     task.changes = draft.changes();
-    if (task.changes.length) task.state = 'waiting';
+    if (task.changes.length || open(task)) task.state = 'waiting';
     else {
       task.state = problems.length ? 'failed' : 'done';
       if (!problems.length && !said) task.log.push({ who: 'said', text: 'Nothing needed changing' });
@@ -212,23 +229,32 @@ export class Runner {
   }
 
   /** Works steps into the draft and answers what went wrong. */
-  async #steps(task: Task, draft: Draft, steps: Step[], signal: AbortSignal, agent?: Agent): Promise<string[]> {
+  async #steps(task: Task, draft: Draft, steps: readonly Job[], signal: AbortSignal, { agent, loose = false }: { agent?: Agent; loose?: boolean } = {}): Promise<string[]> {
     const problems: string[] = [];
     for (const step of steps) {
       if (signal.aborted) break;
       try {
-        const line = await this.#step(task, draft, step, agent);
+        const line = step.do === 'channel' ? await this.#channel(task, step, loose, signal) : await this.#step(task, draft, step, agent);
         if (signal.aborted) break;
         task.log.push({ who: 'step', text: line });
-        if (!agent) task.steps.push(step);
+        if (!agent && step.do !== 'channel') task.steps.push(step);
       } catch (e) {
         problems.push(this.#explain(e));
         // Later steps would work on the wrong list.
-        if (step.do === 'create') break;
+        if (step.do === 'create' || step.do === 'channel') break;
       }
       this.#world.changed();
     }
     return problems;
+  }
+
+  /** Works out a channel and puts it in the task. One of the same name that was not saved yet makes way. */
+  async #channel(task: Task, step: ChannelStep, loose: boolean, signal: AbortSignal): Promise<string> {
+    const { plan, notes } = await this.#world.channel(step, loose);
+    if (signal.aborted) return '';
+    task.channels = [...(task.channels ?? []).filter((c) => c.done || !same(c.title, plan.title)), { ...plan, id: `new:${crypto.randomUUID()}` }];
+    task.log.push(...notes.map((text) => ({ who: 'said' as const, text })));
+    return `Channel “${plan.title}” with ${titles(plan.total)}`;
   }
 
   /** By the name the step uses. An agent knows its own lists under that name, whatever they are called now. */
@@ -251,6 +277,12 @@ export class Runner {
       task.last = list.id;
       task.made.push({ id: list.id, title });
       return `${kind === 'playlist' ? 'Playlist' : 'Collection'} “${title}” with ${titles(list.items.length)}`;
+    }
+    const unsaved = task.channels?.findLast((c) => !c.done);
+    if (step.do === 'rename' && step.list === undefined && task.last === undefined && step.title && unsaved) {
+      const was = unsaved.title;
+      unsaved.title = step.title.trim().slice(0, 100);
+      return `Channel “${was}” becomes “${unsaved.title}”`;
     }
     const list = this.#list(task, draft, step.list, agent);
     task.last = list.id;
@@ -344,6 +376,13 @@ export class Runner {
       if (agent && !change.deleted) this.#own(agent, id, task.made.find((m) => m.id === id)?.title ?? change.renamedFrom ?? change.title);
       this.#save();
     }
+    for (const plan of task.channels ?? []) {
+      if (plan.done) continue;
+      plan.id = await this.#world.makeChannel(plan);
+      plan.done = true;
+      task.log.push({ who: 'said', text: `“${plan.title}” is on your Channels page` });
+      this.#save();
+    }
     task.state = 'done';
     this.#noteFor(task, todo.map(describeChange).join('. ') || 'Nothing needed changing');
   }
@@ -409,7 +448,7 @@ export class Runner {
         throw new Refusal(`“${gone.title}” was deleted, so this agent was switched off`);
       }
       const draft = new Draft(lists, this.#world.rules());
-      const problems = await this.#steps(task, draft, agent.steps, signal, agent);
+      const problems = await this.#steps(task, draft, agent.steps, signal, { agent });
       if (signal.aborted) return;
       task.log.push(...problems.map((p) => ({ who: 'problem' as const, text: p })));
       task.changes = draft.changes();

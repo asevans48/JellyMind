@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Draft, plain, Runner, type Desk, type Entry, type ListChange, type ListState, type World } from '../src/index.ts';
+import { Draft, plain, Refusal, Runner, type Desk, type Entry, type ListChange, type ListState, type World } from '../src/index.ts';
 
 const T = (title: string): Entry => ({ id: plain(title).replaceAll(' ', '-'), title });
 const COMEDIES = ['Spare Keys', 'Corner Bakery', 'Late Shift'].map(T);
@@ -13,6 +13,7 @@ let replies: unknown[] | undefined;
 let asked: string[];
 let applied: ListChange[];
 let failing: boolean;
+let madeChannels: string[];
 
 const list = (id: string, title: string, items: Entry[], more: Partial<ListState> = {}): ListState => ({ id, kind: 'playlist', title, items, smart: false, local: true, ...more });
 const world: World = {
@@ -39,6 +40,23 @@ const world: World = {
     }
     return c.created ? `made-${applied.length}` : c.id;
   },
+  channel: async (step, loose) => {
+    const names = step.titles ?? (step.like ?? step.find)?.split(/, | and /) ?? [];
+    const seeds = LIBRARY.filter((e) => names.some((n) => plain(n) === plain(e.title)));
+    const missing = names.filter((n) => !seeds.some((e) => plain(n) === plain(e.title)));
+    if (!seeds.length && !step.rules && !loose) throw new Refusal(`Nothing in your library is called “${names.join()}”`);
+    if (!seeds.length && !step.rules) seeds.push(T('Low Tide'));
+    return {
+      plan: { title: step.title ?? `More like ${seeds[0]?.title}`, seeds, alike: step.alike ?? true, total: 5, first: seeds, ...(step.rules ? { rules: step.rules } : {}) },
+      notes: missing.map((n) => `Not in your library: ${n}`),
+    };
+  },
+  makeChannel: async (plan) => {
+    if (failing) throw new Error('no');
+    madeChannels.push(plan.title);
+    return `channel-${madeChannels.length}`;
+  },
+  offer: async () => ({ genres: ['Comedy'], titles: LIBRARY.map((e) => e.title) }),
   llm: () => replies && {
     chatJson: async ({ user, schema }) => {
       asked.push(user);
@@ -50,14 +68,14 @@ const world: World = {
   changed: () => {},
   explain: () => 'The server could not be reached',
 };
-const step = (x: object) => ({ kind: null, list: null, title: null, find: null, titles: [], by: null, ...x });
+const step = (x: object) => ({ kind: null, list: null, title: null, find: null, titles: [], by: null, rules: null, ...x });
 
 beforeEach(() => {
   lists = [
     list('local', 'Rainy Days', [T('Night Ferry'), T('Low Tide')]), list('server', 'On the server', [T('Late Shift')], { local: false }),
     list('smart', 'Rules', [T('Low Tide')], { smart: true, local: false }), list('box', 'Harbours', [T('Low Tide')], { kind: 'collection', local: false }),
   ];
-  [readOnly, comedies, replies, asked, applied, failing] = [true, COMEDIES, undefined, [], [], false];
+  [readOnly, comedies, replies, asked, applied, failing, madeChannels] = [true, COMEDIES, undefined, [], [], false, []];
   vi.useRealTimers();
 });
 async function run(text: string, runner = new Runner(world)) {
@@ -156,6 +174,80 @@ describe('with a language model', () => {
     const { task } = await run('get the server cleaned');
     expect(task()).toMatchObject({ state: 'failed', changes: [] });
     expect(asked).toHaveLength(3);
+  });
+});
+
+describe('channels', () => {
+  const approve = async ({ runner, id }: Awaited<ReturnType<typeof run>>) => {
+    runner.approve(id);
+    await runner.idle();
+  };
+  it('shows one before it is made, makes it when approved, and touches no list', async () => {
+    const t = await run('make a channel like Night Ferry');
+    expect(t.task()).toMatchObject({ state: 'waiting', changes: [], channels: [{ title: 'More like Night Ferry', seeds: [{ title: 'Night Ferry' }], total: 5 }] });
+    expect(madeChannels).toEqual([]);
+    await approve(t);
+    expect(madeChannels).toEqual(['More like Night Ferry']);
+    expect(t.task()).toMatchObject({ state: 'done', channels: [{ id: 'channel-1', done: true }], log: expect.arrayContaining([{ who: 'said', text: '“More like Night Ferry” is on your Channels page' }]) as unknown });
+    expect(applied).toEqual([]);
+    // It refills itself, so there is nothing to do again.
+    expect(t.task()?.steps).toEqual([]);
+    expect(() => t.runner.addAgent(t.id, { when: 'daily', auto: false })).toThrow('Only a finished task');
+  });
+  it('makes nothing when it is turned down', async () => {
+    const t = await run('make a comedy channel');
+    t.runner.discard(t.id);
+    await approve(t);
+    expect(t.task()?.state).toBe('discarded');
+    expect(madeChannels).toEqual([]);
+  });
+  it('takes another name before it is made, and says what was left out', async () => {
+    const t = await run('make a channel from Night Ferry and Zebra Crossing');
+    expect(t.task()?.log).toContainEqual({ who: 'said', text: 'Not in your library: Zebra Crossing' });
+    t.runner.reply(t.id, 'call it Harbour TV');
+    await t.runner.idle();
+    expect(t.task()).toMatchObject({ state: 'waiting', channels: [{ title: 'Harbour TV' }] });
+    await approve(t);
+    expect(madeChannels).toEqual(['Harbour TV']);
+  });
+  it('is kept to try again when it could not be made, beside what was', async () => {
+    const t = await run('make a comedy channel and add comedies to Rainy Days');
+    expect(t.task()).toMatchObject({ state: 'waiting', changes: [{ id: 'local' }], channels: [{ title: 'Comedy' }] });
+    failing = true;
+    await approve(t);
+    expect(t.task()?.state).toBe('waiting');
+    failing = false;
+    await approve(t);
+    expect(t.task()?.state).toBe('done');
+    expect([madeChannels, applied.length]).toEqual([['Comedy'], 1]);
+    // An agent of it does the list alone.
+    t.runner.addAgent(t.id, { when: 'daily', auto: false });
+    expect(t.runner.view().agents[0]?.steps).toEqual([{ do: 'add', list: 'Rainy Days', find: 'comedies' }]);
+  });
+  it('says how to ask when it cannot be read', async () => {
+    const { task } = await run('make a channel');
+    expect(task()).toMatchObject({ state: 'failed' });
+    expect(task()?.log.at(-1)?.text).toContain('make a 90s comedy channel');
+  });
+  it('asks a language model only about words that are no title, with names and genres of the library', async () => {
+    replies = [{ say: '', steps: [step({ do: 'channel', title: 'Harbour nights', titles: ['Night Ferry', 'Zebra Crossing'] })] }];
+    await run('make a comedy channel');
+    expect(asked).toEqual([]);
+    const { task } = await run('make a channel for a foggy evening');
+    expect(JSON.parse(asked[0] ?? '')).toMatchObject({ libraryGenres: ['Comedy'], libraryTitles: expect.arrayContaining(['Night Ferry']) as unknown });
+    expect(task()).toMatchObject({ state: 'waiting', channels: [{ title: 'Harbour nights', seeds: [{ title: 'Night Ferry' }] }] });
+    expect(task()?.log).toContainEqual({ who: 'said', text: 'Not in your library: Zebra Crossing' });
+  });
+  it('takes rules from the model, with decades put right', async () => {
+    const rules = { type: 'Movie', genres: ['Comedy'], anyGenre: false, decades: [1994, 1990, 12], unwatched: false };
+    replies = [{ say: '', steps: [step({ do: 'channel', title: 'Nineties', rules })] }];
+    const { task } = await run('some kind of station with the stuff I grew up with');
+    expect(task()?.channels).toMatchObject([{ title: 'Nineties', rules: { type: 'Movie', genres: ['Comedy'], decades: [1990] } }]);
+  });
+  it('does what it can alone when the model is of no help', async () => {
+    replies = Array.from({ length: 3 }, () => ({ say: '', steps: [step({ do: 'add', list: 'Nothing', find: 'comedies' })] }));
+    const { task } = await run('make a channel for a foggy evening');
+    expect(task()).toMatchObject({ state: 'waiting', channels: [{ seeds: [{ title: 'Low Tide' }] }] });
   });
 });
 

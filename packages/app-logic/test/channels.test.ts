@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALIKE, channelTitles, closest, episodesFrom, finishedAt, fitting, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
+import { ALIKE, boundaryOf, channelTitles, closest, episodesFrom, finishedAt, fitting, FLOORS, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
 
 interface Turn { card: Card; episodes: Card[] }
 
@@ -184,11 +184,115 @@ describe('the titles of a channel', () => {
   });
 });
 
+describe('what may join a channel', () => {
+  /** A title with these genres, for that audience. */
+  const t = (genres: string[], certificate?: string, over: Partial<Card> = {}) => card(genres.join() + (certificate ?? ''), { genres, ...(certificate ? { certificate } : {}), ...over });
+  const joins = (seeds: Card[], c: Card) => boundaryOf(seeds)(c);
+  const [middle, office] = [t(['Comedy'], 'TV-PG', { type: 'Series', year: 2009 }), t(['Comedy'], 'TV-14', { type: 'Series', year: 2005 })];
+  const spies = ['Comedy', 'Action', 'Adventure', 'Animation'];
+  const school = ['Animation', 'Comedy', 'Drama', 'Family'];
+  it('keeps an animated comedy for adults off a family sitcom, and a cartoon for children off an office one', () => {
+    expect(joins([middle], t(spies, 'TV-MA'))).toBe(false);
+    expect(joins([office], t(school, 'TV-Y7'))).toBe(false);
+    // Each for two reasons, of which one is enough.
+    expect(joins([middle], t(spies))).toBe(false);
+    expect(joins([middle], t(['Comedy', 'Action', 'Adventure'], 'TV-MA'))).toBe(false);
+    expect(joins([office], t(school))).toBe(false);
+    expect(joins([office], t(['Comedy', 'Drama', 'Family'], 'TV-Y7'))).toBe(false);
+    expect(joins([middle], office) && joins([office], middle)).toBe(true);
+  });
+  it('has animated titles only beside animated ones, and both where it starts from both', () => {
+    const cartoon = t(['Animation', 'Comedy']);
+    expect(joins([cartoon], cartoon)).toBe(true);
+    expect(joins([cartoon], t(['Comedy']))).toBe(false);
+    expect([cartoon, t(['Comedy'])].map((c) => joins([cartoon, middle], c))).toEqual([true, true]);
+  });
+  it.each(['Horror', 'Documentary', 'Reality', 'Game Show', 'Talk Show', 'News', 'War', 'Western', 'Music', 'Sport', "Children's"])('treats %s in the same way', (genre) => {
+    expect(joins([t(['Comedy'])], t(['Comedy', genre]))).toBe(false);
+    expect(joins([t(['Comedy', genre])], t(['Comedy']))).toBe(false);
+    expect(joins([t(['Comedy', genre])], t(['Comedy', genre]))).toBe(true);
+    expect(joins([t(['Comedy', genre]), t(['Comedy'])], t(['Comedy']))).toBe(true);
+  });
+  it('knows a genre by its other names, and lets Drama or Family pass', () => {
+    expect(joins([t(['Comedy', 'Reality-TV'])], t(['Comedy', 'Reality']))).toBe(true);
+    expect(joins([t(['Comedy'])], t(['Comedy', 'Drama', 'Family']))).toBe(true);
+  });
+  it('goes by the genres the server lists, except that a tag is enough for animation', () => {
+    expect(joins([t(['Sci-fi'])], t(['Sci-fi', 'Western'], undefined, { matched: ['Western'] }))).toBe(true);
+    expect(joins([t(['Sci-fi', 'Western'], undefined, { matched: ['Western'] })], t(['Sci-fi']))).toBe(true);
+    expect(joins([t(['Comedy'])], t(['Comedy', 'Animation'], undefined, { matched: ['Animation'] }))).toBe(false);
+  });
+  it('needs a genre in common, where both have any', () => {
+    expect(joins([t(['Comedy'])], t(['Drama']))).toBe(false);
+    expect(joins([t(['Comedy']), t(['Drama'])], t(['Drama', 'Romance']))).toBe(true);
+    expect(joins([t(['Comedy'])], t([])) && joins([t([])], t(['Drama']))).toBe(true);
+  });
+  it('is for the same audience, or the next one up or down', () => {
+    const fits = (...seeds: string[]) => ['TV-Y7', 'TV-PG', 'PG-13', 'R'].map((c) => joins(seeds.map((s) => t(['Comedy'], s)), t(['Comedy'], c)));
+    expect(fits('G')).toEqual([true, true, false, false]);
+    expect(fits('TV-PG')).toEqual([true, true, true, false]);
+    expect(fits('TV-14')).toEqual([false, true, true, true]);
+    expect(fits('TV-MA')).toEqual([false, false, true, true]);
+    // From the youngest to the oldest of several.
+    expect(fits('PG', 'PG-13')).toEqual([true, true, true, true]);
+    expect(fits('PG-13', 'R')).toEqual([false, true, true, true]);
+  });
+  it('is not limited by a rating that is missing or says nothing', () => {
+    for (const c of [undefined, 'NR', 'Not Rated', 'Approved', '???']) {
+      expect(joins([middle], t(['Comedy'], c))).toBe(true);
+      expect(joins([t(['Comedy'], c)], t(['Comedy'], 'R')) && joins([t(['Comedy'], c)], t(['Comedy'], 'TV-Y'))).toBe(true);
+      expect(joins([t(['Comedy'], c), middle], t(['Comedy'], 'R'))).toBe(false);
+    }
+  });
+  it('holds for what fills a channel, and not for what the viewer chose', () => {
+    const [seed, spy, twin] = [{ ...middle, id: 'seed' }, t(spies, 'TV-MA', { id: 'spy' }), t(['Comedy'], 'TV-PG', { id: 'twin' })];
+    const on = (items: string[]) => ids(channelTitles([seed, spy, twin], { items, alike: true }, new Map([['seed', ['spy', 'twin']]])));
+    expect(on(['seed'])).toEqual(['seed', 'twin']);
+    expect(on(['seed', 'spy'])).toEqual(['seed', 'spy', 'twin']);
+    // Rules are what the viewer chose too.
+    expect(ids(channelTitles([seed, spy], { rules: { genres: ['Comedy'] } })).toSorted()).toEqual(['seed', 'spy']);
+  });
+});
+
+describe('titles taken off a channel', () => {
+  const titles = ['a', 'b', 'c', 'd'].map((id) => card(id, { genres: ['Comedy'] }));
+  it('stay off it, however they would get on', () => {
+    const alike = new Map([['a', ['b', 'c', 'd']]]);
+    expect(ids(channelTitles(titles, { items: ['a'], alike: true, without: ['c'] }, alike))).toEqual(['a', 'b', 'd']);
+    expect(ids(channelTitles(titles, { items: ['a', 'b'], without: ['b'] }))).toEqual(['a']);
+    expect(ids(channelTitles(titles, { rules: {}, without: ['a', 'gone'] }))).toEqual(['b', 'c', 'd']);
+    // It still says what the channel is like.
+    expect(ids(channelTitles(titles, { items: ['a'], alike: true, without: ['a'] }, alike))).toEqual(['b', 'c', 'd']);
+  });
+  it('take their place along, and leave the others where they were', () => {
+    const all = [show('a', 4), show('b', 4), show('c', 4), movie('m'), movie('n')];
+    const cards = all.map((t) => t.card);
+    const line = lineup(all, START, 10);
+    const first = line[0] as (typeof line)[0];
+    const place = startedAt(cards, 7, START, first, day(5));
+    const gone = lineup(all.filter((t) => t.card.id !== titleOf(first)), place, 4);
+    expect(gone.map(titleOf)).toEqual(line.slice(1, 5).map(titleOf));
+    expect(gone.some((e) => titleOf(e) === titleOf(first))).toBe(false);
+  });
+});
+
 describe('likeness without an index', () => {
   const seed = card('seed', { genres: ['Mystery', 'Thriller'], year: 2019, overview: 'A lighthouse keeper finds a boat with no crew' });
-  const like = (others: Card[]) => likeness([seed, ...others])(seed, 10);
+  const like = (others: Card[]) => likeness([seed, ...others])(seed, 0).map((h) => h.id);
   it('goes by how much of both genre lists is shared, not by how many genres there are', () => {
     expect(like([card('all', { genres: ['Mystery', 'Thriller', 'Drama', 'Comedy', 'Family', 'Action'] }), card('one', { genres: ['Thriller'] }), card('both', { type: 'Series', genres: ['Thriller', 'Mystery'] }), card('none', { genres: ['Family'] })])).toEqual(['both', 'one', 'all']);
+  });
+  it('has floors that weak matches do not reach, so a channel is small instead', () => {
+    const sitcom = card('sitcom', { genres: ['Comedy'], year: 2009, rating: 7.5 });
+    const same = { year: 2009, rating: 7.5 };
+    const others = [
+      card('same genre, long ago', { genres: ['Comedy'], year: 1960 }), card('two thirds of the genres', { genres: ['Comedy', 'Drama'], ...same }),
+      card('one of three genres', { genres: ['Comedy', 'Drama', 'Romance', 'Crime'], ...same }), card('only its age', { genres: ['Horror'], ...same }),
+    ];
+    const at = (reach: keyof typeof FLOORS) => likeness([sitcom, ...others])(sitcom, FLOORS[reach].words).map((h) => h.id);
+    expect(at('close')).toEqual(['same genre, long ago']);
+    expect(at('normal')).toEqual(['same genre, long ago', 'two thirds of the genres']);
+    expect(at('wide')).toEqual(['same genre, long ago', 'two thirds of the genres', 'one of three genres']);
   });
   it('counts rare words that both descriptions have, and age', () => {
     const genres = ['Thriller'];

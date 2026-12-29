@@ -4,6 +4,13 @@ export const dot = (a: readonly number[], b: readonly number[]): number => {
   return s;
 };
 
+/** How far each value is above the average of all, in standard deviations. All 0 when they are the same. */
+export function standardised(values: readonly number[]): number[] {
+  const mean = values.reduce((a, b) => a + b, 0) / (values.length || 1);
+  const spread = Math.sqrt(values.reduce((s, v) => s + (v - mean) ** 2, 0) / (values.length || 1));
+  return values.map((v) => (spread > 1e-9 ? (v - mean) / spread : 0));
+}
+
 /** Picks good candidates that differ from the ones already picked. */
 export function diversify<T extends { id: string; score: number }>(
   candidates: readonly T[], vectors: ReadonlyMap<string, readonly number[]>, limit: number, variety = 0.3,

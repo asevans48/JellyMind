@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts", "./steps": "./src/steps.ts", "./types": "./src/types.ts" },
-  "dependencies": { "@jellymind/ai": "workspace:*", "zod": "4.6.7" }
+  "dependencies": { "@jellymind/ai": "workspace:*", "@jellymind/app-logic": "workspace:*", "zod": "4.6.7" }
 }

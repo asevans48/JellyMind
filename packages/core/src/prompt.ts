@@ -1,5 +1,5 @@
 import { isBusy, type Asks } from '@jellymind/ai';
-import { readControl } from '@jellymind/app-logic';
+import { GENRE_WORDS, readControl } from '@jellymind/app-logic';
 import { EMPTY_PLAN, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
 import type { TitleIndex } from './text.ts';
 import { plain } from './text.ts';
@@ -19,13 +19,6 @@ export interface Reading {
   sure: boolean;
 }
 
-/** Words people use for a genre, apart from its own name. */
-const GENRE_WORDS: Record<string, string[]> = {
-  'Sci-fi': ['sci fi', 'scifi', 'science fiction', 'sf'], Comedy: ['comedies', 'funny movies', 'funny movie', 'funny shows', 'funny show'],
-  Horror: ['scary movies', 'scary movie', 'horrors'], Thriller: ['thrillers'], Drama: ['dramas'], Romance: ['romances', 'romantic movies', 'romantic movie'],
-  Mystery: ['mysteries'], Western: ['westerns'], Documentary: ['documentaries', 'docs'], Animation: ['animated', 'cartoon', 'cartoons'],
-  Family: ['kids movies', 'kids movie', 'family friendly'], Crime: ['crimes'], Music: ['musical', 'musicals'], War: ['war movies', 'war movie'],
-};
 const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an': 1, 'a': 1, thirty: 30, forty: 40, 'forty five': 45, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, 'a hundred': 100, 'one hundred': 100 };
 const DECADES: Record<string, number> = { twenties: 1920, thirties: 1930, forties: 1940, fifties: 1950, sixties: 1960, seventies: 1970, eighties: 1980, nineties: 1990 };
 /** What is left when everything else was understood. Alone they mean nothing. */

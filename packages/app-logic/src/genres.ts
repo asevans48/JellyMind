@@ -40,6 +40,14 @@ const TAGS: Record<string, RegExp> = {
 /** The genres JellyMind may add by itself, one spelling each. */
 export const KNOWN_GENRES: readonly string[] = Object.keys(TAGS);
 
+/** Words people use for a genre, apart from its own name. */
+export const GENRE_WORDS: Record<string, string[]> = {
+  'Sci-fi': ['sci fi', 'scifi', 'science fiction', 'sf'], Comedy: ['comedies', 'funny movies', 'funny movie', 'funny shows', 'funny show'],
+  Horror: ['scary movies', 'scary movie', 'horrors'], Thriller: ['thrillers'], Drama: ['dramas'], Romance: ['romances', 'romantic movies', 'romantic movie'],
+  Mystery: ['mysteries'], Western: ['westerns'], Documentary: ['documentaries', 'docs'], Animation: ['animated', 'cartoon', 'cartoons'],
+  Family: ['kids movies', 'kids movie', 'family friendly'], Crime: ['crimes'], Music: ['musical', 'musicals'], War: ['war movies', 'war movie'],
+};
+
 /** Genres a title's tags name and its own list leaves out. */
 export function genresInTags(tags: readonly string[], has: readonly string[] = []): string[] {
   const plain = tags.map((t) => t.trim().toLowerCase());

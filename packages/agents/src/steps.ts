@@ -1,5 +1,6 @@
 /** Reads a job without a language model. No imports that need one, so the window can use it too. */
-import type { ListKind, SortBy, Step } from './types.ts';
+import { hasRules, readWish } from '@jellymind/app-logic';
+import type { ChannelStep, Job, ListKind, SortBy, Step } from './types.ts';
 
 const START = 'create|make|build|start|put together|set up|add|put|include|remove|take|drop|delete|get rid of|rename|call|name|sort|order|arrange|shuffle|fill|keep|update|refresh';
 /** Where one job ends and the next begins. */
@@ -88,20 +89,100 @@ function readOne(text: string, known: (name: string) => boolean, last: boolean):
   return undefined;
 }
 
+const LISTS = /\b(?:play ?list|collection)s?\b/i;
+const CHANNEL = /^(create|make|build|start|put together|set up|give|get|i want|i need|i(?:['’]d| would) like|can i have|could i have)\s+(?:me\s+|us\s+)?(?:(a|an|another|one|the|my|our)\s+)?(new\s+)?(.*?)\s*\b((?:tv|television)\s+)?(channel|station)\b\s*(.*)$/i;
+/** Words that lead to what is on a channel. After the first group the words are surely titles, unless none has that name. */
+const FROM = 'like|similar to|based on|(?:starting |made )?from|starting with';
+const WITH = 'with|containing|using|featuring|full of|(?:made (?:up )?|out )?of|and (?:fill it with|add|put)';
+const FOR = 'for|about|playing|showing|(?:that|which) (?:only )?(?:plays?|shows?|has)';
+const CALLED = 'called|named|titled';
+/** A sentence about something else that has a channel in it: "make a film about a tv channel". */
+const ELSE = /\b(?:list|about|on|in|at|for|to|with|from|of|like|called|named|that|where)\b/i;
+/** Every word of it is a rule. */
+const pure = (text: string) => {
+  const { rules, unwatched, left, notes } = readWish(text);
+  return !left && !notes.length && (hasRules(rules) || unwatched === true);
+};
+
+/** What was said before and after "channel", when the text asks to make one. */
+function channelIn(text: string): { before: string; rest: string } | undefined {
+  // Whatever names a playlist or collection is about that.
+  if (LISTS.test(text)) return undefined;
+  const m = CHANNEL.exec(text.replace(/[,\s]+(?:please|thanks|thank you)$/i, ''));
+  if (!m) return undefined;
+  const [, verb = '', article = '', fresh, before = '', tv, word = '', rest = ''] = m;
+  // "Start the comedy channel" is about one that is there.
+  if (/^(?:the|my|our)$/i.test(article) && !/^(?:create|make|build|put together|set up)$/i.test(verb)) return undefined;
+  if (before && (ELSE.test(before) || (((!article && !fresh) || (/station/i.test(word) && !tv)) && !pure(before)))) return undefined;
+  if (rest && !new RegExp(`^,?\\s*(?:${CALLED}|${FROM}|${WITH}|${FOR})\\s`, 'i').test(rest)) return undefined;
+  return { before: unquote(before), rest: rest.replace(/^,\s*/, '') };
+}
+
+/** Undefined also when nothing was said about the channel but that it should be there. */
+function readChannel(text: string): ChannelStep | undefined {
+  const said = channelIn(text);
+  if (!said) return undefined;
+  const { before, rest } = said;
+  let title: string | undefined;
+  let content = rest;
+  const quoted = new RegExp(`^(?:${CALLED})\\s+["“](.+?)["”],?\\s*(.*)$`, 'i').exec(rest);
+  if (quoted) [title, content] = [quoted[1], quoted[2] ?? ''];
+  else if (new RegExp(`^(?:${CALLED})\\s`, 'i').test(rest)) {
+    const name = rest.replace(/^\S+\s+/, '');
+    // "Tales from the Dark with horror movies" is called "Tales from the Dark".
+    const at = ['with|containing|using|featuring|full of|starting (?:from|with)|based on|made (?:up )?of|and (?:fill it with|add|put)|playing|showing', 'from|like|similar to']
+      .map((links) => new RegExp(`^(.+?),?\\s+((?:${links})\\s+.+)$`, 'i').exec(name)).find(Boolean);
+    [title, content] = at ? [at[1], at[2] ?? ''] : [name, ''];
+  }
+  const led = new RegExp(`^(${FROM}|${WITH}|${FOR})\\s+(.+)$`, 'i').exec(content);
+  let what = led?.[2] ?? '';
+  const later = title === undefined && new RegExp(`^(.+?),?\\s+(?:and\\s+)?(?:${CALLED}|call it|name it)\\s+(.+)$`, 'i').exec(what);
+  if (later) [what, title] = [later[1] ?? '', later[2]];
+  const name = title && unquote(title);
+  const step: ChannelStep = { do: 'channel', ...(name ? { title: name } : {}) };
+  const only = /^(?:only|just)\s+(.+)$/i.exec(what)?.[1];
+  if (only && !pure(what)) [what, step.alike] = [only, false];
+  what = unquote(what);
+  // "A comedy channel from the 90s" is about both. "A Halloween channel with horror movies" is a name and what is on it.
+  const together = before !== '' && what !== '' && pure(before) && pure(what);
+  if (what && !together && new RegExp(`^(?:${FROM})$`, 'i').test(led?.[1] ?? '')) return { ...step, ...(name || !before ? {} : { title: capital(before) }), like: what };
+  const both = together ? `${before} ${what}` : what || before;
+  if (!both) return name ? step : undefined;
+  if (!name && before && what) step.title = capital(before);
+  if (!pure(both)) return { ...step, find: both };
+  const { rules, unwatched } = readWish(both);
+  return { ...step, title: step.title ?? nameFor(both), rules, ...(unwatched ? { unwatched } : {}) };
+}
+
 /** The steps of a job, or undefined when any part of it is not understood. `last` is true when there is a list "it" can mean. */
-export function readSteps(text: string, known: (name: string) => boolean, last = false): Step[] | undefined {
+export function readSteps(text: string, known: (name: string) => boolean, last = false): Job[] | undefined {
   const said = text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '');
-  const steps: Step[] = [];
+  const steps: Job[] = [];
   for (const part of said.split(NEXT)) {
-    const step = readOne(part.replace(POLITE, '').trim(), known, last || steps.length > 0);
-    if (!step) return undefined;
+    const words = part.replace(POLITE, '').trim();
+    const before = steps.at(-1);
+    const name = before?.do === 'channel' && /^(?:call|name)\s+(?:it|that|this|(?:the|that|this) channel)\s+(.+)$/i.exec(words)?.[1];
+    if (name) {
+      before.title = unquote(name);
+      continue;
+    }
+    const step = readChannel(words) ?? readOne(words, known, last || steps.some((s) => s.do !== 'channel'));
+    if (!step) {
+      // The name of a title may begin like a job: "with The Office, Keep Breathing and The Middle".
+      const whole = readChannel(said.replace(POLITE, '').trim());
+      return whole && [whole];
+    }
     steps.push(step);
   }
   return steps.length ? steps : undefined;
 }
 
+/** Asks to make a channel, whether or not the rest is understood. */
+export const makesChannel = (text: string): boolean => channelIn(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, '')) !== undefined;
+
 /** A job for the console, typed where a title to watch was expected. */
 export const isJob = (text: string): boolean =>
+  makesChannel(text) ||
   /^(?:create|make|build|start|put together|set up|rename|delete|sort|shuffle|add|remove|fill)\s.*\b(?:play ?list|collection)\b/i.test(text.trim().replace(POLITE, ''));
 
 const WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'fifteen', 'twenty'];

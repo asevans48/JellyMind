@@ -4,7 +4,7 @@ import { DuckDbStore } from '@jellymind/store-duckdb';
 import { describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLAN } from '@jellymind/contracts';
 import { Core, TitleIndex, documentText, type IndexItem } from '../src/index.ts';
-import { ftsExtension, LIBRARY } from './library.ts';
+import { ftsExtension, item, LIBRARY } from './library.ts';
 
 async function core(options: { embedders?: FakeEmbedder[]; items?: IndexItem[]; llm?: never } = {}) {
   const c = await Core.open({ store: await DuckDbStore.open({ path: ':memory:', ftsExtension }), embedders: options.embedders ?? [new FakeEmbedder()] });
@@ -112,6 +112,27 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
     expect(like).not.toContain('pines');
     expect(like.length).toBeGreaterThan(0);
     await c.close();
+  });
+  it('knows what stands out as like a title, and that nothing does where all are alike', async () => {
+    const boats = ['Ferry', 'Harbour', 'Lighthouse', 'Crew'].map((name, i) => item(`boat${i}`, name, { overview: 'A passenger boat with no crew drifts near the lighthouse and the harbours' }));
+    const words = 'amber brick candle dragon ember falcon garden hammer island jungle kettle lantern meadow needle orchard pepper quarry ribbon saddle timber'.split(' ');
+    const others = words.map((w, i) => item(`other${i}`, w, { overview: `${w} ${words[(i + 7) % 20]} ${words[(i + 11) % 20]}` }));
+    const c = await core({ items: [...boats, ...others] });
+    await c.embedded();
+    const near = await c.standouts('boat0', 1.5);
+    expect(ids(near ?? []).toSorted()).toEqual(['boat1', 'boat2', 'boat3']);
+    expect(near?.every((f) => f.score > 2)).toBe(true);
+    expect(await c.standouts('boat0', 1.5, new Set(['boat0', 'boat2', ...others.map((o) => o.id)]))).toMatchObject([{ id: 'boat2' }]);
+    expect(await c.standouts('boat0', 1.5, new Set(['boat1']))).toBeUndefined();
+    expect(await c.standouts('gone', 1.5)).toBeUndefined();
+    await c.close();
+    const same = await core({ items: boats });
+    await same.embedded();
+    expect((await same.standouts('boat0', 1))?.length).toBeLessThan(3);
+    await same.close();
+    const without = await core({ embedders: [] });
+    expect(await without.standouts('orbit', 1)).toBeUndefined();
+    await without.close();
   });
   it('embeds only what changed, and forgets what is gone', async () => {
     const e = new FakeEmbedder();

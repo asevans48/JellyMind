@@ -1,3 +1,5 @@
+import type { ChannelRules } from '@jellymind/app-logic';
+
 export type ListKind = 'playlist' | 'collection';
 export interface Entry {
   id: string;
@@ -53,6 +55,42 @@ export interface Step {
   by?: SortBy;
 }
 
+/**
+ * Makes a TV channel. It starts from titles, or follows rules. `like` and `find` are words that may still turn
+ * out to be either: `like` was said of titles, and `find` may also describe them.
+ */
+export interface ChannelStep {
+  do: 'channel';
+  title?: string;
+  like?: string;
+  find?: string;
+  /** Titles by name. */
+  titles?: string[];
+  rules?: ChannelRules;
+  unwatched?: boolean;
+  /** False plays only the titles it starts from. */
+  alike?: boolean;
+}
+export type Job = Step | ChannelStep;
+
+/** A channel as it would be. Nothing is kept until the viewer saves it. */
+export interface ChannelPlan {
+  /** Starts with `new:` until the channel has been made. */
+  id: string;
+  title: string;
+  /** What it starts from. Empty for one that follows rules. */
+  seeds: Entry[];
+  /** It fills itself with titles like those. */
+  alike: boolean;
+  rules?: ChannelRules;
+  unwatched?: boolean;
+  /** Movies and shows on it. */
+  total: number;
+  /** The first few of them. */
+  first: Entry[];
+  done?: true;
+}
+
 export type TaskState = 'working' | 'waiting' | 'applying' | 'done' | 'failed' | 'stopped' | 'discarded';
 export interface LogLine { who: 'you' | 'said' | 'step' | 'problem'; text: string }
 export interface Task {
@@ -66,7 +104,9 @@ export interface Task {
   agent?: string;
   log: LogLine[];
   changes: ListChange[];
-  /** What was carried out, for making an agent of it. */
+  /** Channels it wants to make. */
+  channels?: ChannelPlan[];
+  /** What was carried out on lists, for making an agent of it. Channels are not in it: they refill themselves. */
   steps: Step[];
   /** Lists it made, by the name the step gave them. */
   made: { id: string; title: string }[];

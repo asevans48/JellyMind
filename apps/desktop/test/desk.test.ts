@@ -2,12 +2,15 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Desk } from '@jellymind/agents';
+import type { Card } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import { readPrompt, TitleIndex, type IndexItem, type PlanAnswer } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
-import { assertMock, LIBRARY, MOCK_USER, MockJellyfin } from '@jellymind/jellyfin-mock';
+import { assertMock, LIBRARY, MOCK_USER, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { Mind } from '../src/main/ask.ts';
+import { namedIn } from '../src/main/channel-job.ts';
+import { ChannelService, ChannelStore } from '../src/main/channels.ts';
 import { openDesk } from '../src/main/desk.ts';
 import { LibraryService } from '../src/main/library.ts';
 import { LocalLists } from '../src/main/local-lists.ts';
@@ -42,8 +45,9 @@ async function open(readOnly: boolean, as = MOCK_USER) {
   const library = new LibraryService(client, new Overlay(), new Overlay(), new LocalLists(join(folder, 'lists.json')));
   await library.load();
   const signIns = mock.writes.length;
+  const channels = new ChannelService(library, new ChannelStore(join(folder, 'channels.json')), async () => undefined);
   const desk = openDesk({
-    library, mind: () => mind, llm: () => undefined, file: new JsonFile<Desk>(join(folder, 'tasks.json')), changed: () => {}, listsChanged: () => {},
+    library, channels, mind: () => mind, llm: () => undefined, file: new JsonFile<Desk>(join(folder, 'tasks.json')), changed: () => {}, listsChanged: () => {},
     explain: (e) => (e as Error).message,
   });
   const tell = async (text: string, save = true) => {
@@ -58,7 +62,7 @@ async function open(readOnly: boolean, as = MOCK_USER) {
   };
   const list = (title: string) => library.lists.find((l) => l.title === title);
   const names = (title: string) => list(title)?.items.map((id) => library.known(id)?.title);
-  return { library, desk, tell, list, names, writes: () => mock.writes.slice(signIns).map((r) => r.route) };
+  return { library, channels, desk, tell, list, names, writes: () => mock.writes.slice(signIns).map((r) => r.route) };
 }
 
 it('keeps lists on this device in read-only mode, and sends nothing', async () => {
@@ -112,6 +116,68 @@ it('changes collections on the server, and never deletes one', async () => {
   expect((await tell('delete the Seas collection')).task).toMatchObject({ state: 'failed', changes: [] });
   expect((await tell('add Night Ferry to Deep Space')).task?.log.at(-1)?.text).toContain('rules on your server');
   expect(writes()).toHaveLength(before);
+});
+
+it('makes channels from plain words, on this device only', async () => {
+  mock.titles.push(...structuredClone([...SITCOMS]));
+  const { tell, channels, desk, writes } = await open(true);
+  const plan = async (text: string) => {
+    const { task } = await tell(text, false);
+    const p = task?.channels?.[0];
+    return { state: task?.state, title: p?.title, seeds: p?.seeds.map((s) => s.title), rules: p?.rules, total: p?.total, first: p?.first.map((e) => e.title), said: task?.log.slice(1).map((l) => l.text).join(' | ') };
+  };
+  const like = await plan('make a channel like The Branch');
+  expect(like).toMatchObject({ state: 'waiting', title: 'More like The Branch', seeds: ['The Branch'], rules: undefined });
+  expect(like.first).toEqual(expect.arrayContaining(['The Branch', 'Town Hall']));
+  expect(like.first?.filter((t) => t === 'Agent Mallard' || t === 'Hey Marvin!')).toEqual([]);
+  // Names with slips, one after "the show", and one that is not there.
+  expect(await plan('create a channel from Five to a Bathroom and Shared Drivway')).toMatchObject({ title: 'Five to a Bathroom and Shared Driveway', seeds: ['Five to a Bathroom', 'Shared Driveway'] });
+  expect((await plan('create a channel from Five to a Bathroom and Shared Drivway')).said).toContain('Took “Shared Drivway” to mean Shared Driveway');
+  const some = await plan('start a channel called Sitcoms with The Branch, Zebra Crossing and the show Town Hall');
+  expect(some).toMatchObject({ title: 'Sitcoms', seeds: ['The Branch', 'Town Hall'] });
+  expect(some.said).toContain('Not in your library, so left out: “Zebra Crossing”');
+  const comedies = [...LIBRARY, ...SITCOMS].filter((i) => i.Genres?.includes('Comedy')).length;
+  expect(await plan('make a comedy channel')).toMatchObject({ title: 'Comedy', seeds: [], rules: { genres: ['Comedy'] }, total: comedies });
+  const then = await plan('make a channel of comedies from 2016 called Then');
+  expect(then).toMatchObject({ title: 'Then', rules: { genres: ['Comedy'], decades: [2010] } });
+  expect(then.said).toContain('2016 became the 2010s');
+  // Words that are neither: titles that fit them, and it says so.
+  const words = await plan('make a channel about a lighthouse');
+  expect(words).toMatchObject({ state: 'waiting', title: 'A lighthouse', seeds: ['Low Tide'] });
+  expect(words.said).toContain('Nothing is called “a lighthouse”');
+  for (const [text, why] of [
+    ['make a channel like Zebra Crossing', 'Nothing in your library is called “Zebra Crossing”'], ['make a horror channel', 'Nothing in your library fits “Horror”'],
+    ['make a channel about zebras', 'Nothing in your library fits “zebras”'], ['make a channel called Popcorn', 'Say what “Popcorn” should play'],
+  ] as const) {
+    const answer = await plan(text);
+    expect([text, answer.state]).toEqual([text, 'failed']);
+    expect(answer.said).toContain(why);
+  }
+  expect(channels.names()).toEqual([]);
+
+  const { task } = await tell('make a channel like The Branch called Work');
+  expect(task).toMatchObject({ state: 'done', channels: [{ done: true }] });
+  const made = await channels.page(task?.channels?.[0]?.id ?? '');
+  expect(made).toMatchObject({ channel: { title: 'Work', alike: true }, count: task?.channels?.[0]?.total });
+  expect((await plan('make a comedy channel called Work')).said).toContain('There already is a channel called “Work”');
+  expect(desk.view().agents).toEqual([]);
+  expect(writes()).toEqual([]);
+});
+
+it('finds names that have "and" or a comma in them', () => {
+  const shows = ['Parks and Recreation', 'The Office', 'The Middle', 'Me, Myself and Irene', 'Modern Family'].map((title) => ({ id: title, title }) as Card);
+  const index = new TitleIndex(shows as unknown as IndexItem[]);
+  const by = (name: string, atLeast: number) => shows.find((s) => s.id === index.find(name, { atLeast, limit: 1 })[0]?.item.id);
+  const named = (text: string, loose = false) => {
+    const { cards, missing } = namedIn(text, by, loose);
+    return [cards.map((c) => c.title), missing];
+  };
+  expect(named('The Office, Parks and Recreation and The Middle')).toEqual([['The Office', 'Parks and Recreation', 'The Middle'], []]);
+  expect(named('Me, Myself and Irene and the show Modern Family')).toEqual([['Me, Myself and Irene', 'Modern Family'], []]);
+  expect(named('Parks and Recreaton & The Midle', true)).toEqual([['Parks and Recreation', 'The Middle'], []]);
+  // Not taken for a title with a slip in it, unless names were asked for or one of them is exact.
+  expect(named('The Offise')).toEqual([[], ['The Offise']]);
+  expect(named('The Offise and The Middle, Zebra')).toEqual([['The Office', 'The Middle'], ['Zebra']]);
 });
 
 it('says so when the account may not make a collection', async () => {

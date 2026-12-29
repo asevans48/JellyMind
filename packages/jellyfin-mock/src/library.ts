@@ -23,6 +23,8 @@ export interface MockItem {
   Genres?: string[];
   Tags?: string[];
   CommunityRating?: number;
+  /** Who it is for. The server leaves it out where nobody filled it in. */
+  OfficialRating?: string;
   People?: { Name: string; Type: string; Role?: string }[];
   DateCreated: string;
   SeriesId?: string;
@@ -73,6 +75,13 @@ const CAST: Record<string, string[]> = {
   'The Long Orbit': ['Mara Voss', 'Teo Lindqvist'], 'Night Ferry': ['Mara Voss', 'Ivo Harrow'], 'Low Tide': ['Ivo Harrow'], 'Monolith Nine': ['Teo Lindqvist'],
 };
 const TAGS: Record<string, string[]> = { 'Second Sun': ['desert', 'space western'], 'Late Shift': ['petrol station', 'nuclear war'], 'Copper Wire': ['heist', 'neo-noir', 'mystery'] };
+/** The rest have none. */
+const RATINGS: Record<string, string> = {
+  'The Long Orbit': 'PG-13', 'Night Ferry': 'PG-13', 'Second Sun': 'PG', 'Paper Lanterns': 'PG', 'Spare Keys': 'PG-13', 'Corner Bakery': 'PG', 'Low Tide': 'R', 'Velvet Circuit': 'R',
+  'Winter Observatory': 'PG-13', 'Fern Valley': 'PG', 'Monolith Nine': 'PG-13', 'Copper Wire': 'R', 'Two Desk Lamps': 'NR', 'Late Shift': 'R', 'Kite Season': 'G', 'Cold Pier': 'PG-13', Raincheck: 'PG-13',
+  'Hollow Pines': 'TV-14', 'Signal North': 'TV-14',
+};
+const rated = (i: MockItem): MockItem => (RATINGS[i.Name] ? { ...i, OfficialRating: RATINGS[i.Name] ?? '' } : i);
 const withTags = (i: MockItem): MockItem => (TAGS[i.Name] ? { ...i, Tags: TAGS[i.Name] ?? [] } : i);
 const withCast = (i: MockItem): MockItem =>
   CAST[i.Name] ? { ...i, People: (CAST[i.Name] ?? []).map((Name) => ({ Name, Type: 'Actor', Role: 'Lead' })) } : i;
@@ -98,7 +107,23 @@ export const LIBRARY: readonly MockItem[] = [
   movie(18, 'Raincheck', 2018, 94, ['Romance', 'Comedy'], 6.6, 'A first date, postponed eleven times.'),
   ...series(0x31, 'Hollow Pines', ['Mystery', 'Drama'], 'A ranger reopens an old case.', ['Arrival', 'The Quarry', 'Frost Line']),
   ...series(0x32, 'Signal North', ['Sci-fi'], 'An Arctic station goes quiet.', ['Icebound', 'Static', 'Thaw']),
-].map(withCast).map(withTags);
+].map(withCast).map(withTags).map(rated);
+
+const rating = (all: MockItem[], OfficialRating: string): MockItem[] => all.map((i) => (i.Type === 'Series' ? { ...i, OfficialRating } : i));
+/**
+ * Shows and movies for channels: sitcoms, and cartoons for children and for adults that are described in much the
+ * same words. Not in the library until a test adds them to `titles`.
+ */
+export const SITCOMS: readonly MockItem[] = [
+  ...rating(series(0x41, 'Five to a Bathroom', ['Comedy'], 'A tired couple raise three children in a small town, and nothing at home or at work goes to plan.', ['Hot Water', 'Snow Day']), 'TV-PG'),
+  ...rating(series(0x42, 'The Branch', ['Comedy'], 'The staff of a small paper office put up with a boss who thinks he is their friend.', ['Stocktaking', 'Fire Drill']), 'TV-14'),
+  ...rating(series(0x43, 'Shared Driveway', ['Comedy'], 'Two families in a small town share a driveway, a barbecue and far too much of each other at home.', ['Bins', 'The Fence']), 'TV-PG'),
+  ...rating(series(0x44, 'Town Hall', ['Comedy'], 'The staff of a small town office try to fill in a pit while their boss tries to do nothing.', ['The Pit', 'Minutes']), 'TV-14'),
+  ...rating(series(0x45, 'Agent Mallard', ['Comedy', 'Action', 'Adventure', 'Animation'], 'The staff of a spy office put up with a vain agent, his mother who is their boss, and each other.', ['Cover Blown', 'Expenses']), 'TV-MA'),
+  ...rating(series(0x46, 'Hey Marvin!', ['Animation', 'Comedy', 'Drama', 'Family'], 'A boy in a small town lives with his grandparents and helps his friends at home and at school.', ['Front Steps', 'Field Trip']), 'TV-Y7'),
+  { ...movie(0x47, 'Staff Party', 2016, 105, ['Comedy'], 6.2, 'The staff of an office throw a party that their boss has forbidden, and nothing goes to plan.'), OfficialRating: 'R' },
+  { ...movie(0x48, 'Full House Rules', 2010, 98, ['Comedy', 'Family'], 6.4, 'A tired couple take three children and a dog on a holiday where nothing goes to plan.'), OfficialRating: 'PG' },
+];
 
 const byName = (...names: string[]) => names.map((n) => LIBRARY.find((i) => i.Name === n)?.Id ?? '');
 /** What the child may not see: a movie from a collection, one with a shared cast, and a whole series. */

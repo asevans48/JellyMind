@@ -7,7 +7,7 @@ import { planPrompt, readPrompt, type Reading, type Vocabulary } from './prompt.
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
 import { TitleIndex, toStored } from './text.ts';
 import { findThemes, nameTheme, type Theme, type ThemeState } from './themes.ts';
-import { diversify, dot } from './vectors.ts';
+import { diversify, dot, standardised } from './vectors.ts';
 
 export interface CoreOptions {
   store: SearchStore;
@@ -568,6 +568,18 @@ export class Core {
       return !mate || ++mates <= 3;
     });
     return diversify(ranked, vectors.map, limit, 0.15);
+  }
+  /**
+   * Titles that are closer to this one than the library as a whole, closest first and without the variety that
+   * `similar` adds. The score is in standard deviations. Undefined when the index cannot tell.
+   */
+  async standouts(id: string, atLeast: number, visible?: Visible): Promise<{ id: string; score: number }[] | undefined> {
+    const vectors = await this.titleVectors();
+    const mine = vectors?.map.get(id);
+    if (!vectors || !mine || !(visible?.has(id) ?? true)) return undefined;
+    const others = [...vectors.map].filter(([other]) => other !== id && this.#items.has(other) && (visible?.has(other) ?? true));
+    const scores = standardised(others.map(([, v]) => dot(mine, v)));
+    return others.map(([other], i) => ({ id: other, score: scores[i] as number })).filter((x) => x.score >= atLeast).toSorted((a, b) => b.score - a.score).slice(0, 1000);
   }
   #alikeOnPaper(item: IndexItem, limit: number, sees: (id: string) => boolean): Found[] {
     return [...this.#items.values()]

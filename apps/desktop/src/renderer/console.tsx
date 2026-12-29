@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, genreList, type ListCard } from '@jellymind/app-logic';
-import type { Agent, Desk, Entry, ListChange, Task, TaskState, When } from '@jellymind/agents/types';
+import type { Agent, ChannelPlan, Desk, Entry, ListChange, Task, TaskState, When } from '@jellymind/agents/types';
 import { api, message } from './bridge.ts';
 import { Art } from './cards.tsx';
+import { wordsFor } from './channels.tsx';
 import { Icon } from './icons.tsx';
+import { titlesOf } from './pages.tsx';
 import { useStore } from './store.tsx';
 
 const STATES: Record<TaskState, string> = {
@@ -51,6 +53,23 @@ function Change({ change }: { change: ListChange }) {
   );
 }
 
+function NewChannel({ plan }: { plan: ChannelPlan }) {
+  const { go } = useStore();
+  const { title, seeds, rules, total, first } = plan;
+  const names = seeds.map((s) => s.title).join(', ').replace(/, ([^,]*)$/, ' and $1');
+  return (
+    <section className="change" aria-label={`New channel ${title}`}>
+      <p className="meta">New channel, on this device</p>
+      <h3>{title}{plan.done && <button type="button" className="text-button" onClick={() => go({ name: 'channel', id: plan.id })}>Open the channel</button>}</h3>
+      {seeds.length > 0 && <p>Starts from {names}{plan.alike && `, and fills itself with titles like ${seeds.length === 1 ? 'it' : 'them'}`}</p>}
+      {rules && <p>{wordsFor(rules)}</p>}
+      {plan.unwatched && <p>Only what you have not watched</p>}
+      <h4>{titlesOf(total)} on it now{total > first.length && `, such as these ${first.length}`}</h4>
+      <Titles entries={first} />
+    </section>
+  );
+}
+
 function Repeat({ task, close }: { task: Task; close(): void }) {
   const { toast } = useStore();
   const [when, setWhen] = useState<When>('daily');
@@ -93,6 +112,7 @@ function TaskCard({ task, agent }: { task: Task; agent: Agent | undefined }) {
         {task.log.slice(1).map((l, i) => <li key={i} className={l.who}>{l.who === 'you' ? <strong>{l.text}</strong> : l.text}</li>)}
       </ul>
       {state !== 'discarded' && task.changes.map((c) => <Change key={c.id} change={c} />)}
+      {state !== 'discarded' && task.channels?.map((c) => <NewChannel key={c.id} plan={c} />)}
       {state === 'waiting' && (
         <p className="buttons">
           <button type="button" className="primary" onClick={() => act(api.approveTask(task.id))}><Icon name="check" size={18} />Save changes</button>
@@ -150,7 +170,7 @@ function examples(genres: string[], list: ListCard | undefined): string[] {
   }
   return [
     `Create a playlist called Tonight with 5 unwatched ${first.toLowerCase()} movies under 2 hours`, `Make a collection of the best ${second.toLowerCase()} movies`,
-    'Create a playlist called Slow evenings with quiet stories by the sea',
+    'Create a playlist called Slow evenings with quiet stories by the sea', `Make a ${first.toLowerCase()} channel`,
   ];
 }
 
@@ -184,7 +204,7 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
       <header className="heading">
         <div>
           <h1>Console</h1>
-          <p className="meta">Make and look after playlists and collections. Nothing is changed until you save it{status.readOnly ? ', and in read-only mode lists stay on this device' : ''}.</p>
+          <p className="meta">Make and look after playlists and collections, and make channels. Nothing is changed until you save it{status.readOnly ? ', and in read-only mode lists stay on this device' : ''}.</p>
         </div>
       </header>
       <form className="follow-up ask" onSubmit={(e) => {
@@ -192,7 +212,7 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
         start(text);
       }}>
         <Icon name="spark" size={18} />
-        <input ref={box} value={text} onChange={(e) => setText(e.target.value)} aria-label="What should be done" placeholder="Create a playlist, add to one, tidy one up…" spellCheck={false} />
+        <input ref={box} value={text} onChange={(e) => setText(e.target.value)} aria-label="What should be done" placeholder="Create a playlist or a channel, add to a list, tidy one up…" spellCheck={false} />
         <button type="submit" className="text-button" disabled={!text.trim()}>Start</button>
       </form>
       <p className="chips tries">

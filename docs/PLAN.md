@@ -843,7 +843,7 @@ Core runs in an Electron utility process so indexing never stalls the UI.
 
 ### 5.1 Console, tasks and agents
 
-- **Console.** A page to type or speak a job for playlists and collections. A job typed or spoken in the
+- **Console.** A page to type or speak a job for playlists and collections, or to make a channel. A job typed or spoken in the
   search box goes there too.
 - **Tasks.** Each job becomes a task that shows what it did and exactly which titles would come and go.
   Nothing is changed until the viewer saves it. A reply corrects it or goes on from there. When it is saved,
@@ -909,13 +909,33 @@ sort runs both ways, with titles that lack the value last. Choices last until th
 A channel is not a playlist. The viewer chooses what it starts from, and it fills itself, in random
 order, and never ends. There are three kinds:
 
-- From shows: one or more shows or movies to start from. The channel adds up to 24 shows and movies
-  most like them, by the meaning index. Several starting titles take turns in adding one. Without the
-  index, likeness is counted from shared genres, rare words that both descriptions have, age and
-  rating. "Add titles like these" can be turned off, and then only the chosen titles play.
+- From shows: one or more shows or movies to start from. The channel adds the shows and movies that are
+  enough like them, 24 at most, and may stay small. "Add titles like these" can be turned off, and then
+  only the chosen titles play.
 - From rules: movies, shows or both, genres (any or all of them), decades, ratings and runtimes.
 - For you, made from what is being watched and never stored: "Now watching" with the shows in progress,
-  and up to three "More like" channels, each started from one title. "Keep this channel" saves one.
+  and up to three "More like" channels, each started from one title that at least two others are like.
+  "Keep this channel" saves one.
+
+**What may join.** A title has to be inside the boundaries of the titles the channel starts from, however
+like them it is:
+
+- Animation, horror, documentary, reality, game and talk shows, news, war, western, music, sport and
+  children's titles join only where a starting title is one too. Where all of them are, only such titles
+  join. These are the server's own genres. Only animation also counts from tags.
+- At least one genre is shared with a starting title.
+- Parental ratings are read as four audiences: young children, family, teens and adults. A title joins
+  from the audiences of the starting titles, or one step beside them. An unknown rating keeps nothing off.
+
+It also has to stand out. Each starting title is compared with the whole library by the meaning index, and
+another joins when it is 1.5 standard deviations closer than the average. "How close" in the editor sets
+this: Close is 2, Normal 1.5 and Wide 1. Starting titles take turns in adding one. In a library that is
+mostly of one kind few titles stand out, so its channels are small. Without the index, likeness is counted
+from shared genres, rare words that both descriptions have, age and rating, with a least score of 0.5, 0.4
+or 0.3 of 1.
+
+The page of a channel lists all that is on it. "Not on this channel" takes a title off, and the editor puts
+it back. Titles chosen by hand and channels from rules are not held to the boundaries.
 
 What is on a channel is worked out each time, so new titles join by themselves and deleted ones leave.
 Titles marked Not interested stay off, unless chosen by hand. Only movies and regular episodes play:
@@ -940,10 +960,18 @@ would give by chance. Its name and the genres of its rules count too. Each row s
 fit. Without the index the words themselves are looked for. Where no channel fits, one press starts a
 channel from the best titles.
 
+**From the Console.** "Make a channel like …", "make a 90s horror movie channel" and the like are jobs,
+also in the prompt box and by voice. Without a language model, names of titles become what the channel
+starts from, and genres, decades, "movies" and "shows" become rules. Other words are searched for, and the
+best titles start the channel. A language model may work out the same step, and titles it names that are not
+in the library are dropped and said. The task shows the name, what it starts from or its rules, how many
+titles are on it and the first of them, and nothing is made until it is approved. "Play the comedy channel"
+is not such a job. These jobs only make channels, and do not become agents that repeat.
+
 Channels are kept on this device, one file per server and viewer, and nothing is written to Jellyfin.
 
 Left out: programmes that start at fixed times whether or not anyone watches, channels on the JellyMind
-server or the Fire TV app, and making channels from the prompt box or the console.
+server or the Fire TV app, and changing or deleting channels from the console.
 
 ### Fire TV: what the Vega test app showed
 

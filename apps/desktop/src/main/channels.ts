@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  channelTitles, closest, finishedAt, fitting, hashOf, historyOf, hitsByWord, likeness, LINEUP, lineupOf, START, startedAt, tasteOf, titleOf,
+  channelTitles, closest, finishedAt, fitting, FLOORS, hashOf, historyOf, hitsByWord, likeness, LINEUP, lineupOf, START, startedAt, tasteOf, titleOf,
   type Card, type Channel, type ChannelDraft, type ChannelRules, type Hit, type Library, type Lineup, type Place,
 } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage, ChannelSearch, OnChannel } from '../api.ts';
@@ -70,37 +70,39 @@ export class ChannelStore {
 
 const NOW = 'now';
 const LIKE = 'like:';
-/** Fewer similar titles than this are not worth a channel. */
-const FEW = 4;
-/** Asked for each title a channel starts from. Some will be on it already, or are not wanted. */
-const ASKED = 40;
+/** A title with fewer others than this is not worth a channel that nobody asked for. */
+const FEW = 2;
 /** Shows whose episodes are asked for at the same time. */
 const AT_ONCE = 8;
 /** Titles that a channel made from a search starts from. */
 const SEEDS = 4;
+/** Titles a language model is shown. */
+const OFFERED = 60;
 
 const open = ({ unwatched }: Channel, on: readonly Card[]) => on.filter((c) => !unwatched || !c.played);
 
 type Found = { channel: Channel; reason?: string };
 /** Titles for what was typed, and the genres it names. Undefined without an index. */
 export type Meaning = (text: string) => Promise<{ hits: Hit[]; genres: string[] } | undefined>;
+/** Titles that stand out as like one, best first, down to a score of `atLeast`. Undefined without an index that knows it. */
+export type Near = (id: string, atLeast: number) => Promise<Hit[] | undefined>;
 /** The titles on a channel. */
-type Members = (c: Channel) => Promise<Card[]>;
+type Members = (c: ChannelDraft) => Promise<Card[]>;
 
 /** Channels the viewer made, and those made from what the viewer is watching. Only reads from the server. */
 export class ChannelService {
   readonly #library: LibraryService;
   readonly #store: ChannelStore;
-  readonly #similar: (id: string, limit: number) => Promise<string[]>;
+  readonly #near: Near;
   readonly #meaning: Meaning;
   /** What the last list showed, for a search to choose from while the viewer types. */
   #listed: { found: Found; on: Card[] }[] | undefined;
   /** What is being noted about watching, which a lineup waits for. */
   #noting: Promise<void> = Promise.resolve();
-  constructor(library: LibraryService, store: ChannelStore, similar: (id: string, limit: number) => Promise<string[]>, meaning: Meaning = async () => undefined) {
+  constructor(library: LibraryService, store: ChannelStore, near: Near, meaning: Meaning = async () => undefined) {
     this.#library = library;
     this.#store = store;
-    this.#similar = similar;
+    this.#near = near;
     this.#meaning = meaning;
   }
 
@@ -141,7 +143,27 @@ export class ChannelService {
     const found = await this.#find(id, titles);
     if (!found) return undefined;
     const on = await this.#members(titles)(found.channel);
-    return { ...this.#card(found, on), lineup: await this.#lineup(found.channel, on, entries) };
+    return { ...this.#card(found, on), titles: on.map(({ id: titleId, title }) => ({ id: titleId, title })), lineup: await this.#lineup(found.channel, on, entries) };
+  }
+  /** The names of the viewer's own. */
+  names(): string[] {
+    return this.#store.all().map((c) => c.title);
+  }
+  /** What would be on a channel that has not been made. */
+  preview(draft: ChannelDraft): Promise<Card[]> {
+    return this.#members(this.#library.titles())(draft);
+  }
+  /** Titles to start a channel from, for a description. Only of those in `among`. */
+  async seedsFor(text: string, among: readonly Card[]): Promise<Card[]> {
+    const byId = new Map(among.filter((c) => !c.hidden).map((c) => [c.id, c]));
+    const asked = (await this.#meaning(text).catch(() => undefined))?.hits.filter((h) => byId.has(h.id));
+    return closest(asked?.length ? asked : hitsByWord([...byId.values()], text)).slice(0, SEEDS).flatMap((h) => byId.get(h.id) ?? []);
+  }
+  /** Names of titles that may suit a request, best first, for a language model to choose from. */
+  async namesFor(text: string): Promise<string[]> {
+    const byId = new Map(this.#library.titles().filter((c) => !c.hidden).map((c) => [c.id, c.title]));
+    const asked = await this.#meaning(text).catch(() => undefined);
+    return (asked?.hits.length ? asked.hits : hitsByWord(this.#library.titles(), text)).flatMap((h) => byId.get(h.id) ?? []).slice(0, OFFERED);
   }
   save(draft: ChannelDraft): string {
     this.#listed = undefined;
@@ -182,20 +204,30 @@ export class ChannelService {
       ...(reason ? { automatic: true, reason } : {}), ...(channel.id === this.#store.current ? { current: true } : {}),
     };
   }
-  /** Asks the index what is like the titles a channel starts from. What it does not know is worked out from the cards. */
+  /**
+   * Asks the index what is like the titles a channel starts from. What it does not know is worked out from the
+   * cards. Each title is measured against the library by itself, so one that is unlike the others still brings
+   * its own, and they are asked for once, down to the lowest floor of any channel.
+   */
   #members(titles: readonly Card[]): Members {
     const known = new Set(titles.map((c) => c.id));
-    const asked = new Map<string, Promise<string[]>>();
+    type Alike = { by: 'meaning' | 'words'; hits: Hit[] };
+    const asked = new Map<string, Promise<Alike>>();
     let onPaper: ReturnType<typeof likeness> | undefined;
-    const alike = async (id: string): Promise<string[]> => {
-      const found = (await this.#similar(id, ASKED).catch((): string[] => [])).filter((x) => known.has(x));
+    const alike = async (id: string): Promise<Alike> => {
+      const found = await this.#near(id, FLOORS.wide.meaning).catch(() => undefined);
+      if (found) return { by: 'meaning', hits: found.filter((h) => known.has(h.id)) };
       const card = titles.find((c) => c.id === id);
-      return found.length || !card ? found : (onPaper ??= likeness(titles))(card, ASKED);
+      return { by: 'words', hits: card ? (onPaper ??= likeness(titles))(card, FLOORS.wide.words) : [] };
     };
     return async (c) => {
       const seeds = c.alike ? (c.items ?? []) : [];
       for (const id of seeds) if (!asked.has(id)) asked.set(id, alike(id));
-      return channelTitles(titles, c, new Map(await Promise.all(seeds.map(async (id) => [id, (await asked.get(id)) ?? []] as const))));
+      const floor = FLOORS[c.reach ?? 'normal'];
+      return channelTitles(titles, c, new Map(await Promise.all(seeds.map(async (id) => {
+        const { by, hits } = await (asked.get(id) as Promise<Alike>);
+        return [id, hits.filter((h) => h.score >= floor[by]).map((h) => h.id)] as const;
+      }))));
     };
   }
   async #lineup(channel: Channel, on: readonly Card[], entries: number): Promise<ChannelPage['lineup']> {

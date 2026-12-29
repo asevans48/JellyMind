@@ -1,3 +1,4 @@
+import { audienceOf } from './audience.ts';
 import { filterCards, search, sortCards, type Filters } from './library.ts';
 import type { Card } from './types.ts';
 
@@ -9,7 +10,12 @@ export interface ChannelSettings {
   seed: number;
   /** Only what has not been watched. Without it, a finished show starts again. */
   unwatched?: boolean | undefined;
+  /** How like its titles another has to be to join them. Normal when it is not set. */
+  reach?: Reach | undefined;
+  /** Movies and shows the viewer took off this channel. */
+  without?: string[] | undefined;
 }
+export type Reach = 'close' | 'normal' | 'wide';
 /**
  * What a channel starts from: titles, which with `alike` bring the titles most like them, or rules.
  * Either way what is on it is worked out afresh each time.
@@ -20,8 +26,16 @@ export type Channel = ChannelDraft & { id: string };
 
 /** The most entries lined up at a time. What follows is worked out when it is needed. */
 export const LINEUP = 40;
-/** Titles that join those a channel starts from: with an episode or movie of each, about a day before anything comes round again. */
+/** The most titles that join those a channel starts from: with an episode or movie of each, about a day before anything comes round again. */
 export const ALIKE = 24;
+/**
+ * How like a title has to be to join a channel. `meaning` counts in standard deviations above how like the
+ * seed the library is as a whole, so it holds for any model. `words` is a score of `likeness`, where half of
+ * the genres in common, the same year and the same rating come to 0.4.
+ */
+export const FLOORS: Record<Reach, { meaning: number; words: number }> = {
+  close: { meaning: 2, words: 0.5 }, normal: { meaning: 1.5, words: 0.4 }, wide: { meaning: 1, words: 0.3 },
+};
 export const newSeed = (): number => Math.floor(Math.random() * 2 ** 31);
 
 /** The same for the same words, and otherwise as good as random. */
@@ -33,18 +47,60 @@ export function hashOf(text: string): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+/** Genres that set a title apart, under one name each. The rest, such as Drama or Family, say too little to keep a title off. */
+const APART: Record<string, string> = {
+  animation: 'animation', anime: 'animation', horror: 'horror', documentary: 'documentary', reality: 'reality', 'reality tv': 'reality', 'game show': 'game show',
+  'talk show': 'talk show', talk: 'talk show', news: 'news', war: 'war', western: 'western', music: 'music', musical: 'music', sport: 'sport', sports: 'sport', childrens: 'children',
+};
+/**
+ * The genres of a title that set it apart. Only those the server lists: one that JellyMind added says that a
+ * title has much of it, and a space film with gunslingers is still at home among space films. Animation is
+ * the exception, since a tag that says so is about how the title was made.
+ */
+const apart = (c: Card) => new Set(c.genres.flatMap((g) => {
+  const name = APART[g.toLowerCase().replace(/['’]/g, '').replace(/-/g, ' ')];
+  return name && (name === 'animation' || !c.matched?.includes(g)) ? [name] : [];
+}));
+/**
+ * What may join a channel that starts from these titles, however like them it is. A genre that sets a title
+ * apart has to be on one of them, and is needed when all of them have it. Some genre has to be shared. The
+ * audience is that of the seeds or the next one up or down. What is not known keeps nothing off.
+ */
+export function boundaryOf(seeds: readonly Card[]): (c: Card) => boolean {
+  const kinds = seeds.map(apart);
+  const some = new Set(kinds.flatMap((k) => [...k]));
+  const every = [...some].filter((g) => kinds.every((k) => k.has(g)));
+  const genres = new Set(seeds.flatMap((c) => c.genres));
+  const bands = seeds.flatMap((c) => audienceOf(c.certificate) ?? []);
+  const [youngest, oldest] = [Math.min(...bands) - 1, Math.max(...bands) + 1];
+  return (c) => {
+    const mine = apart(c);
+    if ([...mine].some((g) => !some.has(g)) || every.some((g) => !mine.has(g))) return false;
+    if (genres.size && c.genres.length && !c.genres.some((g) => genres.has(g))) return false;
+    const band = audienceOf(c.certificate);
+    return band === undefined || !bands.length || (band >= youngest && band <= oldest);
+  };
+}
+
 /**
  * The movies and shows on a channel. Those that left the library are skipped, and come back if they do.
- * `alike` holds the titles most like each one the channel starts from, best first.
+ * `alike` holds the titles like enough to each one the channel starts from, best first. Of those, only the
+ * ones inside its boundary join. What the viewer took off is on no channel, not even as a choice of their own.
  */
-export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<ChannelSettings, 'unwatched'>, alike: ReadonlyMap<string, readonly string[]> = new Map()): Card[] {
-  if (c.rules) return sortCards(filterCards(titles.filter((t) => !t.hidden), { ...c.rules, watched: c.unwatched ? false : undefined }), 'title');
+export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<ChannelSettings, 'unwatched' | 'without'>, alike: ReadonlyMap<string, readonly string[]> = new Map()): Card[] {
+  const off = new Set(c.without);
+  if (c.rules) return sortCards(filterCards(titles.filter((t) => !t.hidden && !off.has(t.id)), { ...c.rules, watched: c.unwatched ? false : undefined }), 'title');
   const byId = new Map(titles.map((t) => [t.id, t]));
   const on = new Set(c.items.filter((id) => byId.has(id)));
   if (c.alike) {
     // Each brings one in turn, so that none crowds out the others.
     const size = on.size + ALIKE;
-    let left = [...on].map((id) => (alike.get(id) ?? []).filter((a) => byId.has(a) && !byId.get(a)?.hidden));
+    const inside = boundaryOf([...on].flatMap((id) => byId.get(id) ?? []));
+    const may = (id: string) => {
+      const card = byId.get(id);
+      return card !== undefined && !card.hidden && !off.has(id) && inside(card);
+    };
+    let left = [...on].map((id) => (alike.get(id) ?? []).filter(may));
     while (left.length && on.size < size) {
       left = left.flatMap((list) => {
         const at = list.findIndex((id) => !on.has(id));
@@ -54,7 +110,7 @@ export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<C
       });
     }
   }
-  return [...on].flatMap((id) => byId.get(id) ?? []);
+  return [...on].flatMap((id) => (off.has(id) ? [] : (byId.get(id) ?? [])));
 }
 
 /** Said of too many titles to mean anything. Shorter words are left out as they are. */
@@ -65,9 +121,9 @@ const wordsOf = (c: Card) => new Set(split(`${c.title} ${c.overview}`).filter((w
 /**
  * Finds the movies and shows most like one, from what the cards say. For when there is no index to ask.
  * Half is how much of both titles' genres they share. The rest is words that both descriptions have,
- * where a rare word says more, then age and rating.
+ * where a rare word says more, then age and rating. Best first, down to a score of `atLeast`, of 1 at most.
  */
-export function likeness(titles: readonly Card[]): (to: Card, limit: number) => string[] {
+export function likeness(titles: readonly Card[]): (to: Card, atLeast: number) => Hit[] {
   const words = new Map(titles.map((c) => [c.id, wordsOf(c)]));
   const seen = new Map<string, number>();
   for (const all of words.values()) for (const w of all) seen.set(w, (seen.get(w) ?? 0) + 1);
@@ -77,7 +133,7 @@ export function likeness(titles: readonly Card[]): (to: Card, limit: number) => 
     return sum;
   };
   const weights = new Map([...words].map(([id, all]) => [id, weigh(all)]));
-  return (to, limit) => {
+  return (to, atLeast) => {
     const mine = words.get(to.id) ?? wordsOf(to);
     const weight = weights.get(to.id) ?? weigh(mine);
     return titles.flatMap((c) => {
@@ -89,7 +145,7 @@ export function likeness(titles: readonly Card[]): (to: Card, limit: number) => 
       const age = c.year && to.year ? Math.max(0, 1 - Math.abs(c.year - to.year) / 20) : 0;
       const rating = c.rating && to.rating ? Math.max(0, 1 - Math.abs(c.rating - to.rating) / 5) : 0;
       return [{ id: c.id, score: 0.5 * genres + 0.35 * said + 0.1 * age + 0.05 * rating }];
-    }).toSorted((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, limit).map((x) => x.id);
+    }).filter((x) => x.score >= atLeast).toSorted((a, b) => b.score - a.score || a.id.localeCompare(b.id));
   };
 }
 

@@ -25,6 +25,7 @@ export interface CoreCalls {
   plan(text: string, lists: string[]): Promise<QueryPlan | undefined>;
   find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer>;
   similar(id: string, limit: number): Promise<Found[]>;
+  standouts(id: string, atLeast: number): Promise<{ id: string; score: number }[] | undefined>;
   home(taste: Taste): Promise<Home | undefined>;
   genres(): Promise<Record<string, string[]>>;
   close(): Promise<void>;

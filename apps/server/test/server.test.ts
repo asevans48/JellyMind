@@ -79,6 +79,10 @@ describe('somebody with parental limits', () => {
   });
   it('gets no hidden similar titles or recommendations', async () => {
     expect(await ok<Found[]>('child', `similar?id=${id('Night Ferry')}`)).toEqual([]);
+    expect(await ok('child', `standouts?id=${id('Night Ferry')}&atLeast=1`)).toBeNull();
+    for (const i of LIBRARY.filter((x) => x.Type !== 'Episode' && !hidden.has(x.Id))) {
+      expect((await ok<Found[]>('child', `standouts?id=${i.Id}&atLeast=0`)).filter((f) => hidden.has(f.id))).toEqual([]);
+    }
     for (const i of LIBRARY.filter((x) => !hidden.has(x.Id))) {
       expect((await ok<Found[]>('child', `similar?id=${i.Id}&limit=50`)).filter((f) => hidden.has(f.id))).toEqual([]);
     }
@@ -121,6 +125,7 @@ it('turns away everything else', async () => {
   expect((await call('demo', 'nothing')).status).toBe(404);
   expect((await call('demo', 'find', { plan: { intent: 'x' } })).status).toBe(400);
   expect((await call('demo', 'similar?id=../../etc')).status).toBe(400);
+  expect((await call('demo', `standouts?id=${id('Night Ferry')}`)).status).toBe(400);
   expect((await fetch(`${server.url}/v1/read`, { method: 'POST', headers: { Authorization: `Bearer ${tokens['demo']}` }, body: '{' })).status).toBe(400);
   expect((await call('demo', 'read', { text: 'x', lists: ['y'.repeat(5_000_000)] })).status).toBe(413);
   expect(await (await fetch(`${server.url}/health`)).json()).toEqual({ ok: true });

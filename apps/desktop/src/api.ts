@@ -122,6 +122,8 @@ export interface OnChannel { id: string; round: number }
 export interface ChannelPage extends ChannelCard {
   /** What plays, one after another, from where the viewer is on it. */
   lineup: Entry[];
+  /** Every movie and show on it. */
+  titles: { id: string; title: string }[];
 }
 export interface ChannelSearch {
   /** Channels that fit, best first, with the titles on them that fit best, and the genres of their rules that were asked for. */

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { channelTitles, episodeCode, facetsOf, facts, filterCards, left, newSeed, progress, runtime, scheduleOf, search, sortCards, type Card, type Channel, type ChannelDraft, type ChannelRules } from '@jellymind/app-logic';
+import { channelTitles, episodeCode, facetsOf, facts, filterCards, left, newSeed, progress, runtime, scheduleOf, search, sortCards, titleOf, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage as Page, ChannelSearch } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Bar, Collage, Grid, Spark, TitleCard } from './cards.tsx';
+import { Bar, Collage, Grid, IconButton, Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { decadeLabel, EpisodeRow, FilterGroup, Heading, KINDS, Option, RangeGroups, ratingLabel, runtimeLabel, Segmented, titlesOf, toggled, type Kind } from './pages.tsx';
 import { useStore } from './store.tsx';
@@ -221,7 +221,7 @@ export function Channels() {
 }
 
 /** The rules in words. */
-function wordsFor({ type, genres = [], anyGenre, decades = [], ratings = [], runtimes = [] }: ChannelRules): string {
+export function wordsFor({ type, genres = [], anyGenre, decades = [], ratings = [], runtimes = [] }: ChannelRules): string {
   return facts(
     type === 'Movie' ? 'Movies' : type === 'Series' ? 'Shows' : 'Movies and shows', genres.join(anyGenre ? ' or ' : ' and '), decades.map(decadeLabel).join(' or '),
     ratings.length > 0 && `Rating ${ratings.map(ratingLabel).join(' or ')}`, runtimes.map(runtimeLabel).join(' or '),
@@ -229,6 +229,7 @@ function wordsFor({ type, genres = [], anyGenre, decades = [], ratings = [], run
 }
 function nothingOn({ count, channel }: Page): string {
   if (count && channel.unwatched) return 'You have watched everything on this channel.';
+  if (!count && channel.without?.length && !channel.unwatched) return 'Nothing is left on this channel. Titles you took off can be put back under Edit.';
   if (count) return 'There are no regular episodes to play on this channel yet.';
   if (!channel.rules) return 'The titles on this channel are not in your library any more.';
   return channel.unwatched ? 'No titles you have not watched match these rules.' : 'No titles match these rules.';
@@ -238,6 +239,29 @@ function nothingOn({ count, channel }: Page): string {
 function startsFrom(items: readonly string[], titles: readonly Card[]): string {
   const names = titles.flatMap((c) => (items.includes(c.id) ? [c.title] : []));
   return names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ').replace(/, ([^,]*)$/, ' and $1');
+}
+
+/** Titles listed on the page of a channel, before the viewer asks for all. */
+const LISTED = 40;
+/** Every title on a channel. On one of the viewer's own, pressing a title takes it off. */
+function OnIt({ titles, off }: { titles: Page['titles']; off: ((id: string, title: string) => void) | undefined }) {
+  const { go } = useStore();
+  const [all, setAll] = useState(false);
+  return (
+    <section className="band" aria-label="On this channel">
+      <h2>On this channel</h2>
+      <p className="meta count">{titlesOf(titles.length)}{off && '. The cross takes one off. Edit can put it back'}</p>
+      <div className="chips">
+        {(all ? titles : titles.slice(0, LISTED)).map((c) => (
+          <span className="pill on-it" key={c.id}>
+            <button type="button" onClick={() => go({ name: 'title', id: c.id })}>{c.title}</button>
+            {off && <button type="button" aria-label={`Not on this channel: ${c.title}`} title="Not on this channel" onClick={() => off(c.id, c.title)}><Icon name="close" size={13} /></button>}
+          </span>
+        ))}
+        {!all && titles.length > LISTED && <button type="button" className="text-button" onClick={() => setAll(true)}>Show all {titles.length}</button>}
+      </div>
+    </section>
+  );
 }
 
 /** Entries on the page of a channel. */
@@ -261,6 +285,16 @@ export function ChannelPage({ id }: { id: string }) {
   if (!page) return <main className="page"><Heading title="" back={back} /><p className="meta" role="status">Loading…</p></main>;
   const { channel, lineup } = page;
   const save = (draft: ChannelDraft, then: (id: string) => void) => void api.saveChannel(draft).then(then, (e: unknown) => toast(message(e)));
+  const takeOff = (title: string, name: string) => {
+    const again = () => setChanged((n) => n + 1);
+    save({ ...channel, without: [...new Set([...(channel.without ?? []), title])] }, () => {
+      again();
+      // Others may have been taken off since.
+      toast(`${name} will not be on ${channel.title}`, () => void api.channel(id, { entries: 1 }).then((p) => {
+        if (p) save({ ...p.channel, without: p.channel.without?.filter((x) => x !== title) }, again);
+      }, (e: unknown) => toast(message(e))));
+    });
+  };
   const remove = async (c: Channel) => {
     try {
       await api.removeChannel(c.id);
@@ -305,16 +339,20 @@ export function ChannelPage({ id }: { id: string }) {
           <ol className="episodes">
             {scheduleOf(lineup, now).slice(0, UP_NEXT).map(({ entry: c, start: from, end }, i) => (
               <EpisodeRow key={`${c.round}-${c.id}`} card={c} number={i + 1} next={false} onPlay={() => start(page, i)}
-                line={facts(span(from, end), ...(c.type === 'Episode' ? [c.seriesTitle, episodeCode(c)] : [c.year, c.genres[0]]), runtime(c.duration))} />
+                line={facts(span(from, end), ...(c.type === 'Episode' ? [c.seriesTitle, episodeCode(c)] : [c.year, c.genres[0]]), runtime(c.duration))}>
+                {!page.automatic && <IconButton icon="close" label="Not on this channel" onClick={() => takeOff(titleOf(c), c.seriesTitle ?? c.title)} />}
+              </EpisodeRow>
             ))}
           </ol>
           <p className="meta count">{lineup.length <= UP_NEXT ? 'After that you have seen everything on this channel.' : channel.unwatched ? 'The channel carries on after these, until you have watched everything on it.' : 'The channel carries on after these, and never ends.'}</p>
         </section>
       ) : <p className="empty">{nothingOn(page)}</p>}
+      {page.titles.length > 0 && <OnIt titles={page.titles} off={page.automatic ? undefined : takeOff} />}
     </main>
   );
 }
 
+const REACH: [Reach, string][] = [['close', 'Close'], ['normal', 'Normal'], ['wide', 'Wide']];
 /** What was being made on each page, so that it is still there on the way back from a title. */
 const unsaved = new WeakMap<ChannelDraft, ChannelDraft>();
 export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
@@ -323,8 +361,11 @@ export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => void unsaved.set(draft, c), [draft, c]);
   const on = useMemo(() => channelTitles(library.titles, c), [library, c]);
+  // What it starts from is shown as chosen even when it was taken off.
+  const seeds = useMemo(() => (c.items ? channelTitles(library.titles, { items: c.items }) : []), [library, c.items]);
+  const off = useMemo(() => library.titles.filter((t) => c.without?.includes(t.id)), [library, c.without]);
   const named = !!c.title.trim();
-  const ready = named && (c.rules ? true : on.length > 0) && !busy;
+  const ready = named && (c.rules ? true : seeds.length > 0) && !busy;
   const save = () => {
     if (!ready) return;
     setBusy(true);
@@ -348,11 +389,25 @@ export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
         <input type="text" className="field" aria-label="Channel name" placeholder="Name of the channel" maxLength={100} autoFocus={!draft.id} value={c.title} onChange={(e) => setC({ ...c, title: e.target.value })} spellCheck={false} />
         {c.items && <label className="switch"><input type="checkbox" role="switch" checked={!!c.alike} onChange={(e) => setC({ ...c, alike: e.target.checked })} /><span>Add titles like these</span></label>}
         <label className="switch"><input type="checkbox" role="switch" checked={!!c.unwatched} onChange={(e) => setC({ ...c, unwatched: e.target.checked })} /><span>Only what I have not watched</span></label>
+        {c.alike && (
+          <div className="reach">
+            <span>How close</span><Segmented<Reach> label="How close" options={REACH} value={c.reach ?? 'normal'} onChange={(reach) => setC({ ...c, reach })} />
+            <span className="meta">Wide lets in more. What is animated, scary or for another age stays off unless you start from it.</span>
+          </div>
+        )}
       </form>
-      {c.rules ? <Rules rules={c.rules} on={on} unwatched={!!c.unwatched} set={(rules) => setC({ ...c, rules, items: undefined })} />
-        : <Picker items={c.items} on={on} set={(items) => setC({ ...c, items, rules: undefined })} />}
+      {off.length > 0 && (
+        <section className="off" aria-label="Not on this channel">
+          <p className="meta">Not on this channel. Press one to put it back.</p>
+          <div className="chips">
+            {off.map((t) => <button type="button" className="pill" key={t.id} aria-label={`Put ${t.title} back`} onClick={() => setC({ ...c, without: c.without?.filter((id) => id !== t.id) })}>{t.title}<Icon name="plus" size={13} /></button>)}
+          </div>
+        </section>
+      )}
+      {c.rules ? <Rules rules={c.rules} on={on} unwatched={!!c.unwatched} without={c.without} set={(rules) => setC({ ...c, rules, items: undefined })} />
+        : <Picker items={c.items} on={seeds} set={(items) => setC({ ...c, items, rules: undefined, without: c.without?.filter((id) => !items.includes(id) || c.items?.includes(id)) })} />}
       <div className="floating" role="group" aria-label="Save the channel">
-        <span aria-live="polite">{c.alike ? `Starts from ${titlesOf(on.length)}` : titlesOf(on.length)}{named ? '' : ' · Give the channel a name'}</span>
+        <span aria-live="polite">{c.alike ? `Starts from ${titlesOf(seeds.length)}` : titlesOf(on.length)}{named ? '' : ' · Give the channel a name'}</span>
         <button type="button" className="text-button" onClick={back}>Cancel</button>
         <button type="button" className="primary" disabled={!ready} onClick={save}>Save channel</button>
       </div>
@@ -385,11 +440,11 @@ function Picker({ items, on, set }: { items: string[]; on: Card[]; set(items: st
   );
 }
 
-function Rules({ rules, on, unwatched, set }: { rules: ChannelRules; on: Card[]; unwatched: boolean; set(rules: ChannelRules): void }) {
+function Rules({ rules, on, unwatched, without, set }: { rules: ChannelRules; on: Card[]; unwatched: boolean; without: string[] | undefined; set(rules: ChannelRules): void }) {
   const { library } = useStore();
   const change = (some: ChannelRules) => set({ ...rules, ...some });
   // What the rules choose from, so that the counts beside them add up.
-  const cards = useMemo(() => channelTitles(library.titles, { rules: { type: rules.type }, unwatched }), [library, rules.type, unwatched]);
+  const cards = useMemo(() => channelTitles(library.titles, { rules: { type: rules.type }, unwatched, without }), [library, rules.type, unwatched, without]);
   const all = useMemo(() => facetsOf(cards, rules), [cards, rules]);
   return (
     <div className="browse">

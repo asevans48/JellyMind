@@ -230,6 +230,7 @@ export class LibraryService {
       year: item.ProductionYear ?? undefined,
       duration: item.RunTimeTicks ? item.RunTimeTicks / TICKS : undefined,
       rating: item.CommunityRating ? Math.round(item.CommunityRating * 10) / 10 : undefined,
+      ...(item.OfficialRating ? { certificate: item.OfficialRating } : {}),
       ...this.#genres(item),
       overview: item.Overview ?? '',
       added: item.DateCreated ?? undefined,

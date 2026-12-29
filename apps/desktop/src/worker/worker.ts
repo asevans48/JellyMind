@@ -61,6 +61,7 @@ const calls: CoreCalls = {
   },
   find: async (plan, options) => (await live()).find(plan, options),
   similar: async (id, limit) => (await live()).similar(id, limit),
+  standouts: async (id, atLeast) => (await live()).standouts(id, atLeast),
   home: async (taste) => (await live()).home(taste),
   genres: async () => (await live()).genres(),
   close: async () => {
