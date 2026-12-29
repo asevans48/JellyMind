@@ -4,8 +4,9 @@ import type { Card, HomeParts, Library, Row, LaterItem } from './types.ts';
 /** `null` stands for titles where it is not known. Several values of one kind mean any of them. */
 export interface Filters {
   type?: 'Movie' | 'Series' | undefined;
-  /** Titles that have all of them. */
+  /** Titles that have all of them, or with `anyGenre` at least one. */
   genres?: string[];
+  anyGenre?: boolean | undefined;
   watched?: boolean | undefined;
   /** "A" to "Z", and "#" for everything else. */
   letters?: string[];
@@ -52,7 +53,7 @@ export function filterCards(cards: readonly Card[], f: Filters): Card[] {
   const kept = cards.filter(
     (c) =>
       (!f.type || c.type === f.type) &&
-      (f.genres ?? []).every((g) => c.genres.includes(g)) &&
+      (f.anyGenre && f.genres?.length ? f.genres.some((g) => c.genres.includes(g)) : (f.genres ?? []).every((g) => c.genres.includes(g))) &&
       (f.watched === undefined || c.played === f.watched) &&
       among(f.letters, letterOf(c)) && among(f.decades, decadeOf(c)) && among(f.ratings, ratingOf(c)) && among(f.runtimes, runtimeOf(c)),
   );
@@ -85,7 +86,7 @@ export function facetsOf(cards: readonly Card[], f: Filters): Facets {
   return {
     watched: count({ ...plainly, watched: undefined }, (c) => [c.played], (a, b) => Number(a) - Number(b)),
     letters: count({ ...plainly, letters: [] }, (c) => [letterOf(c)], (a, b) => (a < b ? -1 : 1)),
-    genres: count(plainly, (c) => c.genres, (a, b) => a.localeCompare(b)),
+    genres: count(f.anyGenre ? { ...plainly, genres: [] } : plainly, (c) => c.genres, (a, b) => a.localeCompare(b)),
     decades: count({ ...plainly, decades: [] }, (c) => [decadeOf(c)], down),
     ratings: count({ ...plainly, ratings: [] }, (c) => [ratingOf(c)], down),
     runtimes: count({ ...plainly, runtimes: [] }, (c) => [runtimeOf(c)], up),

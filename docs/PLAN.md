@@ -764,6 +764,26 @@ have all. Each value shows how many titles it would leave. Rating ranges end wit
 number: 7.0 is in "6.1 – 7". Titles are filed without "The", "A" or "An", as they are sorted. Every
 sort runs both ways, with titles that lack the value last. Choices last until the app closes.
 
+### Channels
+
+The Channels tab holds lineups that play one after another, like a TV channel. There are three kinds:
+
+- From shows: the viewer picks shows, and movies too.
+- From rules: movies, shows or both, genres (any or all of them), decades, ratings and runtimes. What
+  matches is worked out each time, so the channel follows the library. Not interested titles stay off.
+- For you, made from what is being watched and never stored: "Now watching" with the shows in progress,
+  and up to three "More like" channels from the index, or from shared genres until that is ready. "Keep
+  this channel" saves one as a channel from shows.
+
+A lineup has up to 40 entries. Titles take turns. A show gives its next episode, in its own order, and
+starts again once all are watched. A movie plays once, unwatched ones first. A channel can also leave
+out everything watched. The shuffle comes from a number kept with the channel, so the page shows what
+will play, and it goes on after the show watched last. Channels are kept on this device, one file per
+server and viewer, and nothing is written to Jellyfin.
+
+Left out: a guide with times, channels on the JellyMind server or the Fire TV app, and making channels
+from the prompt box or the console.
+
 ### Fire TV: what the Vega test app showed
 
 `spikes/vega` ran on Amazon's virtual device (SDK 2.0.15159) against the mock server on

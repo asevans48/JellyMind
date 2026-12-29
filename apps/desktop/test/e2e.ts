@@ -1,6 +1,6 @@
 /**
  * Drives the built app against the mock server.
- *   node test/e2e.ts [signed-in|read-only|endings|updates|remote|voice|all] [screenshot folder]
+ *   node test/e2e.ts [signed-in|read-only|endings|channels|updates|remote|voice|all] [screenshot folder]
  * The parts share nothing, so they can run at the same time.
  */
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
 const [, , part = 'all', shots] = process.argv;
-assert(['signed-in', 'read-only', 'endings', 'updates', 'remote', 'voice', 'all'].includes(part));
+assert(['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
 let { app, page, data, problems } = await launch({});
@@ -598,6 +598,145 @@ try {
     await moving(page);
     assert.equal(await page.locator('.player-top strong').textContent(), name);
     await page.keyboard.press('Escape');
+  });
+  all.push(...problems);
+  }
+  if (part === 'channels' || part === 'all') {
+  // Its own data folder, so nothing has been watched yet.
+  if (part === 'all') {
+    await app.close();
+    ({ app, page, data, problems } = await launch({}));
+  }
+  const before = mock.writes.length;
+  const lineup = () => page.getByRole('region', { name: 'Up next' }).locator('.episode strong').allTextContents();
+  const tile = (section: string, name: string) => page.getByRole('region', { name: section }).locator('.tile', { hasText: name });
+  const playing = (words: string) => page.locator('.player-top', { hasText: words }).waitFor();
+  const leave = async () => {
+    await page.keyboard.press('Escape');
+    await page.locator('.player').waitFor({ state: 'detached' });
+  };
+  await step('a channel is made from shows', async () => {
+    await connectReadOnly();
+    await tab('Channels');
+    await page.getByText('You have no channels yet').waitFor();
+    await shot('channels-empty');
+    await button('New channel from shows').click();
+    assert(await button('Save channel').isDisabled());
+    await page.getByLabel('Channel name').fill('Northern nights');
+    await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
+    await page.locator('.grid .card-main', { hasText: 'Hollow Pines' }).click();
+    await page.getByRole('radio', { name: 'All', exact: true }).click();
+    await page.getByLabel('Find a title').fill('ferry');
+    await page.locator('.grid .card-main', { hasText: 'Night Ferry' }).click();
+    await page.getByRole('radio', { name: 'In order' }).click();
+    await page.getByLabel('Find a title').fill('');
+    await page.getByText('3 titles', { exact: true }).waitFor();
+    await shot('channel-picker');
+    await button('Save channel').click();
+    await page.locator('.list-head h1', { hasText: 'Northern nights' }).waitFor();
+    await page.locator('.episode').first().waitFor();
+    assert.deepEqual((await lineup()).slice(0, 5), ['1Icebound', '2Arrival', '3Night Ferry', '4Static', '5The Quarry']);
+    await shot('channel');
+  });
+  await step('it plays its lineup, and goes on from there the next time', async () => {
+    await page.locator('.list-head').getByRole('button', { name: 'Play', exact: true }).click();
+    await moving(page);
+    await playing('S1 E1 · Icebound');
+    await toTheEnd();
+    // The next show, and not the next episode of this one.
+    await page.locator('.up-next', { hasText: 'Arrival' }).waitFor({ timeout: 40_000 });
+    await shot('channel-next');
+    await button('Play now').click();
+    await playing('S1 E1 · Arrival');
+    await moving(page);
+    await page.mouse.move(400, 300);
+    await button('Next').click();
+    await playing('Night Ferry');
+    await moving(page);
+    await leave();
+    await page.waitForFunction(() => document.querySelector('.episode strong')?.textContent === '1Arrival');
+    assert.deepEqual((await lineup()).slice(0, 3), ['1Arrival', '2Night Ferry', '3Static']);
+    assert.equal(mock.writes.length, before);
+  });
+  await step('a channel is made from rules, with a count that follows them', async () => {
+    await tab('Channels');
+    await button('New channel from rules').click();
+    await page.getByLabel('Channel name').fill('Laughs and heists');
+    const rules = page.getByRole('complementary', { name: 'Rules' });
+    const on = (n: number) => page.getByText(`${n} titles on this channel now`).waitFor();
+    await on(20);
+    await rules.getByRole('radio', { name: 'Movies' }).click();
+    await on(18);
+    await rules.getByRole('checkbox', { name: 'Comedy' }).click();
+    await on(4);
+    await rules.getByRole('checkbox', { name: 'Crime' }).click();
+    await on(5);
+    await shot('channel-rules');
+    await rules.getByRole('radio', { name: 'All of these' }).click();
+    await page.getByText('1 title on this channel now').waitFor();
+    await rules.getByRole('radio', { name: 'Any of these' }).click();
+    // The way back from a title keeps what was filled in.
+    await page.locator('.grid .card-main').first().click();
+    await page.locator('.hero h1').waitFor();
+    await button('Back').click();
+    await on(5);
+    assert.equal(await page.getByLabel('Channel name').inputValue(), 'Laughs and heists');
+    await button('Save channel').click();
+    await page.getByText('Movies · Comedy or Crime').waitFor();
+    assert.deepEqual((await lineup()).map((t) => t.replace(/^\d+/, '')).toSorted(), ['Copper Wire', 'Corner Bakery', 'Late Shift', 'Raincheck', 'Spare Keys']);
+    await shot('channel-from-rules');
+    const first = await lineup();
+    // Another order may by chance be the same one.
+    for (let i = 0; i < 5 && (await lineup()).join() === first.join(); i++) {
+      await button('Shuffle again').click();
+      await page.waitForTimeout(500);
+    }
+    assert.notDeepEqual(await lineup(), first);
+  });
+  await step('filters on the Movies page become a channel', async () => {
+    await tab('Movies');
+    await page.getByRole('complementary', { name: 'Filters' }).getByRole('checkbox', { name: '2010s' }).click();
+    await shot('filters-to-channel');
+    await button('Make a channel from these filters').click();
+    await page.getByRole('complementary', { name: 'Rules' }).getByRole('checkbox', { name: '2010s', checked: true }).waitFor();
+    await button('Cancel').click();
+    await button('Make a channel from these filters').waitFor();
+  });
+  await step('channels made from what is being watched appear, and can be kept and changed', async () => {
+    await tab('Channels');
+    await tile('For you', 'Now watching').click();
+    await page.locator('.episode').first().waitFor();
+    assert.equal((await lineup())[0], '1Static');
+    await shot('channel-automatic');
+    await button('Keep this channel').click();
+    await button('Edit').click();
+    await page.getByLabel('Channel name').fill('My evenings');
+    await page.getByRole('switch', { name: 'Only what I have not watched' }).click();
+    await button('Save channel').click();
+    await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
+    assert.deepEqual(await lineup(), ['1Static', '2Thaw']);
+    await tab('Channels');
+    await tile('For you', 'Now watching').waitFor();
+    await tile('For you', 'More like Signal North').waitFor({ timeout: 40_000 });
+    await tile('Your channels', 'My evenings').waitFor();
+    await shot('channels');
+  });
+  await step('a channel is deleted, and Undo brings it back', async () => {
+    await tile('Your channels', 'My evenings').click();
+    await button('Delete').click();
+    await tile('Your channels', 'Northern nights').waitFor();
+    assert.equal(await tile('Your channels', 'My evenings').count(), 0);
+    await page.locator('.toast', { hasText: 'My evenings deleted' }).getByRole('button', { name: 'Undo' }).click();
+    await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
+  });
+  all.push(...problems);
+  await app.close();
+  await step('channels are still there after reopening the app', async () => {
+    ({ app, page, problems } = await launch({}, data));
+    await page.locator('.hero h1').waitFor();
+    await tab('Channels');
+    for (const name of ['Laughs and heists', 'My evenings', 'Northern nights']) await tile('Your channels', name).waitFor();
+    assert.equal(mock.writes.length, before);
   });
   all.push(...problems);
   }

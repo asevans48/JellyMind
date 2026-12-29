@@ -205,6 +205,19 @@ select.pill { appearance: none; }
 .list-head .collage { flex: none; width: 300px; height: 200px; border-radius: 8px; overflow: hidden; }
 .list-head .actions { margin: 16px 0; }
 
+/* Channels */
+.page.editor { padding-bottom: 140px; }
+.channel-form { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-bottom: 24px; }
+.field { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); height: 42px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--s1); color: var(--text); font-size: 14px; outline: 0; user-select: text; }
+.field:focus, .field:focus-within { border-color: var(--teal); }
+.field.find { color: var(--dim); }
+.field input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); user-select: text; }
+.channel-form .switch { align-items: center; }
+.channel-form .switch input { margin: 0; }
+.editor .chips { margin-bottom: 20px; }
+.sidebar .segmented { display: flex; margin: 4px 0 8px; }
+.sidebar .segmented button { flex: 1; padding: 0 6px; text-align: center; }
+
 /* Episodes, people, facts */
 .tabs { display: flex; align-items: center; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
 .tabs button { padding: 12px 0; margin-bottom: -1px; color: var(--dim); border-bottom: 2px solid transparent; }
@@ -304,6 +317,13 @@ select.pill { appearance: none; }
   :root { --margin: 32px; }
   .nav { gap: 18px; }
   .nav-tabs { gap: 16px; }
+}
+@media (max-width: 1000px) {
+  .nav { gap: 12px; }
+  .nav-tabs { gap: 10px; }
+  /* Only the dot, so that there is room to type. */
+  .brand { font-size: 0; gap: 0; }
+  .prompt kbd { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }

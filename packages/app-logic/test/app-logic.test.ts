@@ -32,6 +32,12 @@ describe('filters', () => {
     expect(ids(filterCards(cards, { decades: [1990] }))).toEqual(['a']);
     expect(ids(filterCards(cards, { runtimes: [90] }))).toEqual(['a']);
   });
+  it('takes any of the genres when told to, and counts each on its own then', () => {
+    expect(ids(filterCards(cards, { genres: ['Sci-fi', 'Comedy'], anyGenre: true }))).toEqual(['a', 'b', 'c']);
+    expect(ids(filterCards(cards, { genres: [], anyGenre: true }))).toEqual(['a', 'b', 'c']);
+    expect(facetsOf(cards, { genres: ['Sci-fi'] }).genres).toEqual([{ value: 'Comedy', count: 1 }, { value: 'Sci-fi', count: 2 }]);
+    expect(facetsOf(cards, { genres: ['Sci-fi'], anyGenre: true }).genres).toEqual([{ value: 'Comedy', count: 2 }, { value: 'Sci-fi', count: 2 }]);
+  });
   it('hides watched titles', () => expect(ids(filterCards(cards, { watched: false }))).toEqual(['a', 'c']));
   it('sorts titles without their article', () => {
     const list = [card('1', { title: 'The Zoo' }), card('2', { title: 'Apple' }), card('3', { title: 'A Bee' })];

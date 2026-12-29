@@ -192,6 +192,19 @@ try {
     const view = await ask<{ state: string; items: number; learned: number }>('index');
     return `${view.learned} of ${view.items} so far, ${view.state}`;
   });
+  await step('channels line up', async () => {
+    let from = Date.now();
+    const all = await ask<{ automatic?: boolean }[]>('channels');
+    const listed = Date.now() - from;
+    // Kept in this run's own folder, and taken away again.
+    const id = await ask<string>('saveChannel', { title: 'Check', order: 'shuffle', seed: 1, rules: { type: 'Series' } });
+    from = Date.now();
+    const made = await ask<{ count: number; lineup: { seriesId?: string }[] }>('channel', id);
+    const ms = Date.now() - from;
+    await ask('removeChannel', id);
+    if (!made.lineup.length) throw new Error('empty');
+    return `${all.filter((c) => c.automatic).length} made for you in ${listed} ms. Every show: ${made.count} titles, ${made.lineup.length} lined up from ${new Set(made.lineup.map((c) => c.seriesId)).size} shows in ${ms} ms`;
+  });
   await step('only reads were sent', async () => {
     const log = await app.evaluate(() => (globalThis as never as { jellymindRequests(): { method: string }[] }).jellymindRequests().map((r) => r.method));
     if (!log.length || log.some((m) => m !== 'GET')) throw new Error('not only GET');

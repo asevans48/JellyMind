@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, left, progress, related, runtime,
-  DESCENDS, type Card, type Filters, type HistoryFilters, type Sort,
+  DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
@@ -76,7 +76,7 @@ export function RowPage({ id }: { id: string }) {
   );
 }
 
-const Heading = ({ title, sub, back, children }: { title: string; sub?: string | undefined; back?: () => void; children?: React.ReactNode }) => (
+export const Heading = ({ title, sub, back, children }: { title: string; sub?: string | undefined; back?: () => void; children?: React.ReactNode }) => (
   <header className="heading">
     {back && <IconButton icon="back" label="Back" onClick={back} />}
     <div><h1>{title}</h1>{sub && <p className="meta">{sub}</p>}</div>
@@ -92,8 +92,8 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
     </div>
   );
 }
-type Kind = 'all' | 'Movie' | 'Series';
-const KINDS: [Kind, string][] = [['all', 'All'], ['Movie', 'Movies'], ['Series', 'Shows']];
+export type Kind = 'all' | 'Movie' | 'Series';
+export const KINDS: [Kind, string][] = [['all', 'All'], ['Movie', 'Movies'], ['Series', 'Shows']];
 
 function Choice({ label, value, options, onChange }: { label: string; value: number | undefined; options: [number, string][]; onChange(v: number | undefined): void }) {
   return (
@@ -111,14 +111,16 @@ const SORTS: Record<Sort, { label: string; up: string; down: string }> = {
 const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const RUNTIME_LABELS: Record<number, string> = { 60: '1 hour or less', 90: '1 to 1½ hours', 120: '1½ to 2 hours', 150: '2 to 2½ hours', Infinity: 'Over 2½ hours' };
 /** Ratings have one decimal, so "7.1 – 8" is everything above 7 and up to 8. */
-const ratingLabel = (r: number | null) => (r === null ? 'Not rated' : r === 1 ? '0 – 1' : `${r - 1}.1 – ${r}`);
+export const ratingLabel = (r: number | null) => (r === null ? 'Not rated' : r === 1 ? '0 – 1' : `${r - 1}.1 – ${r}`);
+export const decadeLabel = (d: number | null) => (d === null ? 'Not known' : `${d}s`);
+export const runtimeLabel = (r: number | null) => (r === null ? 'Not known' : (RUNTIME_LABELS[r] ?? ''));
 
 type Group = 'watched' | 'letters' | 'genres' | 'decades' | 'ratings' | 'runtimes';
 const NO_FILTERS: Pick<Filters, Group> = { watched: undefined, letters: [], genres: [], decades: [], ratings: [], runtimes: [] };
 const sizeOf = (f: Filters, g: Group): number => (g === 'watched' ? Number(f.watched !== undefined) : (f[g]?.length ?? 0));
-const toggled = <T,>(list: readonly T[] | undefined, value: T): T[] => (list?.includes(value) ? list.filter((v) => v !== value) : [...(list ?? []), value]);
+export const toggled = <T,>(list: readonly T[] | undefined, value: T): T[] => (list?.includes(value) ? list.filter((v) => v !== value) : [...(list ?? []), value]);
 
-function FilterGroup({ title, count, start = true, children }: { title: string; count: number; start?: boolean; children: React.ReactNode }) {
+export function FilterGroup({ title, count, start = true, children }: { title: string; count: number; start?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(start || count > 0);
   return (
     <section>
@@ -127,20 +129,31 @@ function FilterGroup({ title, count, start = true, children }: { title: string; 
     </section>
   );
 }
-const Option = ({ label, count, on, onClick }: { label: string; count: number; on: boolean; onClick(): void }) => (
+export const Option = ({ label, count, on, onClick }: { label: string; count: number; on: boolean; onClick(): void }) => (
   <button type="button" role="checkbox" className="option" aria-label={label} aria-checked={on} disabled={!count && !on} onClick={onClick}>
     <span className="box">{on && <Icon name="check" size={12} />}</span>{label}<span className="spacer" /><span className="meta">{count}</span>
   </button>
 );
+
+/** Decade, rating and runtime. */
+export function RangeGroups({ all, f, set }: { all: Facets; f: Filters; set(change: Filters): void }) {
+  const options = (g: 'decades' | 'ratings' | 'runtimes', label: (v: number | null) => string) => all[g].map(({ value, count }) => (
+    <Option key={String(value)} label={label(value)} count={count} on={f[g]?.includes(value) ?? false} onClick={() => set({ [g]: toggled(f[g], value) })} />
+  ));
+  return (
+    <>
+      {all.decades.length > 1 && <FilterGroup title="Year" count={sizeOf(f, 'decades')}>{options('decades', decadeLabel)}</FilterGroup>}
+      {all.ratings.length > 1 && <FilterGroup title="Rating" count={sizeOf(f, 'ratings')}>{options('ratings', ratingLabel)}</FilterGroup>}
+      {all.runtimes.length > 1 && <FilterGroup title="Runtime" count={sizeOf(f, 'runtimes')}>{options('runtimes', runtimeLabel)}</FilterGroup>}
+    </>
+  );
+}
 
 function Sidebar({ cards, f, set, without }: { cards: Card[]; f: Filters; set(change: Filters): void; without: readonly string[] }) {
   const all = useMemo(() => facetsOf(cards, f), [cards, f]);
   const letters = new Map(all.letters.map((l) => [l.value, l.count]));
   const genres = all.genres.filter((g) => !without.includes(g.value));
   const any = (Object.keys(NO_FILTERS) as Group[]).some((g) => sizeOf(f, g));
-  const options = (g: 'decades' | 'ratings' | 'runtimes', label: (v: number | null) => string) => all[g].map(({ value, count }) => (
-    <Option key={String(value)} label={label(value)} count={count} on={f[g]?.includes(value) ?? false} onClick={() => set({ [g]: toggled(f[g], value) })} />
-  ));
   return (
     <aside className="sidebar" aria-label="Filters">
       <header><h2>Filters</h2><span className="spacer" />{any && <button type="button" className="text-button" onClick={() => set(NO_FILTERS)}>Clear all</button>}</header>
@@ -155,9 +168,7 @@ function Sidebar({ cards, f, set, without }: { cards: Card[]; f: Filters; set(ch
           })}
         </div>
       </FilterGroup>
-      {all.decades.length > 1 && <FilterGroup title="Year" count={sizeOf(f, 'decades')}>{options('decades', (d) => (d === null ? 'Not known' : `${d}s`))}</FilterGroup>}
-      {all.ratings.length > 1 && <FilterGroup title="Rating" count={sizeOf(f, 'ratings')}>{options('ratings', ratingLabel)}</FilterGroup>}
-      {all.runtimes.length > 1 && <FilterGroup title="Runtime" count={sizeOf(f, 'runtimes')}>{options('runtimes', (r) => (r === null ? 'Not known' : (RUNTIME_LABELS[r] ?? '')))}</FilterGroup>}
+      <RangeGroups all={all} f={f} set={set} />
       {genres.length > 1 && (
         <FilterGroup title="Genre" count={sizeOf(f, 'genres')} start={false}>
           {genres.map(({ value, count }) => <Option key={value} label={value} count={count} on={f.genres?.includes(value) ?? false} onClick={() => set({ genres: toggled(f.genres, value) })} />)}
@@ -170,7 +181,8 @@ function Sidebar({ cards, f, set, without }: { cards: Card[]; f: Filters; set(ch
 /** What was chosen on each page, so that it is still there on the way back from a title. */
 const remembered = new Map<string, { f: Filters; kind: Kind }>();
 /** Titles with a sidebar of filters. `genres` are those that every title here has. */
-function Browse({ page, cards, kinds, genres = [] }: { page: string; cards: Card[]; kinds: boolean; genres?: readonly string[] }) {
+function Browse({ page, cards, kinds, genres = [], type }: { page: string; cards: Card[]; kinds: boolean; genres?: readonly string[]; /** All cards are of it. */ type?: 'Movie' | 'Series' }) {
+  const { go } = useStore();
   const [{ f, kind }, setState] = useState<{ f: Filters; kind: Kind }>(() => remembered.get(page) ?? { f: { sort: genres.length ? 'rating' : 'title' }, kind: 'all' });
   useEffect(() => void remembered.set(page, { f, kind }), [page, f, kind]);
   const set = (change: Filters) => setState({ kind, f: { ...f, ...change } });
@@ -179,6 +191,8 @@ function Browse({ page, cards, kinds, genres = [] }: { page: string; cards: Card
   const sort = f.sort ?? 'title';
   const down = f.descending ?? DESCENDS[sort];
   const way = SORTS[sort][down ? 'down' : 'up'];
+  // A channel has no rules for first letters, or for watched titles alone.
+  const rules = type && !f.letters?.length && !f.watched && (f.watched === false || (['genres', 'decades', 'ratings', 'runtimes'] as const).some((g) => sizeOf(f, g)));
   return (
     <div className="browse">
       <Sidebar cards={ofKind} f={f} set={set} without={genres} />
@@ -187,6 +201,10 @@ function Browse({ page, cards, kinds, genres = [] }: { page: string; cards: Card
           {kinds && <Segmented<Kind> label="Type" options={KINDS} value={kind} onChange={(k) => setState({ f, kind: k })} />}
           <p className="meta" aria-live="polite">{shown.length} {shown.length === 1 ? 'title' : 'titles'}</p>
           <span className="spacer" />
+          {rules && <button type="button" className="pill" onClick={() => go({ name: 'edit-channel', draft: {
+            title: '', order: 'shuffle', seed: newSeed(), unwatched: f.watched === false,
+            rules: { type, genres: f.genres, decades: f.decades, ratings: f.ratings, runtimes: f.runtimes },
+          } })}><Icon name="plus" size={14} />Make a channel from these filters</button>}
           <select aria-label="Sort" className="pill" value={sort} onChange={(e) => set({ sort: e.target.value as Sort, descending: undefined })}>
             {Object.entries(SORTS).map(([v, { label }]) => <option key={v} value={v}>Sort: {label}</option>)}
           </select>
@@ -201,7 +219,7 @@ function Browse({ page, cards, kinds, genres = [] }: { page: string; cards: Card
 export function TypePage({ type }: { type: 'Movie' | 'Series' }) {
   const { library } = useStore();
   const cards = useMemo(() => library.titles.filter((c) => c.type === type), [library, type]);
-  return <main className="page"><Heading title={type === 'Movie' ? 'Movies' : 'Shows'} /><Browse page={type} cards={cards} kinds={false} /></main>;
+  return <main className="page"><Heading title={type === 'Movie' ? 'Movies' : 'Shows'} /><Browse page={type} cards={cards} kinds={false} type={type} /></main>;
 }
 
 export function Genres() {
@@ -282,7 +300,7 @@ function Later() {
 }
 
 const WITHIN: [number, string][] = [[1, 'last 24 hours'], [7, 'last 7 days'], [30, 'last 30 days'], [90, 'last 90 days']];
-const titlesOf = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'title' : 'titles'}`;
+export const titlesOf = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'title' : 'titles'}`;
 /** What was watched or started, and the way to clear it. */
 function History() {
   const { library, status, toast, refresh } = useStore();
@@ -452,7 +470,7 @@ export function ListPage({ id }: { id: string }) {
   );
 }
 
-function EpisodeRow({ card, number, line, next, onPlay, children }: { card: Card; number: number; line: string; next: boolean; onPlay(): void; children?: React.ReactNode }) {
+export function EpisodeRow({ card, number, line, next, onPlay, children }: { card: Card; number: number; line: string; next: boolean; onPlay(): void; children?: React.ReactNode }) {
   const { setPlayed } = useStore();
   return (
     <li className={`episode${card.played ? ' done' : ''}${next ? ' current' : ''}`}>

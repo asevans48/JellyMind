@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { Refusal, type Runner } from '@jellymind/agents';
-import { tasteOf } from '@jellymind/app-logic';
+import { RUNTIMES, tasteOf, type ChannelDraft } from '@jellymind/app-logic';
 import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
@@ -13,6 +13,7 @@ import { OpenAiCompatibleProvider } from '@jellymind/ai';
 import type { AiChoice, AiServer, Api, IndexView, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
 import { ask, think } from './ask.ts';
+import { ChannelService, ChannelStore } from './channels.ts';
 import { openDesk } from './desk.ts';
 import { LocalLists } from './local-lists.ts';
 import { JsonFile } from './store-file.ts';
@@ -138,6 +139,7 @@ interface Connected {
   media: MediaServer;
   core: Index;
   desk: Runner;
+  channels: ChannelService;
   /** Opens the index on a JellyMind server, or on this computer. */
   openIndex(server: string | undefined): Index;
   tryServer(server: string): Promise<void>;
@@ -265,10 +267,14 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     changed: () => connected?.desk === desk && send('desk', desk.view()),
     listsChanged: () => send('library-changed'),
   });
+  const channels = new ChannelService(library, new ChannelStore(data(`channels-${who}.json`)), async (id, limit) => {
+    const { core } = live();
+    return core.view().usable ? (await core.similar(id, limit)).map((f) => f.id) : [];
+  });
   const clock = setInterval(() => desk.tick(), 5 * 60_000);
   const first = setTimeout(() => desk.tick(), 60_000);
   connected = {
-    desk, client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
+    desk, channels, client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
     stop: () => {
       follower.close();
       powerMonitor.off('resume', woke);
@@ -364,6 +370,20 @@ async function readyToSignIn(o: Options): Promise<JellyfinClient> {
   return client;
 }
 
+const ChannelId = z.union([Id, z.literal('now'), z.string().regex(/^like:[0-9a-f-]{32,36}$/i)]);
+const Among = <T extends z.ZodType>(value: T) => z.array(value.nullable()).max(100).optional();
+const ChannelSchema = z.object({
+  id: Id.optional(), title: z.string().trim().min(1).max(100), order: z.enum(['shuffle', 'order']), seed: z.int().min(0), unwatched: z.boolean().optional(),
+}).and(z.union([
+  z.object({ items: z.array(Id).min(1).max(2000), rules: z.undefined().optional() }),
+  z.object({
+    items: z.undefined().optional(),
+    rules: z.object({
+      type: z.enum(['Movie', 'Series']).optional(), genres: z.array(z.string().max(200)).max(200).optional(), anyGenre: z.boolean().optional(),
+      decades: Among(z.int()), ratings: Among(z.int()), runtimes: Among(z.custom<number>((v) => RUNTIMES.includes(v as number))),
+    }),
+  }),
+])) satisfies z.ZodType<ChannelDraft, unknown>;
 const TaskId = z.uuid();
 const AgentChange = z.object({ name: z.string().trim().max(100).optional(), when: z.enum(['manual', 'daily', 'library']).optional(), auto: z.boolean().optional(), enabled: z.boolean().optional() });
 const Prompt = z.string().trim().max(500);
@@ -481,6 +501,14 @@ const handlers: Handlers = {
   },
   setHidden: async (id, on) => live().library.setHidden(Id.parse(id), on === true),
   setLater: (id, on, place) => live().library.setLater(Id.parse(id), on === true, z.int().min(0).optional().parse(place)),
+  channels: () => live().channels.list(),
+  channel: (id) => live().channels.page(ChannelId.parse(id)),
+  saveChannel: async (channel) => {
+    const parsed = ChannelSchema.safeParse(channel);
+    if (!parsed.success) throw new Friendly('A channel needs a name, and at least one title or rules');
+    return live().channels.save(parsed.data);
+  },
+  removeChannel: async (id) => live().channels.remove(Id.parse(id)),
   index: async () => live().core.view(),
   useServer: async (input) => {
     if (aiSettings().serverUrl) throw new Friendly('The JellyMind server comes from your settings files');

@@ -1,10 +1,11 @@
 import { createContext, useContext } from 'react';
-import type { Card, HomeParts, Library, ListCard, ThemeCard } from '@jellymind/app-logic';
+import type { Card, ChannelDraft, HomeParts, Library, ListCard, ThemeCard } from '@jellymind/app-logic';
 import type { Status } from '../api.ts';
 
 export type View =
   | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist'; tab?: 'later' | 'history' } | { name: 'settings' }
   | { name: 'genre'; genres: string[] } | { name: 'row'; id: string } | { name: 'title'; id: string } | { name: 'list'; id: string } | { name: 'theme'; id: string }
+  | { name: 'channels' } | { name: 'channel'; id: string } | { name: 'edit-channel'; draft: ChannelDraft }
   /** `list` is what the viewer wants to change. */
   | { name: 'console'; list?: string };
 
@@ -20,7 +21,8 @@ export interface Store {
   parts: HomeParts | undefined;
   status: Extract<Status, { phase: 'ready' }>;
   view: View;
-  go(view: View): void;
+  /** `instead` leaves the page that is shown out of the way back. */
+  go(view: View, instead?: boolean): void;
   back(): void;
   open(card: Card): void;
   play(request: PlayRequest): void;

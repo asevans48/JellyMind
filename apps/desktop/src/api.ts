@@ -1,6 +1,6 @@
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Agent, Desk } from '@jellymind/agents/types';
-import type { Card, Cue, HomeParts, Library, ListCard } from '@jellymind/app-logic';
+import type { Card, Channel, ChannelDraft, Cue, HomeParts, Library, ListCard } from '@jellymind/app-logic';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
@@ -104,6 +104,20 @@ export interface AiServer {
 /** Without a key, one already saved for the same address is used. */
 export type AiChoice = Pick<AiServer, 'url' | 'llm' | 'embeddings' | 'stt'> & { key?: string };
 
+export interface ChannelCard {
+  channel: Channel;
+  /** Movies and shows on it. */
+  count: number;
+  art: string[];
+  /** Made from what the viewer is watching, and not kept. */
+  automatic?: boolean;
+  reason?: string;
+}
+export interface ChannelPage extends ChannelCard {
+  /** What plays, one after another. */
+  lineup: Card[];
+}
+
 export interface Api {
   status(): Promise<Status>;
   /** Tries the configured or saved connection again. */
@@ -139,6 +153,12 @@ export interface Api {
   setHidden(id: string, on: boolean): Promise<void>;
   /** Puts a title in the Watch later queue, at the end unless told where, or takes it off. */
   setLater(id: string, on: boolean, place?: number): Promise<void>;
+  channels(): Promise<ChannelCard[]>;
+  /** Undefined when it is not there any more. */
+  channel(id: string): Promise<ChannelPage | undefined>;
+  /** Changes the channel with that id, or makes one, and answers its id. */
+  saveChannel(channel: ChannelDraft): Promise<string>;
+  removeChannel(id: string): Promise<void>;
   index(): Promise<IndexView>;
   /** Moves to the index on a JellyMind server, or back to this computer's without an address. */
   useServer(url: string | undefined): Promise<void>;
@@ -175,6 +195,6 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setLater', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setLater', 'channels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

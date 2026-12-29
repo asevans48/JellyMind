@@ -3,6 +3,7 @@ import { queueFrom, type Card, type HomeParts, type Library } from '@jellymind/a
 import type { Status } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { isJob } from '@jellymind/agents/steps';
+import { ChannelEditor, ChannelPage, Channels } from './channels.tsx';
 import { Connect } from './connect.tsx';
 import { Console } from './console.tsx';
 import { moveFocus } from './focus.ts';
@@ -31,7 +32,7 @@ const Loading = () => <main className="connect"><div className="drag" /><p class
 
 interface Place { view: View; scroll: number }
 interface Toast { id: number; text: string; undo?: () => void }
-const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], ['shows', 'Shows'], ['genres', 'Genres'], ['mylist', 'My list'], ['console', 'Console']];
+const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], ['shows', 'Shows'], ['genres', 'Genres'], ['channels', 'Channels'], ['mylist', 'My list'], ['console', 'Console']];
 
 function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const [library, setLibrary] = useState<Library>();
@@ -78,10 +79,10 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
     return () => off.forEach((f) => f());
   }, [refresh]);
 
-  const go = useCallback((to: View) => {
+  const go = useCallback((to: View, instead = false) => {
     setText('');
     const scroll = document.documentElement.scrollTop;
-    setPlaces((p) => [...p.slice(0, -1).slice(-30), { ...(p.at(-1) as Place), scroll }, { view: to, scroll: 0 }]);
+    setPlaces((p) => [...p.slice(0, -1).slice(-30), ...(instead ? [] : [{ ...(p.at(-1) as Place), scroll }]), { view: to, scroll: 0 }]);
   }, []);
   const back = useCallback(() => setPlaces((p) => (p.length > 1 ? p.slice(0, -1) : [{ view: { name: 'home' }, scroll: 0 }])), []);
   useLayoutEffect(() => {
@@ -263,6 +264,9 @@ function Page({ view, said }: { view: View; said: { text: string } | undefined }
     case 'movies': return <TypePage key="movies" type="Movie" />;
     case 'shows': return <TypePage key="shows" type="Series" />;
     case 'genres': return <Genres />;
+    case 'channels': return <Channels />;
+    case 'channel': return <ChannelPage key={view.id} id={view.id} />;
+    case 'edit-channel': return <ChannelEditor key={view.draft.id ?? view.draft.seed} draft={view.draft} />;
     case 'mylist': return <MyList key={view.tab ?? ''} at={view.tab} />;
     case 'settings': return <Settings />;
     case 'console': return <Console about={view.list} said={said} />;
