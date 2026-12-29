@@ -68,6 +68,45 @@ export interface Places {
   leave(ticket: string): Promise<void>;
 }
 
+/** Somebody with an account on a media server. Both ids are only ever compared. */
+export interface Who { source: string; viewer: string }
+/** One thing kept for a viewer. What `value` holds is up to whoever writes it. */
+export interface ViewerRow { kind: string; id: string; value: unknown }
+export interface ChannelRow {
+  id: string;
+  /** Who made it. */
+  viewer: string;
+  /** For everyone on that media server. */
+  shared: boolean;
+  deleted: boolean;
+  value: unknown;
+}
+/**
+ * What belongs to viewers. Unlike the index it cannot be made again. The last write of a row wins, and a
+ * deleted row leaves a mark, so that `add` does not bring it back. A write waits only for others of the same viewer
+ * or channel.
+ */
+export interface ViewerStore {
+  /** By kind and id. */
+  rows(who: Who): Promise<ViewerRow[]>;
+  /** How many there are of a kind, apart from these. */
+  count(who: Who, kind: string, except: readonly string[]): Promise<number>;
+  put(who: Who, rows: readonly ViewerRow[]): Promise<void>;
+  /** Only those that never were there. */
+  add(who: Who, rows: readonly ViewerRow[]): Promise<void>;
+  /** All of that kind, unless told which. */
+  remove(who: Who, kind: string, ids?: readonly string[]): Promise<void>;
+
+  /** The viewer's own and those for everyone, by id. Without deleted ones. */
+  channels(who: Who): Promise<ChannelRow[]>;
+  /** Also a deleted one. */
+  channel(source: string, id: string): Promise<ChannelRow | undefined>;
+  /** Answers false, and changes nothing, when that channel was made by another viewer than the row says. */
+  putChannel(source: string, row: ChannelRow): Promise<boolean>;
+  /** Only when it never was there. */
+  addChannel(source: string, row: ChannelRow): Promise<void>;
+}
+
 /** Where the index lives. Every implementation must pass the suite in conformance.ts. */
 export interface SearchStore {
   hashes(): Promise<Map<string, string>>;
@@ -92,6 +131,7 @@ export interface SearchStore {
   /** Small values Core keeps, such as named themes. */
   getState(key: string): Promise<string | undefined>;
   setState(key: string, value: string): Promise<void>;
+  readonly viewers: ViewerStore;
   /** Only where several processes can use the index at once. */
   readonly places?: Places | undefined;
   close(): Promise<void>;

@@ -9,7 +9,7 @@ interface Kept {
   onServer: string[];
 }
 
-/** Playlists and collections kept on this device. */
+/** Playlists and collections, in a file on this device. */
 export class LocalLists {
   readonly #file: JsonFile<Kept>;
   readonly #kept: Kept;

@@ -6,7 +6,7 @@ import { Art } from './cards.tsx';
 import { wordsFor } from './channels.tsx';
 import { Icon } from './icons.tsx';
 import { titlesOf } from './pages.tsx';
-import { useStore } from './store.tsx';
+import { keptIn, useStore } from './store.tsx';
 
 const STATES: Record<TaskState, string> = {
   working: 'Working', waiting: 'Waiting for you', applying: 'Saving', done: 'Done', failed: 'Could not be done', stopped: 'Stopped', discarded: 'Discarded',
@@ -36,13 +36,13 @@ function Titles({ entries, gone = false }: { entries: Entry[]; gone?: boolean })
 }
 
 function Change({ change }: { change: ListChange }) {
-  const { go, list } = useStore();
+  const { go, list, library } = useStore();
   const { kind, title } = change;
   const what = change.deleted ? `Delete the ${kind}` : change.created ? `New ${kind}` : kind === 'playlist' ? 'Playlist' : 'Collection';
   const there = change.done && !change.deleted && list(change.id);
   return (
     <section className="change" aria-label={`${what} ${title}`}>
-      <p className="meta">{what}{change.local ? ', on this device' : ', on your Jellyfin server'}</p>
+      <p className="meta">{what}{change.local ? `, ${keptIn(library)}` : ', on your Jellyfin server'}</p>
       <h3>{title}{there && <button type="button" className="text-button" onClick={() => go({ name: 'list', id: change.id })}>Open</button>}</h3>
       {change.renamedFrom !== undefined && <p>Renamed from “{change.renamedFrom}”</p>}
       {change.created && !change.added.length && <p className="meta">Empty for now</p>}
@@ -54,12 +54,12 @@ function Change({ change }: { change: ListChange }) {
 }
 
 function NewChannel({ plan }: { plan: ChannelPlan }) {
-  const { go } = useStore();
+  const { go, library } = useStore();
   const { title, seeds, rules, total, first } = plan;
   const names = seeds.map((s) => s.title).join(', ').replace(/, ([^,]*)$/, ' and $1');
   return (
     <section className="change" aria-label={`New channel ${title}`}>
-      <p className="meta">New channel, on this device</p>
+      <p className="meta">New channel, {keptIn(library)}</p>
       <h3>{title}{plan.done && <button type="button" className="text-button" onClick={() => go({ name: 'channel', id: plan.id })}>Open the channel</button>}</h3>
       {seeds.length > 0 && <p>Starts from {names}{plan.alike && `, and fills itself with titles like ${seeds.length === 1 ? 'it' : 'them'}`}</p>}
       {rules && <p>{wordsFor(rules)}</p>}
@@ -204,7 +204,7 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
       <header className="heading">
         <div>
           <h1>Console</h1>
-          <p className="meta">Make and look after playlists and collections, and make channels. Nothing is changed until you save it{status.readOnly ? ', and in read-only mode lists stay on this device' : ''}.</p>
+          <p className="meta">Make and look after playlists and collections, and make channels. Nothing is changed until you save it{status.readOnly ? `, and in read-only mode lists are kept ${keptIn(library)}` : ''}.</p>
         </div>
       </header>
       <form className="follow-up ask" onSubmit={(e) => {

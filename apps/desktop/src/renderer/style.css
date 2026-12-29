@@ -132,6 +132,11 @@ select.pill { appearance: none; }
 .hero-text { position: relative; z-index: 1; max-width: 640px; display: grid; gap: 12px; justify-items: start; }
 .hero-text h1 { font-size: 48px; line-height: 1.08; font-weight: 780; text-wrap: balance; }
 .hero-text .actions { margin-top: 10px; }
+.rating { display: flex; align-items: center; margin-top: 6px; }
+.rating .meta { margin-right: 6px; }
+.rating button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: var(--dim); }
+.rating button:hover { background: var(--s3); color: var(--text); }
+.rating button.on { color: var(--teal); }
 .hero-why { font-size: 13px; color: var(--teal); }
 .detail .back { position: absolute; z-index: 1; top: calc(var(--nav) + 20px); left: var(--margin); }
 .detail { padding-top: calc(var(--nav) + 88px); }

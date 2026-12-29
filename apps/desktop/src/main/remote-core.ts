@@ -6,12 +6,44 @@ import { viewOf, type Index, type Phase } from './core-host.ts';
 const BUSY_MS = 3000;
 const IDLE_MS = 60_000;
 
+export type Ask = <T>(method: 'GET' | 'POST', route: string, body?: unknown, signal?: AbortSignal, wait?: number) => Promise<T>;
+/** Asks a JellyMind server as this viewer. What goes wrong is said in a sentence, or is an error of the network. */
+export const askAs = (url: string, who: { token: string; userId: string }, closed?: AbortSignal): Ask => {
+  const headers = { Authorization: `Bearer ${who.token}`, 'X-JellyMind-User': who.userId, 'Content-Type': 'application/json' };
+  return async <T>(method: 'GET' | 'POST', route: string, body?: unknown, signal?: AbortSignal, wait = 15_000): Promise<T> => {
+    const response = await fetch(`${url}/v1/${route}`, {
+      method, headers, redirect: 'error', ...(body === undefined ? {} : { body: body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body) }),
+      signal: AbortSignal.any([AbortSignal.timeout(wait), ...(closed ? [closed] : []), ...(signal ? [signal] : [])]),
+    });
+    const reply = (await response.json().catch(() => ({}))) as { ok?: T; problem?: string };
+    if (!response.ok || !('ok' in reply)) throw new Error(reply.problem ?? 'That is not a JellyMind server');
+    // JSON has no undefined, so "nothing" arrives as null.
+    return (reply.ok ?? undefined) as T;
+  };
+};
+const KEEP_WAIT_MS = 8000;
+/** The same for what the server keeps for the viewer. */
+export const keepAs = (url: string, who: { token: string; userId: string }): Ask => {
+  const ask = askAs(url, who);
+  return async (method, route, body, signal, wait = KEEP_WAIT_MS) => {
+    try {
+      return await ask(method, route, body, signal, wait);
+    } catch (e) {
+      const { name, message } = e as Error;
+      // Its own answers are plain errors. Those of the network have names.
+      if (name !== 'Error') throw new Error(method === 'GET' ? 'The JellyMind server could not be reached' : 'The JellyMind server could not be reached, so that was not saved', { cause: e });
+      if (message === 'No such route') throw new Error('That JellyMind server is an older version. Update it first', { cause: e });
+      throw e;
+    }
+  };
+};
+
 /** The index on a JellyMind server. It checks the Jellyfin sign-in sent with every question, and answers only with what that viewer may see. */
 export class RemoteCore implements Index {
   readonly #url: string;
-  readonly #headers: Record<string, string>;
   readonly #changed: ((view: IndexView) => void) | undefined;
   readonly #closed = new AbortController();
+  readonly #ask: Ask;
   #status: IndexStatus | undefined;
   #phase: Phase = 'starting';
   #problem: string | undefined;
@@ -21,21 +53,11 @@ export class RemoteCore implements Index {
   /** Without `changed` it only answers `check`, and says nothing by itself. */
   constructor(url: string, who: { token: string; userId: string }, changed?: (view: IndexView) => void) {
     this.#url = url;
-    this.#headers = { Authorization: `Bearer ${who.token}`, 'X-JellyMind-User': who.userId, 'Content-Type': 'application/json' };
+    this.#ask = askAs(url, who, this.#closed.signal);
     this.#changed = changed;
     if (changed) void this.#watch();
   }
 
-  async #ask<T>(method: 'GET' | 'POST', route: string, body?: unknown, signal?: AbortSignal, wait = 15_000): Promise<T> {
-    const response = await fetch(`${this.#url}/v1/${route}`, {
-      method, headers: this.#headers, redirect: 'error', ...(body === undefined ? {} : { body: body instanceof Uint8Array ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body) }),
-      signal: AbortSignal.any([this.#closed.signal, AbortSignal.timeout(wait), ...(signal ? [signal] : [])]),
-    });
-    const reply = (await response.json().catch(() => ({}))) as { ok?: T; problem?: string };
-    if (!response.ok || !('ok' in reply)) throw new Error(reply.problem ?? 'That is not a JellyMind server');
-    // JSON has no undefined, so "nothing" arrives as null.
-    return (reply.ok ?? undefined) as T;
-  }
   /** Tries once. Tells whether the server can be used. */
   async check(): Promise<void> {
     this.#status = await this.#ask<IndexStatus>('GET', 'status');

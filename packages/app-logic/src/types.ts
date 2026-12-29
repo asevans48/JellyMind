@@ -27,10 +27,12 @@ export interface Card {
   season?: number;
   episode?: number;
   unwatched?: number;
-  /** Marked Not interested on this device. */
+  /** Marked Not interested. */
   hidden?: boolean;
   /** In the Watch later queue. */
   later?: boolean;
+  /** The viewer's own rating, 1 to 5 stars. `rating` is everybody's. */
+  mine?: number;
 }
 
 /** One place in the Watch later queue. */
@@ -48,7 +50,7 @@ export interface ListCard {
   title: string;
   /** Made by rules on the server, by the SmartLists plugin. */
   smart: boolean;
-  /** Kept on this device and not on the server. */
+  /** Kept by JellyMind and not on Jellyfin. */
   local?: boolean;
   items: string[];
   /** Artwork of the first few titles, for the collage. */
@@ -88,4 +90,6 @@ export interface Library {
   later: LaterItem[];
   /** False when this sign-in has no safe way to list playlists. */
   playlistsAvailable: boolean;
+  /** Where JellyMind keeps what belongs to the viewer: on this device, or on a JellyMind server. */
+  kept: 'device' | 'server';
 }

@@ -26,7 +26,7 @@ async function service(readOnly: boolean) {
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  const library = new LibraryService(client, new Overlay(file), undefined, undefined, new WatchLater(`${file}.later`));
+  const library = new LibraryService(client, { marks: new Overlay(file), later: new WatchLater(`${file}.later`) });
   await library.load();
   return library;
 }

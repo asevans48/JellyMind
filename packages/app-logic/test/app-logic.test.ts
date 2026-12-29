@@ -92,7 +92,7 @@ describe('home', () => {
   });
   it('shows personal rows with one title, hides thin ones, and repeats a title at most twice', () => {
     const titles = Array.from({ length: 6 }, (_, i) => card(`m${i}`, { genres: ['Drama'], rating: 8, duration: 80 * 60, favourite: i === 0 }));
-    const library: Library = { titles, finish: [], next: [], lists: [], later: [], playlistsAvailable: true };
+    const library: Library = { titles, finish: [], next: [], lists: [], later: [], playlistsAvailable: true, kept: 'device' as const };
     const { rows } = homeRows(library, NOW);
     expect(rows.map((r) => r.id)).toContain('saved');
     expect(rows.map((r) => r.id)).not.toContain('new-shows');
@@ -101,7 +101,7 @@ describe('home', () => {
     }
   });
   it('copes with an empty library', () =>
-    expect(homeRows({ titles: [], finish: [], next: [], lists: [], later: [], playlistsAvailable: true }, NOW)).toMatchObject({ hero: undefined, rows: [] }));
+    expect(homeRows({ titles: [], finish: [], next: [], lists: [], later: [], playlistsAvailable: true, kept: 'device' as const }, NOW)).toMatchObject({ hero: undefined, rows: [] }));
 });
 
 describe('home with recommendations', () => {
@@ -110,7 +110,7 @@ describe('home with recommendations', () => {
     ...(i < 3 ? { played: true, lastPlayed: daysAgo(i + 1) } : {}), ...(i === 5 ? { hidden: true } : {}), ...(i === 6 ? { favourite: true } : {}),
   }));
   const library: Library = {
-    titles, finish: [], next: [], later: [], playlistsAvailable: true,
+    titles, finish: [], next: [], later: [], playlistsAvailable: true, kept: 'device' as const,
     lists: [{ id: 'c', kind: 'collection', title: 'Set', smart: false, items: ['m0', 'm7'], art: [] }],
   };
   const all = (from: number, n: number) => Array.from({ length: n }, (_, i) => `m${from + i}`);
@@ -169,7 +169,7 @@ describe('Watch later', () => {
     expect(queueFrom([])).toBeUndefined();
   });
   it('is a row on the home page, with the next episode of a show', () => {
-    const { rows } = homeRows({ titles: [card('m')], finish: [], next: [], lists: [], later, playlistsAvailable: true }, NOW);
+    const { rows } = homeRows({ titles: [card('m')], finish: [], next: [], lists: [], later, playlistsAvailable: true, kept: 'device' as const }, NOW);
     expect(ids(rows.find((r) => r.id === 'later')?.cards ?? [])).toEqual(['m', 'e2', 'e3']);
   });
 });
@@ -271,4 +271,19 @@ describe('listening', () => {
     expect(run(times(100, 0.012))).toMatchObject({ at: 59, heard: false });
   });
   it('does not listen for ever', () => expect(run(times(300, 0.3))).toMatchObject({ at: 199, heard: true }));
+});
+
+describe('ratings of the viewer', () => {
+  const none = { finish: [], next: [], lists: [] };
+  const of = (...titles: Card[]) => tasteOf({ ...none, titles }, Date.now());
+  it('count for and against, more than having watched or saved the title', () => {
+    const when = { played: true, lastPlayed: new Date().toISOString() };
+    const taste = of(card('five', { mine: 5 }), card('four', { mine: 4 }), card('three', { mine: 3, ...when }), card('two', { mine: 2, ...when }), card('one', { mine: 1, favourite: true }), card('none'));
+    const weight = (list: { id: string; weight: number }[]) => Object.fromEntries(list.map((l) => [l.id, Math.round(l.weight * 10) / 10]));
+    expect(weight(taste.liked)).toEqual({ five: 3, four: 1.5, three: 1 });
+    expect(weight(taste.disliked)).toEqual({ two: 0.6, one: 1 });
+    // A title that was rated is known, and one that was disliked starts no row.
+    expect(taste.exclude).toEqual(['five', 'four', 'three', 'two', 'one']);
+    expect(taste.seeds).toEqual(['three']);
+  });
 });

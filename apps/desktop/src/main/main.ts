@@ -6,26 +6,25 @@ import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { Refusal, type Runner } from '@jellymind/agents';
 import { LINEUP, RUNTIMES, settle, tasteOf, type ChannelDraft } from '@jellymind/app-logic';
-import { loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
+import { channelSchema, ChannelIdSchema, loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { z } from 'zod';
 import { OpenAiCompatibleProvider } from '@jellymind/ai';
 import type { AiChoice, AiServer, Api, IndexView, OnChannel, Status } from '../api.ts';
 import { afterTitle } from './after.ts';
 import { ask, think, titlesFor } from './ask.ts';
-import { ChannelService, ChannelStore } from './channels.ts';
+import { ChannelService } from './channels.ts';
 import { openDesk } from './desk.ts';
-import { LocalLists } from './local-lists.ts';
 import { JsonFile } from './store-file.ts';
 import { CoreHost, type Index } from './core-host.ts';
 import { Follower } from './follow.ts';
 import { fingerprint } from '@jellymind/sync';
 import { LibraryService } from './library.ts';
 import { MediaServer } from './media.ts';
-import { Overlay } from './overlay.ts';
-import { WatchLater } from './watch-later.ts';
 import { openPlayback } from './playback.ts';
-import { RemoteCore } from './remote-core.ts';
+import { keepAs, RemoteCore } from './remote-core.ts';
+import { ServerData, type Copy } from './server-data.ts';
+import { onDevice } from './viewer-data.ts';
 
 if (process.env['JELLYMIND_DATA_DIR']) app.setPath('userData', process.env['JELLYMIND_DATA_DIR']);
 const data = (name: string) => join(app.getPath('userData'), name);
@@ -142,8 +141,10 @@ interface Connected {
   channels: ChannelService;
   /** Opens the index on a JellyMind server, or on this computer. */
   openIndex(server: string | undefined): Index;
+  /** Moves what belongs to the viewer to that server, or back to the files on this computer. */
+  keepOn(server: string | undefined): Promise<void>;
   tryServer(server: string): Promise<void>;
-  playing: Map<string, { itemId: string; duration: number; channel?: OnChannel | undefined }>;
+  playing: Map<string, { itemId: string; duration: number; channel?: OnChannel | undefined; /** The channel could not keep its place. */ lost?: unknown }>;
   /** Missing when the connection comes from the settings files. */
   saved?: (Saved & { remembered: boolean }) | undefined;
   stop(): void;
@@ -185,17 +186,57 @@ function chosenAi(): AppConfig['ai'] {
 /** A key is only ever sent to the address it was given for. */
 const keyFor = (url: string, key: string | undefined) => key ?? (savedAi.read()?.url === url ? savedAi.read()?.key : undefined);
 
+/** How often a JellyMind server is asked what other devices changed. */
+const KEPT_EVERY_MS = 60_000;
+
 async function begin(client: JellyfinClient, username: string, fromEnvironment: boolean, warnings: string[], kept?: Connected['saved']): Promise<void> {
   // Details that are wrong are found out here, while the form is still on the screen.
   const { version, userId } = await client.connect();
   const info = await client.serverInfo();
   setStatus({ phase: 'loading' });
   const who = createHash('sha256').update(`${client.baseUrl} ${userId}`).digest('hex').slice(0, 16);
-  const library = new LibraryService(client, new Overlay(data(`changes-${who}.json`)), new Overlay(data(`not-interested-${who}.json`)), new LocalLists(data(`lists-${who}.json`)), new WatchLater(data(`watch-later-${who}.json`)));
-  await library.load();
+  // Jellyfin itself is only ever asked through the client that checks each request.
+  const other = (server: string) => {
+    if (new URL(server).host === new URL(client.baseUrl).host) throw new Friendly('That is the Jellyfin server. A JellyMind server has an address of its own.');
+    return server;
+  };
+  const signedIn = { token: client.accessToken, userId };
+  const every = Number(process.env['JELLYMIND_CHECK_SECONDS']);
+  const files = onDevice((name) => data(`${name}-${who}.json`));
+  const library = new LibraryService(client, files);
+  const channels = new ChannelService(library, files.channels, async (id, atLeast) => {
+    const { core } = live();
+    return core.view().usable ? core.standouts(id, atLeast) : undefined;
+  }, async (text) => {
+    const { core } = live();
+    return core.view().usable ? titlesFor(core, text) : undefined;
+  });
+  let remote: ServerData | undefined;
+  let stopped = false;
+  const keepOn = async (server: string | undefined) => {
+    remote?.close();
+    const at = server && createHash('sha256').update(other(server)).digest('hex').slice(0, 8);
+    const mine = (remote = server ? new ServerData({ ask: keepAs(server, signedIn), local: files, file: new JsonFile<Copy>(data(`server-${at}-${who}.json`)) }) : undefined);
+    library.use(mine ?? files);
+    channels.use((mine ?? files).channels);
+    // Without an answer the copy from last time is shown.
+    await mine?.refresh().catch(() => {});
+    if (remote !== mine || stopped) return mine?.close();
+    mine?.watch((what) => void (async () => {
+      if (what === 'lists') await library.reloadLists();
+      if (connected?.library === library) send('library-changed');
+    })().catch(() => {}), every > 0 ? every * 1000 : KEPT_EVERY_MS);
+  };
+  const { databaseUrl, serverUrl } = aiSettings();
+  await keepOn(serverUrl ?? chosen.read());
+  try {
+    await library.load();
+  } catch (e) {
+    remote?.close();
+    throw e;
+  }
   const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
 
-  const every = Number(process.env['JELLYMIND_CHECK_SECONDS']);
   const follower = new Follower({
     fingerprint: () => fingerprint(client),
     read: async (titles) => {
@@ -221,8 +262,10 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   });
   const woke = () => follower.changed(true);
   powerMonitor.on('resume', woke);
+  // Coming back to the app is when what another device did should show.
+  const looked = () => remote?.look();
+  app.on('browser-window-focus', looked);
   connected?.stop();
-  const { databaseUrl, serverUrl } = aiSettings();
   let known = 0;
   let next = 0;
   let later: NodeJS.Timeout | undefined;
@@ -245,25 +288,15 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     send('index', view);
     if (view.state === 'ready' || view.state === 'learning') readGenres();
   };
-  // Jellyfin itself is only ever asked through the client that checks each request.
-  const other = (server: string) => {
-    if (new URL(server).host === new URL(client.baseUrl).host) throw new Friendly('That is the Jellyfin server. A JellyMind server has an address of its own.');
-    return server;
+  const tryServer = async (server: string) => {
+    await new RemoteCore(other(server), signedIn).check();
+    await keepAs(server, signedIn)('GET', 'mine');
   };
-  const signedIn = { token: client.accessToken, userId };
-  const tryServer = (server: string) => new RemoteCore(other(server), signedIn).check();
   const openIndex = (server: string | undefined): Index => server ? new RemoteCore(other(server), signedIn, changed) : new CoreHost(join(import.meta.dirname, 'worker.js'), {
     // One index per server and viewer, so it never holds a title this viewer may not see.
     path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai: aiSettings().ai, embeddingsSource: aiSettings().embeddingsSource,
     ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
   }, () => library.indexItems(), changed, () => send('home-changed'));
-  const channels = new ChannelService(library, new ChannelStore(data(`channels-${who}.json`)), async (id, atLeast) => {
-    const { core } = live();
-    return core.view().usable ? core.standouts(id, atLeast) : undefined;
-  }, async (text) => {
-    const { core } = live();
-    return core.view().usable ? titlesFor(core, text) : undefined;
-  });
   const desk = openDesk({
     library, channels, file: new JsonFile(data(`tasks-${who}.json`)), explain: explainTask,
     mind: () => live().core,
@@ -277,8 +310,11 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   const clock = setInterval(() => desk.tick(), 5 * 60_000);
   const first = setTimeout(() => desk.tick(), 60_000);
   connected = {
-    desk, channels, client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, tryServer, playing: new Map(), saved: kept,
+    desk, channels, client, library, media, core: openIndex(serverUrl ?? chosen.read()), openIndex, keepOn, tryServer, playing: new Map(), saved: kept,
     stop: () => {
+      stopped = true;
+      remote?.close();
+      app.off('browser-window-focus', looked);
       follower.close();
       powerMonitor.off('resume', woke);
       clearTimeout(first);
@@ -373,21 +409,7 @@ async function readyToSignIn(o: Options): Promise<JellyfinClient> {
   return client;
 }
 
-const ChannelId = z.union([Id, z.literal('now'), z.string().regex(/^like:[0-9a-f-]{32,36}$/i)]);
-const Among = <T extends z.ZodType>(value: T) => z.array(value.nullable()).max(100).optional();
-const ChannelSchema = z.object({
-  id: Id.optional(), title: z.string().trim().min(1).max(100), seed: z.int().min(0), unwatched: z.boolean().optional(),
-  reach: z.enum(['close', 'normal', 'wide']).optional(), without: z.array(Id).max(2000).optional(),
-}).and(z.union([
-  z.object({ items: z.array(Id).min(1).max(2000), alike: z.boolean().optional(), rules: z.undefined().optional() }),
-  z.object({
-    items: z.undefined().optional(), alike: z.undefined().optional(),
-    rules: z.object({
-      type: z.enum(['Movie', 'Series']).optional(), genres: z.array(z.string().max(200)).max(200).optional(), anyGenre: z.boolean().optional(),
-      decades: Among(z.int()), ratings: Among(z.int()), runtimes: Among(z.custom<number>((v) => RUNTIMES.includes(v as number))),
-    }),
-  }),
-])) satisfies z.ZodType<ChannelDraft, unknown>;
+const ChannelSchema = channelSchema(z.custom<number>((v) => RUNTIMES.includes(v as number))) satisfies z.ZodType<ChannelDraft, unknown>;
 const TaskId = z.uuid();
 const AgentChange = z.object({ name: z.string().trim().max(100).optional(), when: z.enum(['manual', 'daily', 'library']).optional(), auto: z.boolean().optional(), enabled: z.boolean().optional() });
 const Prompt = z.string().trim().max(500);
@@ -503,15 +525,16 @@ const handlers: Handlers = {
     if (!core.view().usable) return undefined;
     return core.home(tasteOf(await library.view(), Date.now()));
   },
-  setHidden: async (id, on) => live().library.setHidden(Id.parse(id), on === true),
+  setHidden: (id, on) => live().library.setHidden(Id.parse(id), on === true),
+  setRating: (id, stars) => live().library.setRating(Id.parse(id), z.int().min(1).max(5).optional().parse(stars)),
   setLater: (id, on, place) => live().library.setLater(Id.parse(id), on === true, z.int().min(0).optional().parse(place)),
   channels: () => live().channels.list(),
-  channel: (id, options) => live().channels.page(ChannelId.parse(id), z.object({ entries: z.int().min(1).max(LINEUP).optional() }).optional().parse(options)?.entries),
+  channel: (id, options) => live().channels.page(ChannelIdSchema.parse(id), z.object({ entries: z.int().min(1).max(LINEUP).optional() }).optional().parse(options)?.entries),
   findChannels: (text) => live().channels.search(Prompt.min(1).parse(text)),
-  saveChannel: async (channel) => {
+  saveChannel: async (channel, options) => {
     const parsed = ChannelSchema.safeParse(channel);
     if (!parsed.success) throw new Friendly('A channel needs a name, and at least one title or rules');
-    return live().channels.save(parsed.data);
+    return live().channels.save(parsed.data, z.object({ shared: z.boolean().optional() }).optional().parse(options)?.shared);
   },
   removeChannel: async (id) => live().channels.remove(Id.parse(id)),
   index: async () => live().core.view(),
@@ -529,6 +552,9 @@ const handlers: Handlers = {
     }
     chosen.write(url.data);
     moveIndex(c, url.data);
+    await c.keepOn(url.data);
+    await c.library.reloadLists();
+    send('library-changed');
   },
   aiServer: async () => {
     const { ai } = aiSettings();
@@ -563,7 +589,7 @@ const handlers: Handlers = {
   },
   play: async (id, options) => {
     const { client, library, media, playing } = live();
-    const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean(), channel: z.object({ id: ChannelId, round: z.int().min(0) }).optional() }).parse(options);
+    const o = z.object({ fromStart: z.boolean().optional(), hevc: z.boolean(), channel: z.object({ id: ChannelIdSchema, round: z.int().min(0) }).optional() }).parse(options);
     const p = await openPlayback(client, library, media, Id.parse(id), { hevc: o.hevc, ...(o.fromStart ? { fromStart: true } : {}) });
     playing.set(p.key, { itemId: p.itemId, duration: p.duration, channel: o.channel });
     return p;
@@ -578,10 +604,12 @@ const handlers: Handlers = {
       media.close(String(key));
     }
     const at = z.number().min(0).parse(position);
-    if (e === 'start' && p.channel) void channels.started(p.channel, p.itemId);
+    if (e === 'start' && p.channel) channels.started(p.channel, p.itemId).catch((lost: unknown) => (p.lost = lost));
     const news = await library.record(p.itemId, at, p.duration, e);
     if (e === 'stop' && p.channel && settle(at, p.duration).played) await channels.finished(p.channel.id, p.itemId);
     if (news || (e === 'stop' && p.channel)) send('library-changed');
+    // No reason to stop a film, so it is said once that is over.
+    if (e === 'stop' && p.lost) throw p.lost;
   },
 };
 

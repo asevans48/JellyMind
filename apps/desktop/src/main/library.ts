@@ -4,9 +4,7 @@ import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import { indexPages, watchable as ofVideos } from '@jellymind/sync';
 import type { Details } from '../api.ts';
 import type { ListChange, Rules } from '@jellymind/agents';
-import { LocalLists } from './local-lists.ts';
-import { Overlay } from './overlay.ts';
-import { WatchLater } from './watch-later.ts';
+import { finishedIn, onDevice, type Marks, type ViewerData } from './viewer-data.ts';
 
 const TICKS = 10_000_000;
 const PAGE = 500;
@@ -18,14 +16,10 @@ const CODECS: Record<string, string> = { mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', 
 
 const artUrl = (id: string, type: string, tag: string) => `jm://art/${id}/${type}/${encodeURIComponent(tag)}`;
 
-/** Reads the library, keeps it in memory, and applies the changes kept on this device. */
+/** Reads the library, keeps it in memory, and applies what JellyMind keeps for the viewer. */
 export class LibraryService {
   readonly #client: JellyfinClient;
-  readonly #overlay: Overlay;
-  /** Not interested. Jellyfin has no place for it, so it always stays on this device. */
-  readonly #hidden: Overlay;
-  readonly #here: LocalLists;
-  readonly #later: WatchLater;
+  #data: ViewerData;
   readonly #items = new Map<string, BaseItemDto>();
   #titles: BaseItemDto[] = [];
   #lists: ListCard[] = [];
@@ -38,18 +32,19 @@ export class LibraryService {
   /** Which episodes a show has, for `episodeCards`. What was watched is not in it. */
   readonly #episodes = new Map<string, { ids: Promise<string[]>; at: number }>();
 
-  constructor(client: JellyfinClient, overlay: Overlay, hidden = new Overlay(), here = new LocalLists(), later = new WatchLater()) {
+  constructor(client: JellyfinClient, data: Partial<ViewerData> = {}) {
     this.#client = client;
-    this.#overlay = overlay;
-    this.#hidden = hidden;
-    this.#here = here;
-    this.#later = later;
+    this.#data = { ...onDevice(), ...data };
+  }
+  /** Moves to what is kept somewhere else. Read the lists again afterwards. */
+  use(data: ViewerData): void {
+    this.#data = data;
   }
   get #local(): boolean {
     return this.#client.mode.readOnly;
   }
   get localChanges(): number {
-    return this.#local ? this.#overlay.all().length : 0;
+    return this.#local ? this.#data.marks.all().length : 0;
   }
 
   #keep(items: BaseItemDto[]): BaseItemDto[] {
@@ -120,9 +115,9 @@ export class LibraryService {
     const playlists = await this.#client.playlists();
     this.#playlistsAvailable = playlists !== undefined;
     // Without the list of them, those JellyMind made can still be read one by one.
-    const made = playlists ? [] : (await this.#client.itemsById([...this.#here.onServer])).filter((p) => p.Type === 'Playlist');
+    const made = playlists ? [] : (await this.#client.itemsById([...this.#data.lists.onServer])).filter((p) => p.Type === 'Playlist');
     for (const p of [...(playlists ?? []), ...made]) if (p.Id) add('playlist', p, (await this.#client.playlistItems(p.Id)) ?? []);
-    const here = this.#here.all();
+    const here = this.#data.lists.all();
     const has = (id: string) => (this.#seen ?? this.#items).has(id);
     const unknown = [...new Set(here.flatMap((l) => l.items))].filter((id) => !has(id));
     for (let i = 0; i < unknown.length; i += 100) this.#keep(await this.#client.itemsById(unknown.slice(i, i + 100), ['Overview', 'Genres']));
@@ -165,14 +160,14 @@ export class LibraryService {
     const added = c.added.map((e) => e.id);
     const removed = c.removed.map((e) => e.id);
     if (c.local) {
-      const list = this.#here.all().find((l) => l.id === c.id);
-      if (c.deleted) this.#here.delete(c.id);
-      else if (c.created) return this.#here.put({ kind: c.kind, title: c.title, items: added });
+      const list = this.#data.lists.all().find((l) => l.id === c.id);
+      if (c.deleted) await this.#data.lists.delete(c.id);
+      else if (c.created) return this.#data.lists.put({ kind: c.kind, title: c.title, items: added });
       else if (list) {
         const items = [...list.items.filter((id) => !removed.includes(id)), ...added.filter((id) => !list.items.includes(id))];
         const place = new Map(c.order?.map((id, i) => [id, i]));
-        this.#here.put({ kind: c.kind, title: c.title, items: c.order ? items.toSorted((a, b) => (place.get(a) ?? Infinity) - (place.get(b) ?? Infinity) || 0) : items }, c.id);
-      } else throw new Error('That list is not on this device any more');
+        await this.#data.lists.put({ kind: c.kind, title: c.title, items: c.order ? items.toSorted((a, b) => (place.get(a) ?? Infinity) - (place.get(b) ?? Infinity) || 0) : items }, c.id);
+      } else throw new Error('That list is not there any more');
       return c.id;
     }
     if (c.kind === 'collection') {
@@ -183,12 +178,12 @@ export class LibraryService {
     }
     if (c.created) {
       const id = await this.#client.createPlaylist(c.title, added);
-      this.#here.knows(id, true);
+      await this.#data.lists.knows(id, true);
       return id;
     }
     if (c.deleted) {
       await this.#client.deletePlaylist(c.id);
-      this.#here.knows(c.id, false);
+      await this.#data.lists.knows(c.id, false);
       return c.id;
     }
     if (removed.length) await this.#client.removeFromPlaylist(c.id, removed);
@@ -214,7 +209,7 @@ export class LibraryService {
         position: (u?.PlaybackPositionTicks ?? 0) / TICKS, played: u?.Played ?? false, favourite: u?.IsFavorite ?? false,
         ...(u?.LastPlayedDate ? { lastPlayed: u.LastPlayedDate } : {}),
       },
-      this.#local && item.Id ? this.#overlay.get(item.Id) : undefined,
+      this.#local && item.Id ? this.#data.marks.get(item.Id) : undefined,
     );
     const id = item.Id ?? '';
     const primary = item.ImageTags?.['Primary'];
@@ -222,6 +217,7 @@ export class LibraryService {
     const episode = item.Type === 'Episode';
     const still = episode && primary ? artUrl(id, 'Primary', primary) : back ? artUrl(id, 'Backdrop', back) : undefined;
     const series = episode && item.SeriesId ? this.#items.get(item.SeriesId) : undefined;
+    const mine = this.#data.ratings.get(id);
     const seriesCard = series ? this.card(series) : undefined;
     return {
       id,
@@ -241,10 +237,11 @@ export class LibraryService {
       seriesTitle: item.SeriesName ?? undefined,
       season: item.ParentIndexNumber ?? undefined,
       episode: item.IndexNumber ?? undefined,
-      // The server's count says nothing about a show marked on this device.
-      unwatched: (this.#local && this.#overlay.get(id)?.played !== undefined ? undefined : u?.UnplayedItemCount) ?? undefined,
-      ...(this.#hidden.get(id)?.hidden ? { hidden: true } : {}),
-      ...(this.#later.has(id) ? { later: true } : {}),
+      // The server's count says nothing about a show marked in JellyMind.
+      unwatched: (this.#local && this.#data.marks.get(id)?.played !== undefined ? undefined : u?.UnplayedItemCount) ?? undefined,
+      ...(this.#data.hidden.get(id)?.hidden ? { hidden: true } : {}),
+      ...(this.#data.later.has(id) ? { later: true } : {}),
+      ...(mine ? { mine } : {}),
     };
   }
 
@@ -295,7 +292,7 @@ export class LibraryService {
       started.push(...this.#keep(await this.#client.resume(lib.id, ['Movie', 'Episode'], 50)));
       if (lib.type !== 'movies') following.push(...this.#keep(await this.#client.nextUp(lib.id, 30)));
     }
-    const touched = this.#local ? this.#overlay.all() : [];
+    const touched = this.#local ? this.#data.marks.all() : [];
     const unknown = touched.map(([id]) => id).filter((id) => !this.#items.has(id));
     if (unknown.length) this.#keep(await this.#client.itemsById(unknown.slice(0, 100), ['Overview', 'Genres']));
     started.push(...touched.flatMap(([id]) => this.#items.get(id) ?? []));
@@ -309,7 +306,7 @@ export class LibraryService {
         if ((next.get(key)?.lastPlayed ?? '') <= (c.lastPlayed ?? '')) next.set(key, c);
       }
     }
-    // Series that move on because of something watched on this device.
+    // Series that move on because of something marked in JellyMind.
     const moved = new Set(touched.flatMap(([, e]) => (e.seriesId && (e.played !== undefined) ? [e.seriesId] : [])));
     for (const item of following) {
       const c = this.card(item);
@@ -318,7 +315,7 @@ export class LibraryService {
     const seen = new Set(touched.flatMap(([, e]) => (e.seriesId && e.played ? [e.seriesId] : [])));
     for (const seriesId of moved) {
       // Cleared as a whole, so there is no last episode to go on from.
-      if (next.has(seriesId) || (this.#overlay.get(seriesId)?.played === false && !seen.has(seriesId))) continue;
+      if (next.has(seriesId) || (this.#data.marks.get(seriesId)?.played === false && !seen.has(seriesId))) continue;
       const c = this.#after((await this.episodes(seriesId)).map((e) => this.card(e)));
       if (c) next.set(seriesId, c);
     }
@@ -331,6 +328,7 @@ export class LibraryService {
       lists: this.#lists,
       later,
       playlistsAvailable: this.#playlistsAvailable,
+      kept: this.#data.kept,
     };
   }
 
@@ -342,7 +340,7 @@ export class LibraryService {
   }
   /** The Watch later queue. Whatever has been watched, here or in another app, is taken off it. */
   async #queue(): Promise<LaterItem[]> {
-    const entries = this.#later.all();
+    const entries = this.#data.later.all();
     const unknown = entries.map((e) => e.id).filter((id) => !this.#items.has(id));
     for (let i = 0; i < unknown.length; i += 100) this.#keep(await this.#client.itemsById(unknown.slice(i, i + 100), ['Overview', 'Genres']));
     const done: string[] = [];
@@ -361,15 +359,16 @@ export class LibraryService {
       if (parts.length) done.push(id);
       return parts.length ? [] : [{ card, ids: [] }];
     }));
-    this.#later.remove(done);
+    // Only tidying up. The next look does it again.
+    if (done.length) await Promise.resolve(this.#data.later.remove(done)).catch(() => {});
     return items.flat();
   }
   async setLater(id: string, on: boolean, place?: number): Promise<void> {
-    if (!on) return this.#later.remove([id]);
+    if (!on) return this.#data.later.remove([id]);
     const card = this.card(await this.item(id));
     const parts = card.type === 'Series' ? await this.#parts(id) : [card];
-    const kept = this.#later.all().find((e) => e.id === id);
-    this.#later.put(kept ?? { id, ...(parts.length && parts.every((c) => c.played) ? { again: [] } : {}) }, place);
+    const kept = this.#data.later.all().find((e) => e.id === id);
+    await this.#data.later.put(kept ?? { id, ...(parts.length && parts.every((c) => c.played) ? { again: [] } : {}) }, place);
   }
 
   /** The episode after the last one watched. Its date is that of the one before it, for ordering. */
@@ -417,8 +416,8 @@ export class LibraryService {
     });
   }
 
-  #store(item: BaseItemDto, change: { position?: number; played?: boolean; favourite?: boolean }): void {
-    if (item.Id) this.#overlay.change(item.Id, { ...change, ...(item.SeriesId ? { seriesId: item.SeriesId } : {}) });
+  async #store(item: BaseItemDto, change: { position?: number; played?: boolean; favourite?: boolean }): Promise<void> {
+    if (item.Id) await this.#data.marks.change(item.Id, { ...change, ...(item.SeriesId ? { seriesId: item.SeriesId } : {}) });
   }
   /** The server leaves out a date that is not set, so the old one goes first. */
   #update(item: BaseItemDto, data: BaseItemDto['UserData']): void {
@@ -427,14 +426,14 @@ export class LibraryService {
 
   async setFavourite(id: string, favourite: boolean): Promise<void> {
     const item = await this.item(id);
-    if (this.#local) this.#store(item, { favourite });
+    if (this.#local) await this.#store(item, { favourite });
     else this.#update(item, await this.#client.setFavourite(id, favourite));
   }
 
   async setPlayed(id: string, played: boolean): Promise<void> {
     const item = await this.item(id);
     await this.#mark(item, id, played);
-    if (played) this.#later.finished(id, item.SeriesId);
+    if (played) await finishedIn(this.#data.later, id, item.SeriesId);
   }
   async #mark(item: BaseItemDto, id: string, played: boolean): Promise<void> {
     if (!this.#local) {
@@ -442,8 +441,8 @@ export class LibraryService {
       if (item.Type === 'Series') await this.episodes(id);
       return;
     }
-    this.#store(item, { played, position: 0 });
-    if (item.Type === 'Series') for (const e of await this.episodes(id)) this.#store(e, { played, position: 0 });
+    const parts = item.Type === 'Series' ? [item, ...(await this.episodes(id))] : [item];
+    await this.#data.marks.changeAll(parts.flatMap((e) => (e.Id ? [[e.Id, { played, position: 0, ...(e.SeriesId ? { seriesId: e.SeriesId } : {}) }] as const] : [])));
   }
 
   /**
@@ -453,12 +452,12 @@ export class LibraryService {
   async clearHistory(ids: readonly string[]): Promise<number> {
     if (this.#local) {
       const cleared = { played: false, position: 0 };
-      const changes: Parameters<Overlay['changeAll']>[0][number][] = [];
+      const changes: Parameters<Marks['changeAll']>[0][number][] = [];
       for (const id of ids) {
         changes.push([id, cleared]);
         if ((await this.item(id)).Type === 'Series') for (const e of await this.episodes(id)) if (e.Id) changes.push([e.Id, { ...cleared, seriesId: id }]);
       }
-      this.#overlay.changeAll(changes);
+      await this.#data.marks.changeAll(changes);
       return ids.length;
     }
     const done = new Set<string>();
@@ -479,14 +478,18 @@ export class LibraryService {
     return done.size;
   }
 
-  setHidden(id: string, hidden: boolean): void {
-    this.#hidden.change(id, { hidden });
+  async setHidden(id: string, hidden: boolean): Promise<void> {
+    await this.#data.hidden.change(id, { hidden });
+  }
+  /** Stars, 1 to 5, or none. Jellyfin is not told: its own ratings are for everyone. */
+  async setRating(id: string, stars: number | undefined): Promise<void> {
+    await this.#data.ratings.set(id, stars);
   }
 
   /** Take a title off Finish watching without marking it watched. */
   async clearPosition(id: string): Promise<void> {
     const item = await this.item(id);
-    if (this.#local) this.#store(item, { position: 0 });
+    if (this.#local) await this.#store(item, { position: 0 });
     else this.#update(item, await this.#client.setPlayed(id, false));
   }
 
@@ -494,11 +497,11 @@ export class LibraryService {
   async record(id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<boolean> {
     const item = await this.item(id);
     await this.#report(item, id, position, duration, event);
-    return event === 'stop' && !!settle(position, duration).played && this.#later.finished(id, item.SeriesId);
+    return event === 'stop' && !!settle(position, duration).played && finishedIn(this.#data.later, id, item.SeriesId);
   }
   async #report(item: BaseItemDto, id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<void> {
     if (this.#local) {
-      if (event !== 'start') this.#store(item, settle(position, duration));
+      if (event !== 'start') await this.#store(item, settle(position, duration));
       return;
     }
     const info = { ItemId: id, MediaSourceId: item.MediaSources?.[0]?.Id ?? id, PositionTicks: Math.round(position * TICKS) };
@@ -510,7 +513,7 @@ export class LibraryService {
     }
   }
 
-  clearLocalChanges(): void {
-    this.#overlay.clear();
+  async clearLocalChanges(): Promise<void> {
+    await this.#data.marks.clear();
   }
 }

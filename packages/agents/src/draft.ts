@@ -75,7 +75,7 @@ export class Draft {
   #why(l: Working): string | undefined {
     if (l.created || l.local) return undefined;
     if (l.smart) return `“${l.title}” is filled by rules on your server, which would undo any change`;
-    if (this.#rules.readOnly) return `“${l.title}” is on your server, and read-only mode is on. You can make a new ${l.kind} from it, which stays on this device`;
+    if (this.#rules.readOnly) return `“${l.title}” is on your server, and read-only mode is on. You can make a new ${l.kind} from it, which JellyMind keeps`;
     return undefined;
   }
   #open(id: string): Working {

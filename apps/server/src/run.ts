@@ -10,6 +10,7 @@ import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
 import { connect, PostgresStore } from '@jellymind/store-postgres';
 import { indexPages, readCollections, visibleIds } from '@jellymind/sync';
 import { createApi } from './api.ts';
+import { Keeper } from './keeper.ts';
 import { Viewers, type Lookup } from './viewers.ts';
 
 export interface RunOptions {
@@ -44,11 +45,11 @@ const lookupIn = (config: AppConfig): Lookup => async (token, user) => {
     new JellyfinClient({ url: config.jellyfin.url, apiKey: token, ...(userId ? { userId } : {}), readOnly: true, allowTranscode: false, allowSignIn: false }, identity);
   try {
     // A user's token speaks for that user alone, whatever they ask. An API key has no user, so it has to say.
-    const userId = (await as().tokenUser()) ?? user;
-    if (!userId) return undefined;
-    const client = as(userId);
+    const who = await as().tokenUser(user);
+    if (!who) return undefined;
+    const client = as(who.id);
     await client.connect();
-    return { userId, visible: await visibleIds(client) };
+    return { userId: who.id, administrator: who.administrator, visible: await visibleIds(client) };
   } catch (e) {
     const status = (e as { response?: { status?: number } }).response?.status;
     if (status === 400 || status === 401 || status === 403 || status === 404) return undefined;
@@ -63,6 +64,8 @@ export async function run(options: RunOptions): Promise<Running> {
   // It has no reason to change anything on Jellyfin, so it cannot, whatever the settings say.
   const client = new JellyfinClient({ ...config.jellyfin, readOnly: true, allowTranscode: false, allowSignIn: false }, identity);
   await client.connect();
+  const { Id: source } = await client.serverInfo();
+  if (!source) throw new Error('The Jellyfin server did not say which one it is');
   const store = options.store ?? (await openStore(options));
   const embedders = await embeddersFor(config, options.builtIn);
   const ai = config.ai && new OpenAiCompatibleProvider(config.ai);
@@ -104,7 +107,7 @@ export async function run(options: RunOptions): Promise<Running> {
     },
   });
 
-  const server = createApi(() => core, viewers);
+  const server = createApi(() => core, viewers, new Keeper(store.viewers, source));
   await new Promise<void>((ok, no) => server.once('error', no).listen(options.port, options.host, ok));
   const { port } = server.address() as AddressInfo;
   return {

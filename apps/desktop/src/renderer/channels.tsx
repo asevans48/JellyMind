@@ -5,7 +5,7 @@ import { api, message } from './bridge.ts';
 import { Bar, Collage, Grid, IconButton, Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { decadeLabel, EpisodeRow, FilterGroup, Heading, KINDS, Option, RangeGroups, ratingLabel, runtimeLabel, Segmented, titlesOf, toggled, type Kind } from './pages.tsx';
-import { useStore } from './store.tsx';
+import { keptIn, useStore } from './store.tsx';
 
 const kindOf = (c: ChannelCard) => (c.automatic ? 'Made for you' : c.channel.rules ? 'From rules' : c.channel.alike ? 'Fills itself' : 'Only chosen titles');
 const at = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -34,7 +34,7 @@ function ChannelTile({ card }: { card: ChannelCard }) {
   return (
     <button type="button" className="tile" onClick={() => go({ name: 'channel', id: card.channel.id })}>
       <Collage art={card.art} />
-      {!card.automatic && <span className="pill tag">{kindOf(card)}</span>}
+      {!card.automatic && <span className="pill tag">{card.shared ? 'Shared' : kindOf(card)}</span>}
       <span className="tile-text"><strong>{card.automatic && <Spark />}{card.channel.title}</strong><span className="meta">{titlesOf(card.count)}</span></span>
     </button>
   );
@@ -70,7 +70,7 @@ function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Pag
       <div role="rowheader" className="guide-name">
         <button type="button" aria-label={`Open ${channel.title}`} onClick={() => go({ name: 'channel', id: channel.id })}>
           <strong>{card.automatic && <Spark />}{channel.title}</strong>
-          <span className="meta">{card.current ? (page?.lineup[0]?.position ? 'Watching' : 'Watched last') : titlesOf(card.count)}</span>
+          <span className="meta">{card.current ? (page?.lineup[0]?.position ? 'Watching' : 'Watched last') : titlesOf(card.count)}{card.shared && ' · Shared'}</span>
         </button>
       </div>
       <div role="presentation" className="guide-line">
@@ -192,7 +192,8 @@ export function Channels() {
   }, [library, parts, toast]);
   const begin = (what: { items: string[]; alike: true } | { rules: ChannelRules }) => go({ name: 'edit-channel', draft: { title: '', seed: newSeed(), ...what } });
   const automatic = all?.filter((c) => c.automatic) ?? [];
-  const own = all?.filter((c) => !c.automatic) ?? [];
+  const own = all?.filter((c) => !c.automatic && !c.shared) ?? [];
+  const shared = all?.filter((c) => c.shared) ?? [];
   const shown = all?.length ? (view ?? 'guide') : 'channels';
   return (
     <main className="page">
@@ -209,11 +210,14 @@ export function Channels() {
             <section aria-label="For you"><h2>For you</h2><p className="meta count">From what you are watching. They change as you watch.</p><div className="tiles">{automatic.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div></section>
           )}
           <section className={automatic.length ? 'band' : ''} aria-label="Your channels">
-            <h2>Your channels</h2><p className="meta count">Kept on this device</p>
+            <h2>Your channels</h2><p className="meta count">Kept {keptIn(library)}{library.kept === 'server' && '. Only you see them'}</p>
             {!all ? <p className="meta" role="status">Loading…</p>
               : own.length ? <div className="tiles">{own.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div>
               : <p className="empty">You have no channels yet. Choose a show or movie to start from, or set rules, and the channel fills itself.</p>}
           </section>
+          {shared.length > 0 && (
+            <section className="band" aria-label="Shared channels"><h2>Shared channels</h2><p className="meta count">For everyone on your JellyMind server. You have your own place on each.</p><div className="tiles">{shared.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div></section>
+          )}
         </>
       )}
     </main>
@@ -310,7 +314,7 @@ export function ChannelPage({ id }: { id: string }) {
       <header className="list-head">
         <Collage art={page.art} />
         <div>
-          <p className="meta">{page.automatic && <Spark />}{kindOf(page)}</p>
+          <p className="meta">{page.automatic && <Spark />}{facts(page.shared && 'Shared', kindOf(page))}</p>
           <h1>{channel.title}</h1>
           <p className="meta">{facts(titlesOf(page.count), channel.unwatched && 'Only what you have not watched')}</p>
           {channel.rules && <p className="meta">{wordsFor(channel.rules)}</p>}
@@ -322,15 +326,15 @@ export function ChannelPage({ id }: { id: string }) {
                 go({ name: 'channel', id: kept }, true);
                 toast(`${channel.title} added to your channels`);
               })}><Icon name="plus" size={18} />Keep this channel</button>
-            ) : (
+            ) : !page.locked && (
               <>
-                <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: channel })}>Edit</button>
+                <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: channel, shared: page.shared ?? false })}>Edit</button>
                 <button type="button" className="secondary" disabled={lineup.length < 2} onClick={() => save({ ...channel, seed: newSeed() }, () => setChanged(changed + 1))}><Icon name="shuffle" size={18} />Shuffle again</button>
                 <button type="button" className="secondary" onClick={() => void remove(channel)}>Delete</button>
               </>
             )}
           </div>
-          <p className="meta">{page.reason ?? 'Kept on this device'}</p>
+          <p className="meta">{page.reason ?? (page.shared ? 'For everyone on your JellyMind server. Your place on it is your own.' : `Kept ${keptIn(library)}`)}</p>
         </div>
       </header>
       {lineup.length ? (
@@ -340,26 +344,27 @@ export function ChannelPage({ id }: { id: string }) {
             {scheduleOf(lineup, now).slice(0, UP_NEXT).map(({ entry: c, start: from, end }, i) => (
               <EpisodeRow key={`${c.round}-${c.id}`} card={c} number={i + 1} next={false} onPlay={() => start(page, i)}
                 line={facts(span(from, end), ...(c.type === 'Episode' ? [c.seriesTitle, episodeCode(c)] : [c.year, c.genres[0]]), runtime(c.duration))}>
-                {!page.automatic && <IconButton icon="close" label="Not on this channel" onClick={() => takeOff(titleOf(c), c.seriesTitle ?? c.title)} />}
+                {!page.automatic && !page.locked && <IconButton icon="close" label="Not on this channel" onClick={() => takeOff(titleOf(c), c.seriesTitle ?? c.title)} />}
               </EpisodeRow>
             ))}
           </ol>
           <p className="meta count">{lineup.length <= UP_NEXT ? 'After that you have seen everything on this channel.' : channel.unwatched ? 'The channel carries on after these, until you have watched everything on it.' : 'The channel carries on after these, and never ends.'}</p>
         </section>
       ) : <p className="empty">{nothingOn(page)}</p>}
-      {page.titles.length > 0 && <OnIt titles={page.titles} off={page.automatic ? undefined : takeOff} />}
+      {page.titles.length > 0 && <OnIt titles={page.titles} off={page.automatic || page.locked ? undefined : takeOff} />}
     </main>
   );
 }
 
 const REACH: [Reach, string][] = [['close', 'Close'], ['normal', 'Normal'], ['wide', 'Wide']];
 /** What was being made on each page, so that it is still there on the way back from a title. */
-const unsaved = new WeakMap<ChannelDraft, ChannelDraft>();
-export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
+const unsaved = new WeakMap<ChannelDraft, { c: ChannelDraft; shared: boolean }>();
+export function ChannelEditor({ draft, wasShared }: { draft: ChannelDraft; wasShared: boolean }) {
   const { library, back, go, toast } = useStore();
-  const [c, setC] = useState(() => unsaved.get(draft) ?? draft);
+  const [c, setC] = useState(() => unsaved.get(draft)?.c ?? draft);
+  const [shared, setShared] = useState(() => unsaved.get(draft)?.shared ?? wasShared);
   const [busy, setBusy] = useState(false);
-  useEffect(() => void unsaved.set(draft, c), [draft, c]);
+  useEffect(() => void unsaved.set(draft, { c, shared }), [draft, c, shared]);
   const on = useMemo(() => channelTitles(library.titles, c), [library, c]);
   // What it starts from is shown as chosen even when it was taken off.
   const seeds = useMemo(() => (c.items ? channelTitles(library.titles, { items: c.items }) : []), [library, c.items]);
@@ -369,7 +374,7 @@ export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
   const save = () => {
     if (!ready) return;
     setBusy(true);
-    api.saveChannel(c).then((id) => {
+    api.saveChannel(c, library.kept === 'server' ? { shared } : undefined).then((id) => {
       unsaved.delete(draft);
       if (draft.id) back();
       else go({ name: 'channel', id }, true);
@@ -389,6 +394,7 @@ export function ChannelEditor({ draft }: { draft: ChannelDraft }) {
         <input type="text" className="field" aria-label="Channel name" placeholder="Name of the channel" maxLength={100} autoFocus={!draft.id} value={c.title} onChange={(e) => setC({ ...c, title: e.target.value })} spellCheck={false} />
         {c.items && <label className="switch"><input type="checkbox" role="switch" checked={!!c.alike} onChange={(e) => setC({ ...c, alike: e.target.checked })} /><span>Add titles like these</span></label>}
         <label className="switch"><input type="checkbox" role="switch" checked={!!c.unwatched} onChange={(e) => setC({ ...c, unwatched: e.target.checked })} /><span>Only what I have not watched</span></label>
+        {library.kept === 'server' && <label className="switch"><input type="checkbox" role="switch" checked={shared} onChange={(e) => setShared(e.target.checked)} /><span>For everyone</span></label>}
         {c.alike && (
           <div className="reach">
             <span>How close</span><Segmented<Reach> label="How close" options={REACH} value={c.reach ?? 'normal'} onChange={(reach) => setC({ ...c, reach })} />

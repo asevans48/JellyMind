@@ -37,6 +37,22 @@ export const LaterButton = ({ card, small = false }: { card: Card; small?: boole
   );
 };
 
+const STARS = [1, 2, 3, 4, 5];
+/** The viewer's own rating. Pressing the star that is set takes it away. */
+export const Rating = ({ card }: { card: Card }) => {
+  const { rate } = useStore();
+  return (
+    <div className="rating" role="group" aria-label="Your rating">
+      <span className="meta">{card.mine ? 'Your rating' : 'Rate it'}</span>
+      {STARS.map((n) => {
+        const on = n <= (card.mine ?? 0);
+        const label = n === card.mine ? 'Take your rating away' : `${n} ${n === 1 ? 'star' : 'stars'}`;
+        return <button type="button" key={n} className={on ? 'on' : ''} aria-label={label} title={label} aria-pressed={n === card.mine} onClick={() => rate(card, n === card.mine ? undefined : n)}><Icon name="star" fill={on} size={22} /></button>;
+      })}
+    </div>
+  );
+};
+
 export const Bar = ({ value }: { value: number }) =>
   value > 0 ? <span className="bar"><span style={{ width: `${Math.round(value * 100)}%` }} /></span> : null;
 

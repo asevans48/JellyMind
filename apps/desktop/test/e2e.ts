@@ -1081,6 +1081,48 @@ try {
   }
   if (part === 'remote' || part === 'all') {
     if (part === 'remote') await connectReadOnly();
+    const movie = async (name: string) => {
+      await tab('Movies');
+      await page.locator('.grid .card-main', { hasText: name }).first().click();
+      await page.getByRole('heading', { level: 1, name, exact: true }).waitFor();
+    };
+    const rated = (stars: number) => page.locator('.rating button.on').nth(stars - 1).and(page.getByLabel('Take your rating away')).waitFor();
+    /** Another device: an app of its own, with this server from the start. */
+    const onAnother = async (user: string, f: () => Promise<void>) => {
+      const here = { app, page, problems };
+      ({ app, page, problems } = await launch({ JELLYMIND_SERVER_URL: 'http://127.0.0.1:18765' }));
+      try {
+        await page.getByLabel('Server address').fill(mock.url);
+        await page.getByRole('switch').click();
+        await page.getByLabel('Username').fill(user);
+        await page.getByLabel('Password').fill(user);
+        await button('Sign in').click();
+        await page.locator('.nav-tabs').waitFor();
+        await f();
+        all.push(...problems);
+      } catch (e) {
+        if (shots) await page.screenshot({ path: join(shots, 'failure-elsewhere.png') });
+        throw e;
+      } finally {
+        await app.close();
+        ({ app, page, problems } = here);
+      }
+    };
+    await step('a rating is kept on this device, and taken away again', async () => {
+      await movie('Low Tide');
+      await button('2 stars').click();
+      await rated(2);
+      await movie('Cold Pier');
+      await button('3 stars').click();
+      await rated(3);
+      await button('Take your rating away').click();
+      await page.getByText('Rate it', { exact: true }).waitFor();
+      await tab('Channels');
+      await button('New channel from shows').click();
+      await page.getByLabel('Channel name').waitFor();
+      assert.equal(await page.getByRole('switch', { name: 'For everyone' }).count(), 0, 'there is nobody to share with');
+      await button('Cancel').click();
+    });
     // The server as it is really started, reading the same Jellyfin.
     const server = spawn(process.execPath, [join(import.meta.dirname, '../../server/src/main.ts')], {
       env: {
@@ -1115,9 +1157,94 @@ try {
         await tab('Home');
         await page.getByRole('region', { name: 'Top picks for you' }).waitFor({ timeout: 15_000 });
       });
+      let made = '';
+      await step('what this device kept is taken over, and ratings, the queue and channels are kept there', async () => {
+        await movie('Low Tide');
+        await rated(2);
+        await movie('Night Ferry');
+        await button('4 stars').click();
+        await rated(4);
+        await shot('rating');
+        await page.locator('.hero').getByRole('button', { name: 'Watch later', exact: true }).click();
+        await page.locator('.hero').getByRole('button', { name: 'Remove from Watch later', exact: true }).waitFor();
+        await tab('Channels');
+        await button('New channel from shows').click();
+        await page.getByLabel('Channel name').fill('Evening for all');
+        await page.getByRole('radio', { name: 'Movies' }).click();
+        for (const name of ['Night Ferry', 'Kite Season']) await page.locator('.grid .card-main', { hasText: name }).click();
+        await page.getByRole('switch', { name: 'Add titles like these' }).click();
+        await page.getByText('For everyone', { exact: true }).click();
+        await shot('for-everyone');
+        await button('Save channel').click();
+        await page.getByRole('heading', { level: 1, name: 'Evening for all' }).waitFor();
+        await page.getByText('For everyone on your JellyMind server').waitFor();
+        await button('Edit').waitFor();
+        await shot('shared-channel-own');
+        made = 'Evening for all';
+      });
+      await step('the same viewer sees them on another device, and what is changed there comes back', async () => {
+        await onAnother('demo', async () => {
+          await movie('Night Ferry');
+          await rated(4);
+          await page.locator('.hero').getByRole('button', { name: 'Remove from Watch later', exact: true }).waitFor();
+          await movie('Low Tide');
+          await rated(2);
+          await tab('Channels');
+          await page.getByRole('row', { name: made }).getByText('Shared').waitFor();
+          await shot('shared-guide');
+          await button(`Open ${made}`).click();
+          await button('Edit').click();
+          assert(await page.getByRole('switch', { name: 'For everyone' }).isChecked());
+          await page.getByLabel('Channel name').fill('Evening together');
+          await button('Save channel').click();
+          await page.getByRole('heading', { level: 1, name: 'Evening together' }).waitFor();
+          made = 'Evening together';
+          await movie('Night Ferry');
+          await button('5 stars').click();
+          await rated(5);
+        });
+        await tab('Channels');
+        // As when somebody comes back to the app.
+        await app.evaluate(({ app: main }) => main.emit('browser-window-focus'));
+        await button(`Open ${made}`).waitFor();
+        await movie('Night Ferry');
+        await rated(5);
+      });
+      await step('another viewer sees the channel, without what they may not see or change', async () => {
+        await onAnother('child', async () => {
+          await tab('Channels');
+          await page.getByRole('row', { name: made }).getByText('Shared').waitFor();
+          await button(`Open ${made}`).click();
+          await page.getByRole('region', { name: 'On this channel' }).getByRole('button', { name: 'Kite Season', exact: true }).waitFor();
+          assert.equal(await page.getByText('Night Ferry').count(), 0, 'a hidden title showed');
+          await button('Play').waitFor();
+          for (const name of ['Edit', 'Shuffle again', 'Delete']) assert.equal(await button(name).count(), 0, `${name} was offered`);
+          assert.equal(await page.getByRole('button', { name: /^Not on this channel/ }).count(), 0);
+          await shot('shared-channel-other');
+          const answer = await page.evaluate((title) => {
+            type Raw = { channels(): Promise<{ ok: { channel: { title: string } }[] }>; saveChannel(c: unknown): Promise<{ problem?: string }> };
+            const raw = (globalThis as unknown as { jellymind: Raw }).jellymind;
+            return raw.channels().then(({ ok }) => raw.saveChannel({ ...ok.find((c) => c.channel.title === title)?.channel, title: 'Taken' }));
+          }, made);
+          assert.match(answer.problem ?? '', /Only whoever made this channel/);
+          await movie('Kite Season');
+          await page.getByText('Rate it', { exact: true }).waitFor();
+          await tab('My list');
+          await page.getByRole('radio', { name: 'Watch later 0' }).waitFor();
+        });
+      });
       await step('says so when that server stops, and moves back to this computer', async () => {
         server.kill('SIGTERM');
         assert.equal(await stopped, 0, said);
+        // What was fetched last still shows, and a change that could not be kept does not.
+        await movie('Night Ferry');
+        await rated(5);
+        await button('1 star').click();
+        await page.locator('.toast', { hasText: 'The JellyMind server could not be reached, so that was not saved' }).waitFor();
+        await shot('not-saved');
+        await rated(5);
+        await tab('Channels');
+        await button(`Open ${made}`).waitFor();
         // By name, from what the app already has.
         await page.getByLabel('Search', { exact: true }).fill('night ferry');
         await page.locator('.grid .card-text strong', { hasText: 'Night Ferry' }).waitFor();
@@ -1125,6 +1252,15 @@ try {
         await button('Use this computer instead').click();
         await button('Use a JellyMind server').waitFor();
         await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
+        // The files of this device are as they were.
+        await movie('Night Ferry');
+        await page.getByText('Rate it', { exact: true }).waitFor();
+        await movie('Low Tide');
+        await rated(2);
+        await tab('Channels');
+        await page.getByRole('heading', { level: 1, name: 'Channels' }).waitFor();
+        assert.equal(await button(`Open ${made}`).count(), 0);
+        await button('Settings').click();
       });
       await step('an AI server is chosen in Settings, and its key stays out of sight', async () => {
         const asked: { route: string; key: string; genres: boolean; probe: boolean }[] = [];

@@ -1,4 +1,4 @@
-/** Watched state kept on this device while the server is read-only. */
+/** Watched state that JellyMind keeps while Jellyfin is read-only. */
 export interface OverlayEntry {
   position?: number;
   played?: boolean;

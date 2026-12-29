@@ -219,14 +219,20 @@ export class JellyfinClient {
     return { version, userId: this.#userId };
   }
 
-  /** The user behind the token. Undefined for an API key, which has none. Fails when the token is not valid. */
-  async tokenUser(): Promise<string | undefined> {
+  /**
+   * The user behind the token, as the server says. An API key has none, so then it is `named`, if there is such a
+   * user. Undefined without either. Fails when the token is not valid.
+   */
+  async tokenUser(named?: string): Promise<{ id: string; administrator: boolean } | undefined> {
+    type User = { Id?: string; Policy?: { IsAdministrator?: boolean } };
+    const of = (u: User | undefined) => (u?.Id ? { id: u.Id, administrator: u.Policy?.IsAdministrator === true } : undefined);
     try {
-      return (await this.#get<{ Id?: string }>('/Users/Me')).Id;
+      return of(await this.#get<User>('/Users/Me'));
     } catch (e) {
-      if (axios.isAxiosError(e) && e.response?.status === 400) return undefined;
-      throw e;
+      if (!axios.isAxiosError(e) || e.response?.status !== 400) throw e;
     }
+    const wanted = named?.replaceAll('-', '').toLowerCase();
+    return wanted ? of((await this.#get<User[]>('/Users')).find((u) => u.Id?.replaceAll('-', '').toLowerCase() === wanted)) : undefined;
   }
 
   async libraries(): Promise<Library[]> {

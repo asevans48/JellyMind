@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 
 export interface Viewer {
   userId: string;
+  /** On the media server, as it says itself. */
+  administrator: boolean;
   /** Every id this viewer may see. Nothing else is ever sent to them. */
   visible: ReadonlySet<string>;
 }

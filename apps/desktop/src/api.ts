@@ -116,6 +116,10 @@ export interface ChannelCard {
   reason?: string;
   /** The one watched last. */
   current?: boolean;
+  /** For everyone on the JellyMind server. */
+  shared?: boolean;
+  /** Made by another viewer, who alone may change it, or an administrator. */
+  locked?: boolean;
 }
 /** Where an entry stands: which channel, and which time round. */
 export interface OnChannel { id: string; round: number }
@@ -165,6 +169,8 @@ export interface Api {
   /** Undefined until the library has been learned. */
   home(): Promise<HomeParts | undefined>;
   setHidden(id: string, on: boolean): Promise<void>;
+  /** Stars, 1 to 5. Without them the rating is taken away. */
+  setRating(id: string, stars?: number): Promise<void>;
   /** Puts a title in the Watch later queue, at the end unless told where, or takes it off. */
   setLater(id: string, on: boolean, place?: number): Promise<void>;
   channels(): Promise<ChannelCard[]>;
@@ -172,8 +178,8 @@ export interface Api {
   findChannels(text: string): Promise<ChannelSearch>;
   /** Undefined when it is not there any more. With `entries` no more of what plays than that. */
   channel(id: string, options?: { entries?: number }): Promise<ChannelPage | undefined>;
-  /** Changes the channel with that id, or makes one, and answers its id. */
-  saveChannel(channel: ChannelDraft): Promise<string>;
+  /** Changes the channel with that id, or makes one, and answers its id. `shared` is for everyone; without it that stays as it is. */
+  saveChannel(channel: ChannelDraft, options?: { shared?: boolean }): Promise<string>;
   removeChannel(id: string): Promise<void>;
   index(): Promise<IndexView>;
   /** Moves to the index on a JellyMind server, or back to this computer's without an address. */
@@ -211,6 +217,6 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setRating', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

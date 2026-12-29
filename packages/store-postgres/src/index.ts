@@ -1,6 +1,7 @@
 import type { Filter, Hit, IndexItem, ItemType, SearchStore, StoredItem } from '@jellymind/store';
 import pg from 'pg';
 import { createPlaces, PostgresPlaces } from './places.ts';
+import { createViewerTables, PostgresViewers } from './viewers.ts';
 
 type Row = Record<string, unknown>;
 export type Run = (sql: string, values?: unknown[]) => Promise<Row[]>;
@@ -56,16 +57,18 @@ function record({ item: i, hash, text }: StoredItem): Row {
     genres: i.genres.map((g) => g.toLowerCase()), people: i.people.join('\n').toLowerCase(), source: text, hash, item: i,
   };
 }
-const json = (value: unknown) => JSON.stringify(value, (_, v: unknown) => (typeof v === 'string' ? clean(v) : v));
+export const json = (value: unknown) => JSON.stringify(value, (_, v: unknown) => (typeof v === 'string' ? clean(v) : v));
 
 /** Any Postgres with the pgvector extension. Everything is kept in one schema of its own. */
 export class PostgresStore implements SearchStore {
   readonly #db: Database;
   readonly #s: string;
   readonly places: PostgresPlaces;
+  readonly viewers: PostgresViewers;
 
   private constructor(db: Database, schema: string, placeMs?: number) {
     this.places = new PostgresPlaces(db, schema, placeMs);
+    this.viewers = new PostgresViewers(db, schema);
     this.#db = db;
     this.#s = schema;
   }
@@ -85,6 +88,7 @@ export class PostgresStore implements SearchStore {
           fingerprint text, id text REFERENCES ${schema}.items ON DELETE CASCADE, v vector NOT NULL, PRIMARY KEY (fingerprint, id))`);
         await run(`CREATE TABLE IF NOT EXISTS ${schema}.state (key text PRIMARY KEY, value text NOT NULL)`);
         await createPlaces(run, schema);
+        await createViewerTables(run, schema);
       });
     } catch (e) {
       await db.close().catch(() => {});

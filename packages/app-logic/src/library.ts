@@ -182,7 +182,7 @@ export function queueFrom(later: readonly LaterItem[], id?: string): { id: strin
 export function topGenres(titles: readonly Card[]): string[] {
   const weight = new Map<string, number>();
   for (const c of titles) {
-    const w = (c.favourite ? 3 : 0) + (c.played ? 2 : 0) + (c.position ? 1 : 0);
+    const w = c.mine && c.mine < 3 ? 0 : (c.favourite ? 3 : 0) + (c.played ? 2 : 0) + (c.position ? 1 : 0) + (c.mine ? c.mine - 3 : 0);
     if (w) for (const g of c.genres) weight.set(g, (weight.get(g) ?? 0) + w);
   }
   return [...weight].toSorted((a, b) => b[1] - a[1]).map(([g]) => g);
@@ -204,7 +204,7 @@ export function homeRows(library: Library, now: number, parts: HomeParts = NOTHI
   const taste = (c: Card) => {
     const fit = parts.fit[c.id];
     if (fit !== undefined) return fit * 10 + (c.rating ?? 5) * 0.3;
-    return (c.rating ?? 5) + favourites.slice(0, 3).filter((g) => c.genres.includes(g)).length * 0.7 + (c.favourite ? 2 : 0);
+    return (c.rating ?? 5) + favourites.slice(0, 3).filter((g) => c.genres.includes(g)).length * 0.7 + (c.favourite ? 2 : 0) + (c.mine ? c.mine - 3 : 0);
   };
   const best = unwatched.toSorted((a, b) => taste(b) - taste(a));
   const picks = fresh(cardsOf(parts.picks.map((p) => p.id)));

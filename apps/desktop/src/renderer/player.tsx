@@ -51,7 +51,7 @@ export function Player({ request, close, hears, more }: { request: PlayRequest; 
 }
 
 function Screen({ p, request, close, hears, more }: { p: Playback; request: PlayRequest; close(): void; hears: boolean; more: More }) {
-  const { play } = useStore();
+  const { play, toast } = useStore();
   const video = useRef<HTMLVideoElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [run, setRun] = useState<Run>({ n: 1, from: p.startAt, direct: p.direct, audio: 0, subtitle: undefined });
@@ -115,7 +115,7 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
     return () => {
       clearInterval(timer);
       clearTimeout(pending.current);
-      void api.progress(p.key, position.current, 'stop').catch(() => {});
+      void api.progress(p.key, position.current, 'stop').catch((e: unknown) => toast(message(e)));
     };
   }, [p.key, p.startAt]);
 

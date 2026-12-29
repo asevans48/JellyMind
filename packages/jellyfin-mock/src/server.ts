@@ -5,7 +5,7 @@ import { SPEC_VERSION } from '@jellymind/jellyfin/spec';
 import { createReadStream, statSync } from 'node:fs';
 import { artwork } from './artwork.ts';
 import {
-  COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, CHILD_USER_ID, RESTRICTED, SHOWS_LIBRARY, USER_ID,
+  COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, CHILD_USER_ID, OTHER_USER_ID, RESTRICTED, SHOWS_LIBRARY, USER_ID,
   type MockItem, type MockList, type UserData,
 } from './library.ts';
 import { checkRequest, checkResponse, matchOperation } from './validate.ts';
@@ -14,6 +14,8 @@ export const MOCK_PRODUCT = 'JellyMind Mock Jellyfin';
 export const MOCK_USER = { username: 'demo', password: 'demo' };
 /** May not see the titles in RESTRICTED. */
 export const MOCK_CHILD = { username: 'child', password: 'child' };
+/** Sees everything, like the first one. */
+export const MOCK_OTHER = { username: 'other', password: 'other' };
 /** Accepted like an API key made by hand, for tests that do not sign in. */
 export const MOCK_API_KEY = 'mock-api-key';
 
@@ -59,12 +61,15 @@ const PUBLIC = new Set([
   'POST /QuickConnect/Initiate', 'GET /QuickConnect/Connect', 'GET /Items/{itemId}/Images/{imageType}', 'POST /Users/AuthenticateWithQuickConnect',
 ]);
 
+const USERS = new Map([[USER_ID, MOCK_USER], [CHILD_USER_ID, MOCK_CHILD], [OTHER_USER_ID, MOCK_OTHER]]);
 const sees = (user: string | undefined, i: MockItem) => user !== CHILD_USER_ID || !RESTRICTED.has(i.SeriesId ?? i.Id);
 
 /** Stands in for Jellyfin wherever JellyMind writes. State lives in memory and starts empty. */
 export class MockJellyfin {
   /** Can be changed, as on a real server. It does not tell anyone. */
   readonly titles: MockItem[] = structuredClone([...LIBRARY]);
+  /** Ids of users. Can be changed, as on a real server. */
+  readonly administrators = new Set<string>();
   /** Every request that reached a route, in order. */
   readonly requests: RecordedRequest[] = [];
   /** To the user behind it. An API key has none. */
@@ -273,7 +278,7 @@ export class MockJellyfin {
     return { status: 200, body: { User: this.#user(id), AccessToken: token, ServerId: 'mock' } };
   }
   #user(id = USER_ID) {
-    return { Name: id === USER_ID ? MOCK_USER.username : MOCK_CHILD.username, Id: id, HasPassword: true };
+    return { Name: USERS.get(id)?.username, Id: id, HasPassword: true, Policy: { IsAdministrator: this.administrators.has(id), AuthenticationProviderId: 'mock', PasswordResetProviderId: 'mock' } };
   }
 
   /** Apply a playback position the way Jellyfin's resume rules do. */
@@ -314,7 +319,7 @@ export class MockJellyfin {
         Id: 'mock', StartupWizardCompleted: true,
       },
     }),
-    'GET /Users': () => ({ status: 200, body: [this.#user(), this.#user(CHILD_USER_ID)] }),
+    'GET /Users': () => ({ status: 200, body: [...USERS.keys()].map((id) => this.#user(id)) }),
     'GET /Users/Me': ({ tokenUser }) => (tokenUser ? { status: 200, body: this.#user(tokenUser) } : { status: 400 }),
     'GET /Library/VirtualFolders': () => ({
       status: 200,
@@ -423,10 +428,10 @@ export class MockJellyfin {
         },
       };
     },
-    'POST /Users/AuthenticateByName': ({ body }) =>
-      body['Username'] === MOCK_USER.username && body['Pw'] === MOCK_USER.password
-        ? this.#signedIn()
-        : body['Username'] === MOCK_CHILD.username && body['Pw'] === MOCK_CHILD.password ? this.#signedIn(CHILD_USER_ID) : { status: 401 },
+    'POST /Users/AuthenticateByName': ({ body }) => {
+      const [id] = [...USERS].find(([, u]) => body['Username'] === u.username && body['Pw'] === u.password) ?? [];
+      return id ? this.#signedIn(id) : { status: 401 };
+    },
     'GET /QuickConnect/Enabled': () => ({ status: 200, body: true }),
     'POST /QuickConnect/Initiate': () => {
       const secret = randomBytes(16).toString('hex');

@@ -4,6 +4,7 @@ import {
   type DuckDBConnection, type DuckDBType, type DuckDBValue,
 } from '@duckdb/node-api';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore, StoredItem } from '@jellymind/store';
+import { createViewerTables, DuckDbViewers } from './viewers.ts';
 
 type Column = [name: string, sql: string, type: DuckDBType, value: (r: StoredItem) => DuckDBValue];
 const list = (v: readonly string[]) => listValue([...v]);
@@ -42,10 +43,12 @@ export class DuckDbStore implements SearchStore {
   readonly #writer: DuckDBConnection;
   /** Fingerprint to table and length. Vectors of different lengths cannot share a column. */
   readonly #tables = new Map<string, { table: string; size: number }>();
+  readonly viewers: DuckDbViewers;
   #writing: Promise<unknown> = Promise.resolve();
 
   private constructor(db: DuckDBInstance, reader: DuckDBConnection, writer: DuckDBConnection) {
     this.#db = db;
+    this.viewers = new DuckDbViewers(db);
     this.#reader = reader;
     this.#writer = writer;
   }
@@ -58,6 +61,7 @@ export class DuckDbStore implements SearchStore {
     await writer.run(`CREATE TABLE IF NOT EXISTS items (${COLUMNS.map(([n, sql]) => `${n} ${sql}`).join(', ')})`);
     await writer.run('CREATE TABLE IF NOT EXISTS embedders (fingerprint VARCHAR PRIMARY KEY, tbl VARCHAR, size INTEGER)');
     await writer.run('CREATE TABLE IF NOT EXISTS state (key VARCHAR PRIMARY KEY, value VARCHAR)');
+    await createViewerTables(writer);
     for (const r of await store.#rows('SELECT * FROM embedders')) {
       store.#tables.set(String(r['fingerprint']), { table: String(r['tbl']), size: Number(r['size']) });
     }
@@ -67,7 +71,7 @@ export class DuckDbStore implements SearchStore {
   }
 
   async close(): Promise<void> {
-    await this.#writing;
+    await Promise.all([this.#writing, this.viewers.idle()]);
     this.#reader.closeSync();
     this.#writer.closeSync();
     this.#db.closeSync();

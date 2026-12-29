@@ -20,7 +20,7 @@ beforeAll(async () => {
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  library = new LibraryService(client, new Overlay(join(mkdtempSync(join(tmpdir(), 'jellymind-')), 'changes.json')));
+  library = new LibraryService(client, { marks: new Overlay(join(mkdtempSync(join(tmpdir(), 'jellymind-')), 'changes.json')) });
   await library.load();
 });
 afterAll(() => mock.stop());

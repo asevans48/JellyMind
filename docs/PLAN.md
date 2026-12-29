@@ -421,7 +421,8 @@ One logical schema, two implementations, one conformance test suite that both mu
 | `clusters`, `item_clusters` | Library themes found by clustering: label, description, centroid, members |
 | `genre_aliases` | Maps inconsistent genre spellings onto one genre |
 | `collections`, `collection_items` | Collections read from Jellyfin and their members. Read only; JellyMind does not edit them |
-| `user_feedback` | "Not interested" marks per user; the only per-user state Core stores |
+| `viewer_rows` | What belongs to a viewer, on a JellyMind server: media server, viewer, kind, id, value (section 4.11, item 2) |
+| `channels` | Channels on a JellyMind server: media server, id, maker, whether it is for everyone, value (item 3) |
 | `query_log` | Optional, local only, feeds the eval harness |
 
 | Capability | DuckDB | Postgres |
@@ -457,8 +458,9 @@ that caller can see in Jellyfin, with the caller's own token, and keeps the list
 Searches, similar titles, recommendations and themes are all limited to it, so a hidden title does
 not take up a place in the results either. The app then reads the titles themselves from Jellyfin
 with its own sign-in, so watched marks, playlists and artwork never pass through Core. What the
-viewer has watched, saved or put in a list is sent with each question and not kept. Section 4.11
-changes that for a JellyMind server with many viewers.
+viewer has watched, saved or put in a list is sent with each question and not kept with the index.
+A JellyMind server also keeps ratings, lists, marks and channels for each viewer, in tables of their
+own (section 4.11, items 2 and 3).
 
 Clients authenticate to Core with their Jellyfin access token. Core validates it with
 `GET /Users/Me` and caches the result briefly. There is no separate account system. Embedded Core
@@ -523,12 +525,17 @@ can use the platform's on-device recogniser instead.
 | `POST /v1/find` | Carries out a plan |
 | `GET /v1/similar?id=` | Similar titles |
 | `POST /v1/home` | Picks, "because" rows and themes for the taste sent with it |
+| `GET /v1/mine?known=` | All that is kept for the viewer, with the channels they see. Nothing when `known` is still its version |
+| `POST /v1/mine/put` | Writes rows |
+| `POST /v1/mine/remove` | Deletes rows of a kind, by id or all of them |
+| `POST /v1/mine/add` | Takes over what a device kept by itself, where the server never had it |
+| `POST /v1/channels/save` | Makes or changes a channel |
+| `POST /v1/channels/remove` | Deletes a channel |
 
 Every answer is `{ "ok": ... }` or `{ "problem": "..." }`. Send `Authorization: Bearer <Jellyfin token>`.
 An API key belongs to no user, so it also needs `X-JellyMind-User: <user id>`; with a user's own token
 that header is ignored.
 
-Routes for what belongs to a viewer and for the server's channels come with section 4.11.
 
 The server speaks plain HTTP. Outside the home network, put it behind a proxy with TLS, because the
 token is sent with every request.
@@ -636,8 +643,11 @@ Built on the same embeddings as search. Full design in
 [design/design-plan.md](design/design-plan.md) section 5.
 
 - **Similar titles.** Nearest neighbours, re-ranked by shared people and genres, diversified.
-- **Taste profile.** A few interest points per user, computed from watch history, favourites and
-  "Not interested" marks.
+- **Taste profile.** A few interest points per user, computed from watch history, favourites,
+  ratings and "Not interested" marks.
+- **Ratings.** 1 to 5 stars, on the page of a title. Five count like a favourite and four half as
+  much. Three say no more than watching it did. One and two count against titles like it, whatever
+  else is known of the title. A rated title is not recommended again.
 - **Library themes.** Spherical k-means over movie and series embeddings at two levels, named by
   the LLM when one is configured and by distinctive genres and decade when not. Re-run weekly or
   after a 5% library change, with clusters matched to the previous run so names stay stable.
@@ -655,7 +665,7 @@ Built on the same embeddings as search. Full design in
 
 ### 4.11 Many viewers: the server at scale
 
-Only item 1 is built. The rest is the design, in the order it will be built: what a small home
+Items 1, 2 and 3 are built. The rest is the design, in the order it will be built: what a small home
 server needs first, more than one process last. The owner settled the open questions on 2026-12-29
 (section 8, decisions 17 to 22).
 
@@ -667,7 +677,7 @@ server needs first, more than one process last. The owner settled the open quest
 | Search and recommendations | Per viewer, and only what that viewer may see | Fine on one process. Not measured under load |
 | Background work | The process that answers requests also reads the library, makes embeddings and sorts genres | Two processes would each do that work again, and each would hold its own copy of the library |
 | Database | A DuckDB file unless a Postgres address is set | DuckDB is for one process. More than one needs Postgres |
-| Ratings, playlists, channels | Files on each desktop. The server has no routes or tables for them | Nothing is shared between viewers, or between one viewer's devices |
+| Ratings, playlists, channels | Kept by the server for each viewer (items 2 and 3). Files on the desktop without one | The same on all of a viewer's devices. Channels can be for everyone |
 | Streaming | Video goes from Jellyfin straight to the app, which converts it on the device when it must | The load is Jellyfin's. A Fire TV or phone cannot convert, so that needs a service |
 | Slow requests | Every request to a model waits its turn, and viewers take turns (item 1) | A full language model does not hold up plain searches |
 
@@ -735,22 +745,46 @@ PC with 16 GB and an old four-core processor, which also runs Jellyfin (section 
 below asks for Docker, Postgres or a second machine. Larger setups add those; they are not needed
 to start.
 
-**2. What belongs to a viewer, kept by the server.** In JellyMind's own database, by Jellyfin user,
-so it follows the viewer to every device and works while Jellyfin is read-only: ratings (1 to 5
-stars, counted in recommendations), playlists made in JellyMind, the Watch later queue, Not
-interested, and how far each channel has been watched. In read-only mode also the watched marks,
-places and saved titles that are files on the device today. Who is asking comes from the token as
-Jellyfin confirms it, never from the request. Nothing here is written to Jellyfin. An app without a
-JellyMind server keeps its files as now. This changes one line of section 4.4: with a server, a
-viewer's own marks and lists do pass through Core. The same tables on DuckDB and on Postgres, and
-one viewer's writes never wait for another's.
+**2. What belongs to a viewer, kept by the server.** Built. It is in JellyMind's own database, by
+media server and viewer, so it follows the viewer to every device and works while Jellyfin is
+read-only: ratings (1 to 5 stars, counted in recommendations), playlists made in JellyMind, the Watch
+later queue, Not interested, and how far each channel has been watched. In read-only mode also the
+watched marks, places and saved titles. Nothing here is written to Jellyfin. An app without a
+JellyMind server keeps its files as before.
 
-**3. Channels of the server.** A channel can be made for everyone. It is kept once and every viewer
-sees it, each with only the titles they may see. Any signed-in viewer may make one; only its maker
-or a Jellyfin administrator may change or delete it. A viewer's own channels are kept the same way
-and stay private. Every viewer has their own place on a channel, so one person watching does not
-move it for the others. The server keeps what a channel is and where each viewer is; the app still
-works out the lineup, from the same code as on the desktop, with what it reads from Jellyfin.
+- *Who is asking* comes from the token as Jellyfin confirms it. No route takes a viewer. An API key
+  belongs to nobody and can already read everything on Jellyfin, so it still names its user in a header (section 4.7).
+- *Rows.* One table for all of it, a row for each title, list or channel. The ids of the media server
+  and the viewer are only compared, so another kind of media server needs no other table. Tables are
+  added to an existing database when it is opened.
+- *Two devices.* The last write of a row wins, in the order the server gets them. Watching and saving
+  a title are two rows, so neither undoes the other. The queue has a rank for each title, and moving
+  one writes only that one. A deleted row stays as a mark without a value.
+- *Waiting.* One viewer's write does not wait for another's or for the library being read. On DuckDB
+  each has a connection of its own, and only writes of the same viewer line up. On Postgres each is one
+  statement that locks only its own rows.
+- *A device with files of its own.* The first time it reaches a server, its files are added where the
+  server never had such a row, deleted ones included. The files stay as they are and show again after
+  going back to "this computer". What is changed in them after that is not sent.
+- *Keeping up.* The app looks once a minute, and when its window comes to the front. When the server
+  is away, the copy fetched last shows, also after a restart. A change then fails and says so; it is not
+  kept for later.
+- *Limits.* 10,000 titles in a list, 500 lists, 2,000 titles in the queue, 200 channels a viewer.
+
+These rows cannot be made again from Jellyfin, unlike the index beside them. So the server's
+database file is now something to back up, and not to delete.
+
+**3. Channels of the server.** Built. "For everyone" in the channel editor, shown only with a
+JellyMind server, makes a channel that is kept once and that every viewer sees, each with only the
+titles they may see. One that starts only from titles a viewer may not see is not shown to them. Its
+name is shown as it was typed. Any signed-in viewer may make one; only its maker or a Jellyfin
+administrator may change or delete it, and the server checks that. Whoever changes a channel without
+seeing all of its titles does not take the others off. Others see "Shared", and not who made it. A
+viewer's own channels are kept the same way and stay private, also from administrators, and those
+made from the Console are private too. Every viewer has their own place on a channel, so one person
+watching does not move it for the others. The server keeps what a channel is and where each viewer
+is; the app works out the lineup, from the same code as on the desktop, with what it reads from
+Jellyfin.
 
 **4. The server on Windows.** It starts with `node` and a settings file, with no bash and no
 Docker, and can be set to start with the machine, as a Windows service, so that it comes and goes with
@@ -782,8 +816,8 @@ its requests finish first. A process told to be only `api` or only `worker` will
 a Postgres address; a DuckDB file stays the default for one process. Converting video becomes a
 role of its own (`media`), with a stream kept on the machine that started it. What is in place for
 this already: sign-in that is tied to no process, the index on Postgres, and places at the AI
-server that processes share through Postgres (item 1). Items 2 and 3 are written so that they work
-the same on both databases.
+server that processes share through Postgres (item 1). Items 2 and 3 work the same on both
+databases.
 
 Two limits this cannot remove: Jellyfin is one server, and stays the ceiling for how many streams
 are served; and the owner's AI server answers so many questions at a time and no more.
@@ -944,9 +978,9 @@ Titles marked Not interested stay off, unless chosen by hand. Only movies and re
 specials are left out, and so is a show that has nothing else.
 
 **Rotation.** Every title has one turn before any comes again, and each time round has a new order. A
-show gives its next episode and starts again after the last. A channel remembers its place on this
-device, and only watching it moves that place. "Shuffle again" gives a new order. A channel set to
-"Only what I have not watched" is the exception: it ends when all is watched.
+show gives its next episode and starts again after the last. A channel remembers its place, and only
+watching it moves that place. "Shuffle again" gives a new order. A channel set to "Only what I have not
+watched" is the exception: it ends when all is watched.
 
 **Guide.** The Channels tab opens on a schedule like that of cable TV: a row for each channel with what
 is on now and the next few, each with its start and end time. The times say how long each part takes,
@@ -970,10 +1004,11 @@ in the library are dropped and said. The task shows the name, what it starts fro
 titles are on it and the first of them, and nothing is made until it is approved. "Play the comedy channel"
 is not such a job. These jobs only make channels, and do not become agents that repeat.
 
-Channels are kept on this device, one file per server and viewer, and nothing is written to Jellyfin.
+Channels are kept on this device, one file per server and viewer, or on the JellyMind server when there is
+one (section 4.11, item 3). Nothing is written to Jellyfin.
 
-Left out: programmes that start at fixed times whether or not anyone watches, channels on the JellyMind
-server or the Fire TV app, and changing or deleting channels from the console.
+Left out: programmes that start at fixed times whether or not anyone watches, channels on the Fire TV
+app, and changing or deleting channels from the console.
 
 ### Fire TV: what the Vega test app showed
 

@@ -14,14 +14,13 @@ import { Core, type IndexItem } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
 import { LibraryService } from '../apps/desktop/src/main/library.ts';
-import { Overlay } from '../apps/desktop/src/main/overlay.ts';
 
 const root = join(import.meta.dirname, '..');
 const config = loadConfig(process.env);
 if (!config.jellyfin.readOnly) throw new Error('Needs read-only mode');
 const client = new JellyfinClient(config.jellyfin, { deviceId: 'jellymind-eval', deviceName: 'JellyMind eval', version: '0' });
 await client.connect();
-const library = new LibraryService(client, new Overlay());
+const library = new LibraryService(client);
 await library.load();
 const view = await library.view();
 const items: IndexItem[] = [];

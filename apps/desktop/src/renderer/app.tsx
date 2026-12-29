@@ -201,6 +201,16 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
         set(!card.hidden);
         toast(card.hidden ? `${card.title} may be suggested again` : `${card.title} will not be suggested`, () => set(!!card.hidden));
       },
+      rate: (card, stars) => {
+        const set = (mine: number | undefined) => {
+          setLibrary((l) => l && { ...l, titles: l.titles.map(({ mine: was, ...c }) => {
+            const now = c.id === card.id ? mine : was;
+            return { ...c, ...(now ? { mine: now } : {}) };
+          }) });
+          return attempt(() => api.setRating(card.id, mine));
+        };
+        void set(stars);
+      },
       later: (card) => {
         const spot = placeOf(card);
         const on = !card.later;
@@ -270,7 +280,7 @@ function Page({ view, said }: { view: View; said: { text: string } | undefined }
     case 'genres': return <Genres />;
     case 'channels': return <Channels />;
     case 'channel': return <ChannelPage key={view.id} id={view.id} />;
-    case 'edit-channel': return <ChannelEditor key={view.draft.id ?? view.draft.seed} draft={view.draft} />;
+    case 'edit-channel': return <ChannelEditor key={view.draft.id ?? view.draft.seed} draft={view.draft} wasShared={view.shared ?? false} />;
     case 'mylist': return <MyList key={view.tab ?? ''} at={view.tab} />;
     case 'settings': return <Settings />;
     case 'console': return <Console about={view.list} said={said} />;

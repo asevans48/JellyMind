@@ -10,6 +10,11 @@ storeConformance('Postgres', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'jellymind-postgres-'));
   return {
     open: async () => PostgresStore.open({ db: await pglite(folder) }),
+    before: async () => {
+      const db = await pglite(folder);
+      await db.run('DROP TABLE jellymind.viewer_rows, jellymind.channels');
+      await db.close();
+    },
     clean: async () => rmSync(folder, { recursive: true, force: true }),
   };
 });
@@ -21,6 +26,11 @@ if (url) {
     const schema = `jellymind_test_${process.pid}`;
     return {
       open: () => PostgresStore.open({ db: connect(url), schema }),
+      before: async () => {
+        const db = connect(url);
+        await db.run(`DROP TABLE ${schema}.viewer_rows, ${schema}.channels`);
+        await db.close();
+      },
       clean: async () => {
         const db = connect(url);
         await db.run(`DROP SCHEMA ${schema} CASCADE`);

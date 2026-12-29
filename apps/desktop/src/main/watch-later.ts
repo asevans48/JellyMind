@@ -6,7 +6,7 @@ export interface LaterEntry {
   again?: string[];
 }
 
-/** The Watch later queue, in order. Jellyfin has no place for one, so it stays on this device. */
+/** The Watch later queue, in order, in a file on this device. Jellyfin has no place for one. */
 export class WatchLater {
   readonly #file: JsonFile<LaterEntry[]>;
   #entries: LaterEntry[];
@@ -27,13 +27,8 @@ export class WatchLater {
   remove(ids: readonly string[]): void {
     if (ids.some((id) => this.has(id))) this.#save(this.#entries.filter((e) => !ids.includes(e.id)));
   }
-  /** Something was watched to its end. True when that matters to the queue. */
-  finished(id: string, seriesId?: string | null): boolean {
-    const show = this.#entries.find((e) => e.id === seriesId);
-    const here = this.has(id);
-    if (show?.again && !show.again.includes(id)) this.#save(this.#entries.map((e) => (e === show ? { ...e, again: [...(e.again ?? []), id] } : e)));
-    this.remove([id]);
-    return here || !!show;
+  change(entry: LaterEntry): void {
+    this.#save(this.#entries.map((e) => (e.id === entry.id ? entry : e)));
   }
   #save(entries: LaterEntry[]): void {
     this.#entries = entries;

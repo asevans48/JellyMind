@@ -9,7 +9,6 @@ import { LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LibraryService } from '../src/main/library.ts';
 import { ffmpegArguments, MediaServer } from '../src/main/media.ts';
-import { Overlay } from '../src/main/overlay.ts';
 import { openPlayback } from '../src/main/playback.ts';
 import { dvdRip, hasFfmpeg } from './sample.ts';
 
@@ -44,7 +43,7 @@ describe.skipIf(!hasFfmpeg)('converting a DVD rip on this machine', () => {
       { deviceId: 't', deviceName: 't', version: '0' },
     );
     await client.connect();
-    library = new LibraryService(client, new Overlay());
+    library = new LibraryService(client);
     await library.load();
     media = await new MediaServer(client, 'ffmpeg', (_, run, list) => cues.push(...list.map((cue) => ({ run, cue })))).start();
   }, 60_000);

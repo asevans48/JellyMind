@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { IndexItem, SearchStore, StoredItem } from './index.ts';
+import type { ChannelRow, IndexItem, SearchStore, StoredItem } from './index.ts';
 
 const item = (id: string, title: string, more: Partial<IndexItem> = {}): IndexItem => ({
   id, type: 'Movie', title, genres: [], tags: [], people: [], studios: [], overview: '', collections: [], ...more,
@@ -17,8 +17,11 @@ const ITEMS = [
   item('d', 'Frost Line', { type: 'Episode', seriesId: 'c', seriesTitle: 'Hollow Pines', season: 1, episode: 3, overview: 'The ranger follows a signal.' }),
 ];
 
-/** The same expectations for every store. `open` must reopen the same data when called twice. */
-export function storeConformance(name: string, setup: () => Promise<{ open(): Promise<SearchStore>; clean(): Promise<void> }>): void {
+/**
+ * The same expectations for every store. `open` must reopen the same data when called twice. `before` turns closed
+ * data into what a version without the tables of viewers left behind.
+ */
+export function storeConformance(name: string, setup: () => Promise<{ open(): Promise<SearchStore>; before(): Promise<void>; clean(): Promise<void> }>): void {
   describe(`${name} as a search store`, () => {
     let env: Awaited<ReturnType<typeof setup>>;
     let store: SearchStore;
@@ -151,6 +154,93 @@ export function storeConformance(name: string, setup: () => Promise<{ open(): Pr
       for (const a of answers) expect(ids(a)).toEqual(['b']);
       await writing;
       expect(await store.lexical('extra', {}, 500)).toHaveLength(200);
+    });
+
+    const [ada, ben, elsewhere] = [{ source: 's1', viewer: 'ada' }, { source: 's1', viewer: 'ben' }, { source: 's2', viewer: 'ada' }];
+    const row = (id: string, value: unknown, kind = 'rating') => ({ kind, id, value });
+    it('keeps what belongs to a viewer, for that viewer on that server alone', async () => {
+      const { viewers } = store;
+      expect(await viewers.rows(ada)).toEqual([]);
+      await viewers.put(ada, [row('b', { stars: 2 }), row('a', { stars: 5, odd: ["it's", '"; --', '\u{1F680}', null] }), row('l', { items: ['z', 'a', 'z', 'm'] }, 'list')]);
+      await viewers.put(ben, [row('a', { stars: 1 })]);
+      await viewers.put(elsewhere, [row('a', { stars: 3 })]);
+      expect(await viewers.rows(ada)).toEqual([row('l', { items: ['z', 'a', 'z', 'm'] }, 'list'), row('a', { stars: 5, odd: ["it's", '"; --', '\u{1F680}', null] }), row('b', { stars: 2 })]);
+      expect(await viewers.rows(ben)).toEqual([row('a', { stars: 1 })]);
+      await viewers.remove(ada, 'rating');
+      expect(await viewers.rows(ada)).toEqual([row('l', { items: ['z', 'a', 'z', 'm'] }, 'list')]);
+      expect(await viewers.rows(ben)).toEqual([row('a', { stars: 1 })]);
+      expect(await viewers.rows(elsewhere)).toEqual([row('a', { stars: 3 })]);
+    });
+    it('lets the last write of a row win, and leaves the others alone', async () => {
+      const { viewers } = store;
+      await viewers.put(ada, [row('a', 1), row('b', 1)]);
+      await Promise.all([viewers.put(ada, [row('a', 2)]), viewers.put(ada, [row('c', 2)]), viewers.put(ben, [row('a', 9)])]);
+      await viewers.put(ada, [row('a', 3), row('a', 4)]);
+      expect(await viewers.rows(ada)).toEqual([row('a', 4), row('b', 1), row('c', 2)]);
+      await Promise.all(Array.from({ length: 40 }, (_, i) => viewers.put(i % 2 ? ada : ben, [row('same', i)])));
+      expect((await viewers.rows(ada)).at(-1)?.value).toBe(39);
+      expect((await viewers.rows(ben)).at(-1)?.value).toBe(38);
+      expect(await viewers.count(ada, 'rating', [])).toBe(4);
+      expect(await viewers.count(ada, 'rating', ['a', 'not there'])).toBe(3);
+      expect(await viewers.count(ada, 'list', [])).toBe(0);
+    });
+    it('does not bring back what was deleted, or go over what is there, with an older copy', async () => {
+      const { viewers } = store;
+      await viewers.put(ada, [row('kept', 'new'), row('gone', 'new')]);
+      await viewers.remove(ada, 'rating', ['gone', 'never there']);
+      const old = [row('kept', 'old'), row('gone', 'old'), row('never there', 'old'), row('gone', 'old', 'list')];
+      await viewers.add(ada, old);
+      await viewers.add(ada, old);
+      expect(await viewers.rows(ada)).toEqual([row('gone', 'old', 'list'), row('kept', 'new'), row('never there', 'old')]);
+      // Doing it again on purpose is something else.
+      await viewers.put(ada, [row('gone', 'again')]);
+      expect(await viewers.rows(ada)).toContainEqual(row('gone', 'again'));
+    });
+    it('keeps channels: one\'s own to oneself, and those for everyone for all on that server', async () => {
+      const { viewers } = store;
+      const channel = (id: string, viewer: string, more: Partial<ChannelRow> = {}): ChannelRow => ({ id, viewer, shared: false, deleted: false, value: { title: id }, ...more });
+      const [mine, all] = [channel('mine', 'ada'), channel('open', 'ada', { shared: true })];
+      expect(await viewers.putChannel('s1', mine)).toBe(true);
+      expect(await viewers.putChannel('s1', all)).toBe(true);
+      expect(await viewers.channels(ada)).toEqual([mine, all]);
+      expect(await viewers.channels(ben)).toEqual([all]);
+      expect(await viewers.channels(elsewhere)).toEqual([]);
+      expect(await viewers.channel('s2', 'open')).toBeUndefined();
+      // Whoever made it stays its maker.
+      expect(await viewers.putChannel('s1', { ...all, viewer: 'ben', value: 'taken' })).toBe(false);
+      expect(await viewers.channel('s1', 'open')).toEqual(all);
+      const gone = { ...all, deleted: true };
+      expect(await viewers.putChannel('s1', gone)).toBe(true);
+      expect(await viewers.channels(ben)).toEqual([]);
+      expect(await viewers.channel('s1', 'open')).toEqual(gone);
+      await viewers.addChannel('s1', all);
+      await viewers.addChannel('s1', { ...mine, value: 'old' });
+      await viewers.addChannel('s1', channel('more', 'ada'));
+      expect(await viewers.channels(ada)).toEqual([mine, channel('more', 'ada')]);
+    });
+    it('keeps the index and what belongs to viewers apart, also when reopened', async () => {
+      await store.viewers.put(ada, [row('a', { stars: 5 }), row('b', { stars: 1 })]);
+      await store.viewers.remove(ada, 'rating', ['b']);
+      await store.remove(['a', 'b', 'c', 'd']);
+      await store.keepOnly([]);
+      await store.close();
+      store = await env.open();
+      expect(await store.viewers.rows(ada)).toEqual([row('a', { stars: 5 })]);
+      await store.viewers.add(ada, [row('b', { stars: 1 })]);
+      expect(await store.viewers.rows(ada)).toHaveLength(1);
+    });
+    it('adds the tables of viewers to a database from before them, and keeps its index', async () => {
+      await fill();
+      await store.setState('themes', 'x');
+      await store.close();
+      await env.before();
+      store = await env.open();
+      expect((await store.all()).toSorted((x, y) => x.id.localeCompare(y.id))).toEqual(ITEMS);
+      expect(ids(await store.lexical('ferry', {}, 5))).toEqual(['b']);
+      expect(await store.coverage('m')).toEqual({ done: 4, total: 4 });
+      expect(await store.getState('themes')).toBe('x');
+      await store.viewers.put(ada, [row('a', 1)]);
+      expect(await store.viewers.rows(ada)).toEqual([row('a', 1)]);
     });
   });
 }

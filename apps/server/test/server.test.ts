@@ -141,7 +141,7 @@ it('asks Jellyfin again after a while, and sooner when refused or unanswered', a
   const viewers = new Viewers(async () => {
     asked++;
     if (mode === 'down') throw new Error('down');
-    return mode === 'yes' ? { userId: 'u', visible: new Set() } : undefined;
+    return mode === 'yes' ? { userId: 'u', administrator: false, visible: new Set() } : undefined;
   }, () => now);
   await Promise.all([viewers.find('t', undefined), viewers.find('t', undefined)]);
   expect(asked).toBe(1);

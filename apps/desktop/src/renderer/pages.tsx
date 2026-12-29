@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, left, progress, related, runtime,
-  DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Sort,
+  DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Library, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { api, message } from './bridge.ts';
-import { Art, Bar, Collage, Grid, IconButton, LaterButton, ListTile, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
+import { Art, Bar, Collage, Grid, IconButton, LaterButton, ListTile, Rating, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
-import { sized, useStore } from './store.tsx';
+import { keptIn, sized, useStore } from './store.tsx';
 
 const useHome = () => {
   const { library, parts } = useStore();
@@ -45,7 +45,7 @@ export function Home() {
             <Shelf title="Your playlists" wide onAll={() => go({ name: 'mylist' })}>{lists('playlist').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
           )}
           {i === Math.min(5, rows.length - 1) && lists('collection').length > 0 && (
-            <Shelf title="Collections" reason={from(lists('collection'))} wide onAll={() => go({ name: 'genres' })}>{lists('collection').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
+            <Shelf title="Collections" reason={from(lists('collection'), library)} wide onAll={() => go({ name: 'genres' })}>{lists('collection').map((l) => <ListTile key={l.id} list={l} />)}</Shelf>
           )}
         </div>
       ))}
@@ -252,7 +252,7 @@ export function Genres() {
         <section className="band"><h2><Spark />Themes in your library</h2><p className="meta">Grouped by JellyMind from what your titles are about</p><div className="tiles">{parts.themes.map((t) => <ThemeTile key={t.id} theme={t} />)}</div></section>
       )}
       {collections.length > 0 && (
-        <section className="band"><h2>Collections</h2><p className="meta">{from(collections)}</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
+        <section className="band"><h2>Collections</h2><p className="meta">{from(collections, library)}</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
       )}
       {picked.length > 0 && (
         <div className="floating" role="status">
@@ -277,15 +277,17 @@ export function GenrePage({ genres }: { genres: string[] }) {
   );
 }
 
-const from = (lists: { local?: boolean }[]) => (lists.every((l) => l.local) ? 'Kept on this device' : lists.some((l) => l.local) ? 'From your server and this device' : 'From your server');
+const from = (lists: { local?: boolean }[], library: Pick<Library, 'kept'>) =>
+  (lists.every((l) => l.local) ? `Kept ${keptIn(library)}` : !lists.some((l) => l.local) ? 'From your server' : library.kept === 'server' ? 'From Jellyfin and your JellyMind server' : 'From your server and this device');
 /** The queue: what plays, one after the other. */
 function Later() {
-  const { library: { later }, playLater, open, first } = useStore();
+  const { library, playLater, open, first } = useStore();
+  const { later } = library;
   if (!later.length) return <p className="empty">Nothing to watch later yet. Use “Watch later” on any movie, show or episode to queue it here.</p>;
   return (
     <>
       <p className="buttons"><button type="button" className="primary" disabled={!later.some((l) => l.ids.length)} onClick={() => playLater()}><Icon name="play" fill size={18} />Play all</button></p>
-      <p className="meta count">Titles leave by themselves once you finish them. The queue is kept on this device.</p>
+      <p className="meta count">Titles leave by themselves once you finish them. The queue is kept {keptIn(library)}.</p>
       <ol className="episodes">
         {later.map(({ card, next, ids }, i) => (
           <EpisodeRow key={card.id} card={card} number={i + 1} next={false} onPlay={() => (ids[0] ? playLater(ids[0]) : open(card))}
@@ -362,7 +364,7 @@ function History() {
               <span className="ask">
                 <strong>Clear {titlesOf(chosen.length)} from your history?</strong>
                 <span className="meta">{status.readOnly
-                  ? 'Watched marks and places to resume are cleared on this device only. Your server keeps its own.'
+                  ? `Watched marks and places to resume are cleared ${keptIn(library)} only. ${library.kept === 'server' ? 'Jellyfin' : 'Your server'} keeps its own.`
                   : 'Watched marks and places to resume are removed from your server, for all your devices. They cannot be brought back.'}</span>
               </span>
               <button type="button" className="text-button" disabled={busy} onClick={() => setSure(false)}>Back</button>
@@ -454,7 +456,7 @@ export function ListPage({ id }: { id: string }) {
             }}><Icon name="shuffle" size={18} />Shuffle</button>
             {!found.smart && <button type="button" className="secondary" onClick={() => go({ name: 'console', list: id })}>Change</button>}
           </div>
-          <p className="meta">{found.local ? 'Kept on this device' : found.smart ? 'Filled by rules on your Jellyfin server' : 'On your Jellyfin server'}</p>
+          <p className="meta">{found.local ? `Kept ${keptIn(library)}` : found.smart ? 'Filled by rules on your Jellyfin server' : 'On your Jellyfin server'}</p>
         </div>
       </header>
       {found.kind === 'collection' ? <Grid cards={cards ?? []} empty="" /> : (
@@ -541,6 +543,7 @@ export function TitlePage({ id }: { id: string }) {
             <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
             <IconButton icon="hide" on={!!card.hidden} label={card.hidden ? 'Suggest again' : 'Not interested'} onClick={() => hide(card)} />
           </div>
+          <Rating card={card} />
           {d?.collections.map((l) => <button key={l.id} type="button" className="text-button" onClick={() => go({ name: 'list', id: l.id })}>Part of {l.title}</button>)}
         </div>
       </section>
@@ -615,7 +618,7 @@ function IndexPanel() {
       <h2>Search</h2>
       <p>{indexLine(index)}</p>
       {index.sorted && index.sorted.done < index.sorted.total && index.state !== 'failed' && <p className="meta">Matching titles to more genres: {index.sorted.done.toLocaleString()} of {index.sorted.total.toLocaleString()}. This runs once, and waits while you search.</p>}
-      {index.server && <p className="meta">The index is on the JellyMind server at {index.server}, which every device can share.</p>}
+      {index.server && <p className="meta">The index is on the JellyMind server at {index.server}, which every device can share. It also keeps your ratings, lists, channels and Watch later queue, so they are the same on all your devices.</p>}
       {index.server && index.queue && <p className="meta">Its AI server takes {queueLine(index.queue)}</p>}
       {index.problem && <p className="warning">{index.problem}. Search finds titles by name until then.</p>}
       {index.model && <p className="meta">{index.builtIn ? (index.server ? `The model (${index.model}) runs on that server.` : `The model (${index.model}) runs on this computer. Nothing is sent anywhere.`) : `The model (${index.model}) runs on your AI server.`}</p>}
@@ -626,7 +629,7 @@ function IndexPanel() {
             use(address);
           }}>
             <label>JellyMind server address<input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="http://media-box:8765" spellCheck={false} autoFocus /></label>
-            <p className="meta">Your Jellyfin sign-in is sent to it with each question, so it can check what you may see. Use only a server you trust.</p>
+            <p className="meta">Your Jellyfin sign-in is sent to it with each question, so it can check what you may see. Your ratings, lists, channels and Watch later queue are copied to it once, and kept there from then on. Use only a server you trust.</p>
             <button type="submit" className="secondary" disabled={busy || !address.trim()}>{busy ? 'Checking' : 'Use this server'}</button>
           </form>
         ) : <button type="button" className="secondary" onClick={() => setOpen(true)}>Use a JellyMind server</button>}
@@ -790,15 +793,15 @@ export function Settings() {
       <section className="panel">
         <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
         <p>{status.readOnly
-          ? 'JellyMind only reads from this server. Saved titles, watched marks, playback positions and new lists stay on this device and other Jellyfin apps do not see them.'
+          ? `JellyMind only reads from this server. Saved titles, watched marks, playback positions and new lists ${library.kept === 'server' ? 'are kept on your JellyMind server' : 'stay on this device'} and other Jellyfin apps do not see them.`
           : 'Saved titles, watched marks, playback positions and the lists you change in the Console are sent to your server. JellyMind never changes your files or their details.'}</p>
         {status.readOnly && (
           <button type="button" className="secondary" disabled={!changes} onClick={() => {
             void api.clearLocalChanges().then(refresh).then(() => {
               setChanges(0);
-              toast('Changes on this device cleared');
-            });
-          }}>Clear {changes} {changes === 1 ? 'change' : 'changes'} on this device</button>
+              toast(`Changes ${keptIn(library)} cleared`);
+            }).catch((e: unknown) => toast(message(e)));
+          }}>Clear {changes} {changes === 1 ? 'change' : 'changes'} {keptIn(library)}</button>
         )}
       </section>
     </main>

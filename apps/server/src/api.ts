@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { fromPcm, isBusy } from '@jellymind/ai';
-import { QueryPlanSchema } from '@jellymind/contracts';
+import { AddMineSchema, PutMineSchema, QueryPlanSchema, RemoveChannelSchema, RemoveMineSchema, SaveChannelSchema } from '@jellymind/contracts';
 import type { Core } from '@jellymind/core';
 import { z } from 'zod';
+import type { Keeper } from './keeper.ts';
+import { Refused } from './refused.ts';
 import type { Viewer, Viewers } from './viewers.ts';
 
 /** Room for the ids of a large library, and no more. */
@@ -13,14 +15,6 @@ const Prompt = z.object({ text: z.string().trim().max(500), lists: z.array(z.str
 const Find = z.object({ plan: QueryPlanSchema, only: Ids.optional(), not: Ids.optional() });
 const Weighed = z.object({ id: Id, weight: z.number(), saved: z.boolean().optional() });
 const Taste = z.object({ liked: z.array(Weighed).max(10_000), disliked: z.array(Weighed).max(10_000), exclude: Ids, seeds: z.array(Id).max(100) });
-
-class Refused extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 async function bytesOf(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -46,7 +40,17 @@ async function bodyOf(req: IncomingMessage): Promise<unknown> {
 /** `Bearer <token>`, or the header Jellyfin's own apps send. */
 const tokenOf = (header = ''): string | undefined => /^Bearer (\S+)$/i.exec(header)?.[1] ?? /^MediaBrowser .*\bToken="([^"]+)"/i.exec(header)?.[1];
 
-interface Call { core: Core; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
+/** What went past a limit that has a sentence of its own. */
+function limitIn(issues: readonly z.core.$ZodIssue[]): string | undefined {
+  for (const i of issues) {
+    if (i.code === 'too_big' && !i.message.startsWith('Too big')) return i.message;
+    const inside = i.code === 'invalid_union' ? limitIn(i.errors.flat()) : undefined;
+    if (inside) return inside;
+  }
+  return undefined;
+}
+
+interface Call { core: Core; keeper: Keeper; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
 const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
   'GET /v1/status': async ({ core }) => core.status(),
   'POST /v1/read': async ({ core, body }) => {
@@ -74,13 +78,30 @@ const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
     core.standouts(Id.parse(url.searchParams.get('id')), z.coerce.number().min(0).max(10).parse(url.searchParams.get('atLeast') ?? undefined), visible),
   'GET /v1/genres': async ({ core, viewer: { visible } }) => core.genres(visible),
   'POST /v1/home': async ({ core, viewer: { visible }, body }) => core.home(Taste.parse(await body()), visible),
+
+  // What belongs to the viewer. None of these takes a viewer: it is the one the token belongs to.
+  'GET /v1/mine': async ({ keeper, viewer, url }) => keeper.all(viewer, z.string().max(100).optional().parse(url.searchParams.get('known') ?? undefined)),
+  'POST /v1/mine/put': async ({ keeper, viewer, body }) => keeper.put(viewer, PutMineSchema.parse(await body()).rows),
+  'POST /v1/mine/remove': async ({ keeper, viewer, body }) => {
+    const what = RemoveMineSchema.parse(await body());
+    return keeper.remove(viewer, what.kind, 'ids' in what ? what.ids : undefined);
+  },
+  'POST /v1/mine/add': async ({ keeper, viewer, body }) => {
+    const { rows, channels } = AddMineSchema.parse(await body());
+    return keeper.add(viewer, rows, channels);
+  },
+  'POST /v1/channels/save': async ({ keeper, viewer, body }) => {
+    const { channel, shared } = SaveChannelSchema.parse(await body());
+    return keeper.save(viewer, channel, shared);
+  },
+  'POST /v1/channels/remove': async ({ keeper, viewer, body }) => keeper.delete(viewer, RemoveChannelSchema.parse(await body()).id),
 };
 
 /**
- * JellyMind's index over HTTP. It answers with ids only, and only ones the caller may see. The app reads
- * the titles themselves from Jellyfin with its own sign-in, so watched marks and artwork never pass through here.
+ * JellyMind's index over HTTP, and what it keeps for each viewer. It answers with ids only, and only ones the caller
+ * may see or gave it. The app reads the titles themselves from Jellyfin with its own sign-in.
  */
-export function createApi(ready: () => Core | undefined, viewers: Viewers): Server {
+export function createApi(ready: () => Core | undefined, viewers: Viewers, keeper: Keeper): Server {
   const answer = async (req: IncomingMessage, signal: AbortSignal): Promise<unknown> => {
     const url = new URL(req.url ?? '/', 'http://here');
     const route = `${req.method} ${url.pathname}`;
@@ -96,7 +117,7 @@ export function createApi(ready: () => Core | undefined, viewers: Viewers): Serv
     if (!handler) throw new Refused(404, 'No such route');
     const core = ready();
     if (!core) throw new Refused(503, 'The index is still opening');
-    return handler({ core, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
+    return handler({ core, keeper, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
   };
   const server = createServer((req, res) => {
     const gone = new AbortController();
@@ -105,7 +126,7 @@ export function createApi(ready: () => Core | undefined, viewers: Viewers): Serv
       (ok) => [200, { ok: ok ?? null }] as const,
       (e: unknown) => {
         if (e instanceof Refused) return [e.status, { problem: e.message }] as const;
-        if (e instanceof z.ZodError) return [400, { problem: 'That request is not in the expected form' }] as const;
+        if (e instanceof z.ZodError) return [400, { problem: limitIn(e.issues) ?? 'That request is not in the expected form' }] as const;
         if (isBusy(e)) return [503, { problem: (e as Error).message }] as const;
         if (!gone.signal.aborted) console.error('A request failed:', (e as Error).message);
         return [500, { problem: 'Something went wrong' }] as const;
