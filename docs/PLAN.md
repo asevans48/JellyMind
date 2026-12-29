@@ -457,7 +457,8 @@ that caller can see in Jellyfin, with the caller's own token, and keeps the list
 Searches, similar titles, recommendations and themes are all limited to it, so a hidden title does
 not take up a place in the results either. The app then reads the titles themselves from Jellyfin
 with its own sign-in, so watched marks, playlists and artwork never pass through Core. What the
-viewer has watched, saved or put in a list is sent with each question and not kept.
+viewer has watched, saved or put in a list is sent with each question and not kept. Section 4.11
+changes that for a JellyMind server with many viewers.
 
 Clients authenticate to Core with their Jellyfin access token. Core validates it with
 `GET /Users/Me` and caches the result briefly. There is no separate account system. Embedded Core
@@ -526,6 +527,9 @@ can use the platform's on-device recogniser instead.
 Every answer is `{ "ok": ... }` or `{ "problem": "..." }`. Send `Authorization: Bearer <Jellyfin token>`.
 An API key belongs to no user, so it also needs `X-JellyMind-User: <user id>`; with a user's own token
 that header is ignored.
+
+Routes for what belongs to a viewer, for the server's channels and for the queue's state come with
+section 4.11.
 
 The server speaks plain HTTP. Outside the home network, put it behind a proxy with TLS, because the
 token is sent with every request.
@@ -648,6 +652,97 @@ Built on the same embeddings as search. Full design in
 - **Home composer.** Assembles and orders rows per user, attaches a reason to each, and enforces
   limits on repeats across rows.
 
+### 4.11 Many viewers: the server at scale
+
+Not built yet. This is the design, in the order it will be built. The owner settled the two open
+questions on 2026-12-29 (section 8, decisions 17 and 18).
+
+**Where it stands.** Read from the code, not load-tested.
+
+| Area | Today | With many viewers |
+|---|---|---|
+| Sign-in | Every request carries the viewer's Jellyfin token. Nothing is tied to one process | Ready for a load balancer as it is |
+| Search and recommendations | Per viewer, and only what that viewer may see | Fine on one process. Not measured under load |
+| Background work | The process that answers requests also reads the library, makes embeddings and sorts genres | Two processes would each do that work again, and each would hold its own copy of the library |
+| Database | A DuckDB file unless a Postgres address is set | DuckDB is for one process. More than one needs Postgres |
+| Ratings, playlists, channels | Files on each desktop. The server has no routes or tables for them | Nothing is shared between viewers, or between one viewer's devices |
+| Streaming | Video goes from Jellyfin straight to the app, which converts it on the device when it must | The load is Jellyfin's. A Fire TV or phone cannot convert, so that needs a service |
+| Slow requests | Questions to the language model and speech have no limit per viewer and no queue | One viewer's slow request can hold up the others |
+
+**1. A queue in front of the AI server.** Measured on the owner's AI server on 2026-12-29 (a LiteLLM
+proxy on the home network, model `fast`, short requests; the other models were not measured):
+
+| At once | Tokens a second, each | Tokens a second, together | All done after |
+|---|---|---|---|
+| 1 | 87 | 84 | 1.1 s |
+| 2 | 59 | 112 | 1.7 s |
+| 4 | 42 | 160 | 2.4 s |
+| 8 | 43 | 163 | 4.7 s |
+
+It works on four at a time and lines the rest up itself. It refuses nothing and names no limit: no
+"busy" answer, no "retry after", no limits in its model list. So being full shows only as waiting,
+and what it can take has to be measured.
+
+- *What it can take.* For each model: a setting if there is one (`JELLYMIND_AI_MAX_PARALLEL`).
+  Otherwise the same test as above when the server starts and when the AI server's list of models
+  changes: 1, 2, 4 and 8 short requests, and the limit is where the tokens a second together stop
+  rising. About 15 short requests. After that the limit follows real answers: one fewer when
+  answers slow down, time out or are refused, one more when a full house stays fast.
+- *Local or hosted.* An AI server at a private address is taken as the owner's own machine and gets
+  the measured limit. A hosted service that sends rate limits and "retry after" is kept to those.
+- *The queue.* At the limit, requests wait in JellyMind, which can order them. A viewer's question
+  goes before background work (sorting genres, naming themes, embeddings for the library), and
+  viewers take turns, so one busy viewer cannot starve the others.
+- *Waiting has an end.* A question that would wait too long gets the answer without the language
+  model, as it does when there is none. `/v1/status` says how many are running and waiting, and the
+  limit in use.
+- *Several JellyMind processes.* The places are leases in Postgres, so together they never send more
+  than the AI server takes. A process that dies loses its leases when they run out.
+- *Models on the JellyMind machine.* The built-in embeddings and speech models go through the same
+  queue, with a limit from that machine's processor cores.
+
+**2. Two roles.** `JELLYMIND_SERVER_ROLE` is `api`, `worker`, or both (today's behaviour, and the
+default). Any number of `api` processes answer requests behind a load balancer; plain round robin
+is enough, because a request needs nothing from the one before it. Exactly one `worker` reads the
+library, makes embeddings, sorts genres and names themes. It is the one that holds a lock in
+Postgres, so when it dies another takes over. The others read the library again from the database
+when the worker says it changed. Stopping a process lets its requests finish first.
+
+**3. Postgres for more than one process.** It already holds the index. A DuckDB file stays the
+default for one process on one machine. A process told to be only `api` or only `worker` will not
+start without a Postgres address.
+
+**4. What belongs to a viewer, kept by the server.** In JellyMind's own database, by Jellyfin user,
+so it follows the viewer to every device and works while Jellyfin is read-only: ratings (1 to 5
+stars, counted in recommendations), playlists made in JellyMind, the Watch later queue, Not
+interested, and how far each channel has been watched. In read-only mode also the watched marks,
+places and saved titles that are files on the device today. Who is asking comes from the token as
+Jellyfin confirms it, never from the request. Nothing here is written to Jellyfin. An app without a
+JellyMind server keeps its files as now. This changes one line of section 4.4: with a server, a
+viewer's own marks and lists do pass through Core.
+
+**5. Channels of the server.** A channel can be made for everyone. It is kept once and every viewer
+sees it, each with only the titles they may see. Any signed-in viewer may make one; only its maker
+or a Jellyfin administrator may change or delete it. A viewer's own channels are kept the same way
+and stay private. Every viewer has their own place on a channel, so one person watching does not
+move it for the others. The server keeps what a channel is and where each viewer is; the app still
+works out the lineup, from the same code as on the desktop, with what it reads from Jellyfin.
+
+**6. Streaming.** Playing a file as it is stays between the app and Jellyfin, so any number of
+viewers on the same title or different ones is Jellyfin's work, and JellyMind is not in the way.
+Converting, for devices that cannot do it themselves, becomes a role of its own (`media`): one
+ffmpeg process a stream, more machines for more streams, a stream kept on the machine that started
+it, and a plain "all converters are busy" when they are, not a worse picture for everyone. How many
+streams a machine converts at once is measured when it starts, like the AI server's limit.
+
+**7. A load test.** Against the mock Jellyfin and a stand-in AI server that takes four at a time:
+many viewers searching, rating and opening channels at once, on two `api` processes and one
+`worker`. It reports how long a plain search takes while the language model is full, so "scales" is
+a number.
+
+Two limits this cannot remove: Jellyfin is one server, and stays the ceiling for how many streams
+are served; and the owner's AI server answers so many questions at a time and no more.
+
 ## 5. Desktop app
 
 The full design is in [design/design-plan.md](design/design-plan.md), with the visual system in
@@ -740,7 +835,9 @@ each other and of Phase 3.
 | 9 | Fire TV | 10-foot UI with D-pad focus, Quick Connect login, native player, voice input approach, Appstore submission | Running on a real stick of each targeted OS |
 | 10 | Deeper AI (stretch) | Subtitle and scene search that jumps to the timestamp, model-generated mood tags per title, multiple servers | — |
 
-Mobile and Fire TV both require Phase 3, since they only work against a remote Core.
+Mobile and Fire TV both require Phase 3, since they only work against a remote Core. Before them
+comes the server at scale (section 4.11), since a television and a phone are more viewers on one
+server.
 
 ### Titles under more than one genre
 
@@ -1006,7 +1103,7 @@ it is used with read-only mode off.
 | 2 | Does "same box" mean the desktop machine, the Jellyfin server, or both? | Both: embedded in the desktop app, or Core beside Jellyfin with a DuckDB file |
 | 3 | Is an LLM allowed for prompt understanding, and which one? | Yes, optional. Default: a chat model on the owner's AI server, so prompts stay on the local network. Still open: which of its model names to use. Claude through the Anthropic API is an opt-in alternative |
 | 4 | Which speech-to-text endpoint? | Built in (Moonshine base), with the owner's AI server first when `JELLYMIND_STT_MODEL` is set |
-| 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | **Decided:** Vega first. Fire OS later, if wanted |
+| 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | **Decided:** Vega first. Fire OS later, if wanted. The owner has the newest Vega stick |
 | 6 | Electron or Tauri for desktop? | Electron |
 | 7 | Minimum Jellyfin version? | 12.x only |
 | 8 | In read-only mode, may the live server be asked to transcode? | No. The desktop app reads the original file and converts it locally |
@@ -1018,6 +1115,10 @@ it is used with read-only mode off.
 | 14 | If making lists in JellyMind is wanted later, where do they live? | Settled: on the server when read-only mode is off, on this device when it is on (section 3.4) |
 | 15 | Do titles saved in JellyMind become Jellyfin favourites? | Yes once read-only mode is off, so they appear in other Jellyfin apps. While it is on they stay on this device |
 | 16 | Which model is built in? | Settled by the owner: EmbeddingGemma, for its search quality. 213 MB, under Google's Gemma terms (section 4.9) |
+| 17 | With a JellyMind server, where do ratings, playlists and the Watch later queue live? | Settled by the owner: in JellyMind's own database, by Jellyfin user (section 4.11). Not written to Jellyfin |
+| 18 | Who may make and change the server's channels? | Settled by the owner: any signed-in viewer makes one; its maker or a Jellyfin administrator changes or deletes it |
+| 19 | What is a rating? | 1 to 5 stars, counted in recommendations. Assumed: the owner asked for rating, not for a scale |
+| 20 | Which computer runs the JellyMind server for the Fire TV? | Open |
 
 ## 9. References
 
