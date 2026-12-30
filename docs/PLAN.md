@@ -792,7 +792,12 @@ is; the app works out the lineup, from the same code as on the desktop, with wha
 Jellyfin.
 
 **4. The server on Windows, and looking after its database.** Built, and tested on a Mac against the mock.
-CI has a Windows job for it. The README says how to run it.
+CI has a Windows job for it, which first ran on 2026-12-30: on GitHub's Windows machine the unit tests pass,
+and the server starts, copies its database, stops, survives being cut off, goes back to a copy, and is
+installed as a startup task and removed again. That run found that stopping failed when no task was
+installed (PowerShell's exit code, now fixed) and that tests which write to disk many times need several
+times as long there. Not tried: the owner's own PC, with its settings, firewall and Jellyfin. The README
+says how to run it.
 
 - *Starting.* `node apps/server/src/main.ts` reads `settings.env`, and `secrets.env` beside it, from the user's own
   `JellyMindServer` folder, or from where `--settings` says. The environment wins over the files, and when it names a
@@ -1224,7 +1229,7 @@ What follows for the real app:
 
 | Item | Result |
 |---|---|
-| Read-only guard, spec test, mock server, fake AI provider, CI workflow | Built; all tests pass. The CI workflow has not run yet, as nothing is pushed |
+| Read-only guard, spec test, mock server, fake AI provider, CI workflow | Built; all tests pass, and CI runs them on every push |
 | Live read test (`pnpm live:smoke`) | Passes. Only GET requests sent. All posters and media files are safe to fetch |
 | WebSocket on 12.x | Connects with the API key |
 | Playback in Electron (`pnpm spike:playback`) | Works with local conversion, section 5. The window's own blocked requests never reached the mock |
