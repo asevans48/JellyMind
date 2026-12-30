@@ -19,6 +19,8 @@ export interface PolicyMode {
 /** Media and images found safe to fetch, from item data already read. See approvals.ts. */
 export interface Approvals {
   directPlay(itemId: string, mediaSourceId: string): boolean;
+  /** A local file or disc folder the server has examined, and so are the item's other versions. */
+  convertible(itemId: string, mediaSourceId: string): boolean;
   image(itemId: string, imageType: string, tag: string): boolean;
   /** The id is a library, series, season or collection, so scoping a query to it holds. */
   scope(id: string): boolean;
@@ -55,13 +57,15 @@ interface Rule {
   template: string;
   group: Group;
   check?: Check;
+  /** The server leaves this route out of its OpenAPI spec. */
+  unlisted?: true;
 }
 
 const ID = '[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 /** Parameters match narrow shapes, so `/Items/{itemId}` can never swallow `/Items/Counts`. */
 const SHAPES: Record<string, string> = {
   itemId: ID, userId: ID, seriesId: ID, collectionId: ID, routeItemId: ID, mediaSourceId: ID, routeMediaSourceId: ID, playlistId: ID,
-  imageType: '[a-z]+', index: '\\d+', imageIndex: '\\d+', routeIndex: '\\d+', width: '\\d+',
+  imageType: '[a-z]+', index: '\\d+', imageIndex: '\\d+', routeIndex: '\\d+', width: '\\d+', segment: '\\d+',
   routeFormat: 'vtt|srt|ass|ssa|js',
 };
 
@@ -164,14 +168,6 @@ const image: Check = ({ params, query, approvals }) => {
     : 'this image has not been vetted as stored on the server';
 };
 
-const playbackInfo: Check = ({ query, body }) => {
-  const b = body as { AutoOpenLiveStream?: unknown } | null | undefined;
-  if (typeof b !== 'object' || b === null || b.AutoOpenLiveStream !== false) {
-    return 'AutoOpenLiveStream must be false';
-  }
-  return query.has('autoOpenLiveStream') ? 'autoOpenLiveStream must not be in the query' : undefined;
-};
-
 /** Exactly these parameters, each once, and every id in `lists` a real one. */
 const only = (query: Query, names: string[], lists: string[] = []): string | undefined => {
   const keys = query.keys();
@@ -184,6 +180,48 @@ const fields = (body: unknown, allowed: Record<string, (v: unknown) => boolean>)
   const wrong = Object.entries(body).find(([k, v]) => !allowed[k]?.(v));
   return wrong ? `the ${wrong[0]} field is not allowed like that` : undefined;
 };
+
+const isNumber = (v: unknown) => Number.isSafeInteger(v);
+const isOneId = (v: unknown) => typeof v === 'string' && isId(v);
+const UNEXAMINED = 'this media source is not a file that item data showed the server has examined';
+/**
+ * Only known fields, spelled exactly: the server reads names in any case, and a query parameter beats the body. That
+ * leaves out LiveStreamId, which would open a live stream.
+ */
+const playbackInfo: Check = ({ params, query, body, approvals }) => {
+  const wrong = only(query, []) ?? fields(body, {
+    UserId: isOneId, MediaSourceId: isOneId, AutoOpenLiveStream: (v) => v === false, DeviceProfile: (v) => typeof v === 'object' && v !== null && !Array.isArray(v),
+    StartTimeTicks: isNumber, AudioStreamIndex: isNumber, SubtitleStreamIndex: isNumber, MaxStreamingBitrate: isNumber,
+  });
+  if (wrong) return wrong;
+  const b = body as { AutoOpenLiveStream?: unknown; DeviceProfile?: unknown; MediaSourceId?: string };
+  if (b.AutoOpenLiveStream !== false) return 'AutoOpenLiveStream must be false';
+  // Without one the server falls back to what the device registered.
+  if (!b.DeviceProfile) return 'needs a DeviceProfile';
+  return approvals?.convertible(params['itemId'] ?? '', b.MediaSourceId ?? '') ? undefined : UNEXAMINED;
+};
+
+/**
+ * Every parameter 12.4 puts into a TranscodingUrl (StreamInfo.ToUrl), and the two it adds for each segment. Left out on
+ * purpose: `liveStreamId`, `static`, and `params`, which can carry all the others.
+ */
+const HLS_QUERY = new Set([
+  'deviceprofileid', 'deviceid', 'mediasourceid', 'videocodec', 'audiocodec', 'audiostreamindex', 'subtitlestreamindex', 'videobitrate', 'audiobitrate',
+  'audiosamplerate', 'maxframerate', 'maxwidth', 'maxheight', 'segmentcontainer', 'segmentlength', 'minsegments', 'playsessionid', 'apikey',
+  'requirenonanamorphic', 'transcodingmaxaudiochannels', 'enablesubtitlesinmanifest', 'enablempegtsm2tsmode', 'estimatecontentlength', 'transcodeseekinfo',
+  'copytimestamps', 'requireavc', 'enableaudiovbrencoding', 'tag', 'subtitlemethod', 'subtitlecodec', 'transcodereasons', 'allowvideostreamcopy',
+  'allowaudiostreamcopy', 'alwaysburninsubtitlewhentranscoding', 'runtimeticks', 'actualsegmentlengthticks',
+]);
+/** Such as `h264-level`: what is known about a stream, or wanted of it. */
+const CODEC_OPTION = /^[a-z0-9_]+-[a-z0-9]+$/;
+const hls: Check = ({ params, query, approvals }) => {
+  const unknown = query.keys().find((k) => !HLS_QUERY.has(k) && !CODEC_OPTION.test(k));
+  if (unknown) return `the ${unknown} parameter has not been reviewed`;
+  // Without it nothing could stop the conversion.
+  if (!isId(query.one('playSessionId'))) return 'needs the play session it belongs to';
+  return approvals?.convertible(params['itemId'] ?? '', query.one('mediaSourceId') ?? '') ? undefined : UNEXAMINED;
+};
+
 const isName = (v: unknown) => typeof v === 'string' && v.trim() !== '';
 const areIds = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'string' && isId(x));
 const newPlaylist: Check = ({ query, body }) =>
@@ -230,8 +268,33 @@ export const RULES: readonly Rule[] = [
   { method: 'GET', template: '/QuickConnect/Connect', group: 'sign-in' },
   { method: 'POST', template: '/Users/AuthenticateWithQuickConnect', group: 'sign-in' },
 
-  // A query in intent, but it forces a metadata refresh on items with no probed video stream.
+  /*
+   * Converting video. Read in the 12.4 source (tag v12.4) on 2026-12-29. On only with `allowTranscode`, in read-only mode too.
+   *
+   * Asks how to play a file. It starts nothing and saves nothing, except that it refreshes all metadata of an item whose
+   * path is a .strm link or whose first media source has no known video stream (MediaSourceManager.GetPlaybackMediaSources).
+   * `convertible` rules both out.
+   */
   { method: 'POST', template: '/Items/{itemId}/PlaybackInfo', group: 'playback-info', check: playbackInfo },
+  // Written on the spot from what the server knows. Starts nothing, saves nothing.
+  { method: 'GET', template: '/Videos/{itemId}/master.m3u8', group: 'transcode', check: hls, unlisted: true },
+  /*
+   * The list of pieces. Starts no conversion. When the picture of an .mkv file is only repackaged, the server reads where
+   * its key frames are and keeps that in its database (table KeyframeData, by item id). Nothing a viewer sees changes.
+   */
+  { method: 'GET', template: '/Videos/{itemId}/main.m3u8', group: 'transcode', check: hls, unlisted: true },
+  /*
+   * One piece. Starts ffmpeg, also after a stop, which writes pieces to the server's transcode folder and a log with the
+   * file's path to its log folder. To draw subtitles in, the server first takes subtitles and fonts out of the file into its
+   * own data folder, and keeps them. The media file and its metadata are only read.
+   */
+  { method: 'GET', template: '/Videos/{itemId}/hls1/main/{segment}.ts', group: 'transcode', check: hls, unlisted: true },
+  /*
+   * Ends ffmpeg and deletes its pieces. The server looks only at the play session when there is one, whoever it belongs to,
+   * and at the device when there is none: that would end everything the device has running. So both are needed.
+   */
+  { method: 'DELETE', template: '/Videos/ActiveEncodings', group: 'transcode', unlisted: true, check: ({ query }) =>
+    only(query, ['deviceId', 'playSessionId']) ?? (isId(query.one('playSessionId')) ? undefined : 'needs one play session') },
 
   { method: 'POST', template: '/Sessions/Playing', group: 'report' },
   { method: 'POST', template: '/Sessions/Playing/Progress', group: 'report' },
@@ -295,8 +358,6 @@ function groupAllowed(group: Group, mode: PolicyMode): boolean {
   }
 }
 
-const HLS = /^\/(?:videos|audio)\/[0-9a-f-]{32,36}\/(?:master\.m3u8|main\.m3u8|live\.m3u8|stream(?:\.\w+)?|hls1\/[\w-]+\/[\w-]+\.\w+)$/i;
-
 export function decide(request: PolicyRequest, mode: PolicyMode, approvals?: Approvals): Decision {
   const deny = (reason: string): Decision => ({ allowed: false, reason });
   const method = request.method.toUpperCase();
@@ -321,10 +382,6 @@ export function decide(request: PolicyRequest, mode: PolicyMode, approvals?: App
     const problem = rule.check?.({ params, query, body: request.body, approvals });
     if (problem === undefined) return { allowed: true, rule: `${method} ${rule.template}` };
     blocked = problem;
-  }
-  // Playlist and segment routes are not in the spec; they come from the server's TranscodingUrl.
-  if (method === 'GET' && groupAllowed('transcode', mode) && HLS.test(path)) {
-    return { allowed: true, rule: 'GET transcode' };
   }
   return deny(blocked ?? 'not on the allowlist');
 }

@@ -8,6 +8,7 @@ import {
   COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, CHILD_USER_ID, OTHER_USER_ID, RESTRICTED, SHOWS_LIBRARY, USER_ID,
   type MockItem, type MockList, type MockUser, type UserData,
 } from './library.ts';
+import { answer, convertPiece, copied, EMPTY_PIECE, mainPlaylist, masterPlaylist, pieceLength, type Profile, type Rights } from './convert.ts';
 import { checkRequest, checkResponse, matchOperation } from './validate.ts';
 
 export const MOCK_PRODUCT = 'JellyMind Mock Jellyfin';
@@ -31,19 +32,30 @@ export interface RecordedRequest {
   body: unknown;
 }
 
-/** A real media file that every title plays, for playback tests. */
+/** A media file, for playback tests. */
 export interface MockMedia {
-  file: string;
+  /** A real one. Without it a few fixed bytes are sent. */
+  file?: string;
   container: string;
   seconds: number;
-  streams: Record<string, unknown>[];
+  streams: readonly Record<string, unknown>[];
+  /** Changes what item data says about it, such as `{ VideoType: 'Dvd' }`. */
+  source?: Record<string, unknown>;
+}
+/** A title being converted, from the first piece asked for until it is stopped. */
+export interface MockConversion {
+  itemId: string;
+  playSessionId: string;
+  deviceId: string;
+  /** What is only repackaged. */
+  copied: { video: boolean; sound: boolean };
 }
 
 interface Reply {
   status: number;
   body?: unknown;
   /** Sent as it is, and not checked against the spec. */
-  raw?: { type: string; data?: string; file?: string };
+  raw?: { type: string; data?: string | Buffer; file?: string };
 }
 interface Context {
   /** Undefined for an API key, as on the real server. */
@@ -51,6 +63,8 @@ interface Context {
   params: Record<string, string>;
   query: URLSearchParams;
   body: Record<string, unknown>;
+  token: string;
+  deviceId: string;
 }
 type Handler = (ctx: Context) => Reply;
 
@@ -67,8 +81,19 @@ const NOTHING: ReadonlySet<string> = new Set();
 const USERS: readonly MockUser[] = [
   { id: USER_ID, ...MOCK_USER, hidden: NOTHING }, { id: CHILD_USER_ID, ...MOCK_CHILD, hidden: RESTRICTED }, { id: OTHER_USER_ID, ...MOCK_OTHER, hidden: NOTHING },
 ];
+/** Jellyfin leaves these out of its spec. The last one starts a conversion. */
+const UNLISTED = {
+  'DELETE /Videos/ActiveEncodings': /^\/videos\/activeencodings$/i,
+  'GET /Videos/{itemId}/master.m3u8': /^\/videos\/([0-9a-f-]+)\/master\.m3u8$/i,
+  'GET /Videos/{itemId}/main.m3u8': /^\/videos\/([0-9a-f-]+)\/main\.m3u8$/i,
+  'GET /Videos/{itemId}/hls1/{playlistId}/{segmentId}.{container}': /^\/videos\/([0-9a-f-]+)\/hls1\/main\/(\d+)\.ts$/i,
+};
+const ALL_RIGHTS: Rights = { video: true, sound: true, repackage: true };
 export interface MockOptions {
+  /** What every title plays, unless `files` says otherwise. */
   media?: MockMedia;
+  /** Converts for real with this ffmpeg, which needs libx264. Without it, pieces are a few fixed bytes. */
+  ffmpeg?: string;
   /** Instead of the small library. Nothing is added to these, such as people. */
   library?: { titles: MockItem[]; lists: MockList[] };
   /** Beside the usual three. */
@@ -81,6 +106,12 @@ export class MockJellyfin {
   readonly titles: MockItem[];
   /** Ids of users. Can be changed, as on a real server. */
   readonly administrators = new Set<string>();
+  /** By title id, for titles with a file of their own. Can be changed. */
+  readonly files = new Map<string, MockMedia>();
+  /** By user id, what those may convert who may not do everything. Can be changed. */
+  readonly rights = new Map<string, Rights>();
+  readonly #conversions = new Map<string, MockConversion>();
+  readonly #ffmpeg: string | undefined;
   /** Every request that reached a route, in order. */
   readonly requests: RecordedRequest[] = [];
   /** To the user behind it. An API key has none. */
@@ -95,8 +126,9 @@ export class MockJellyfin {
   #server: Server | undefined;
   url = '';
 
-  constructor({ media, library, users = [] }: MockOptions = {}) {
+  constructor({ media, ffmpeg, library, users = [] }: MockOptions = {}) {
     this.#media = media;
+    this.#ffmpeg = ffmpeg;
     this.titles = library?.titles ?? structuredClone([...LIBRARY]);
     this.#allLists = library?.lists ?? structuredClone([...LISTS]);
     this.#people = library ? [] : PEOPLE;
@@ -143,6 +175,14 @@ export class MockJellyfin {
     return this.#allLists.find((l) => l.Name === name)?.items.map((i) => this.#item(i)?.Name ?? '?');
   }
 
+  /** Conversions that nobody has stopped. The real server also ends one a minute after the last piece was asked for. */
+  get conversions(): MockConversion[] {
+    return [...this.#conversions.values()];
+  }
+  #mediaOf(item: MockItem): MockMedia | undefined {
+    return item.Type === 'Series' ? undefined : (this.files.get(item.Id) ?? this.#media);
+  }
+
   /** The requests that would have changed a real server. */
   get writes(): RecordedRequest[] {
     return this.requests.filter((r) => r.method !== 'GET');
@@ -153,6 +193,12 @@ export class MockJellyfin {
     try {
       const url = new URL(req.url ?? '/', this.url);
       const method = req.method ?? 'GET';
+      for (const [route, pattern] of Object.entries(UNLISTED)) {
+        const found = route.startsWith(`${method} `) ? pattern.exec(url.pathname) : null;
+        if (!found) continue;
+        this.requests.push({ method, route, path: url.pathname, query: Object.fromEntries(url.searchParams), body: undefined });
+        return await this.#stream(url, found[1], found[2], /Token="([^"]*)"/.exec(req.headers.authorization ?? '')?.[1]);
+      }
       const matched = matchOperation(method, url.pathname);
       if (!matched) return problem(404, `${method} ${url.pathname} is not in the Jellyfin ${SPEC_VERSION} spec`);
 
@@ -182,6 +228,7 @@ export class MockJellyfin {
       if (!handler) return problem(501, `${route} is not implemented by the mock`);
       const reply = handler({
         tokenUser: this.#tokens.get(token), params: matched.params, query: url.searchParams, body: (body ?? {}) as Record<string, unknown>,
+        token, deviceId: decodeURIComponent(/DeviceId="([^"]*)"/.exec(req.headers.authorization ?? '')?.[1] ?? 'mock'),
       });
       if (reply.status < 400 && !reply.raw) {
         const wrong = checkResponse(matched.op, reply.status, reply.body);
@@ -191,6 +238,38 @@ export class MockJellyfin {
     } catch (e) {
       return problem(500, e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /** The routes that are not in the spec: a playlist, a piece of video, or the end of a conversion. */
+  async #stream(url: URL, itemId: string | undefined, piece: string | undefined, headerToken: string | undefined): Promise<Reply> {
+    const query = new Map([...url.searchParams].map(([k, v]) => [k.toLowerCase(), v]));
+    // A player sends no header, so the address carries the token.
+    const token = headerToken ?? query.get('apikey') ?? '';
+    if (!this.#tokens.has(token)) return { status: 401 };
+    const [playSessionId, deviceId] = [query.get('playsessionid') ?? '', query.get('deviceid') ?? ''];
+    if (itemId === undefined) {
+      if (!playSessionId || !deviceId) return { status: 400 };
+      // As on the real server, whichever device it belongs to.
+      this.#conversions.delete(playSessionId);
+      return { status: 204 };
+    }
+    const item = this.#item(itemId);
+    const media = item && this.#mediaOf(item);
+    if (!item || !media) return { status: 404 };
+    const user = this.#tokens.get(token);
+    // An API key belongs to nobody, so nothing holds it back.
+    const kept = copied(query, this.#source(item, media), (user && this.rights.get(user)) || ALL_RIGHTS);
+    const length = pieceLength(kept.video);
+    const playlist = (data: string): Reply => ({ status: 200, raw: { type: 'application/vnd.apple.mpegurl', data } });
+    if (/master\.m3u8$/i.test(url.pathname)) return playlist(masterPlaylist(url.search));
+    if (piece === undefined) return playlist(mainPlaylist(url.search, media.seconds, length));
+    if (!query.has('runtimeticks') || !query.has('actualsegmentlengthticks') || query.has('starttimeticks')) return { status: 400 };
+    this.#conversions.set(playSessionId, { itemId: item.Id, playSessionId, deviceId, copied: kept });
+    const start = Number(piece) * length;
+    const data = this.#ffmpeg && media.file
+      ? await convertPiece(this.#ffmpeg, media.file, { start, seconds: Math.min(length, media.seconds - start), audioIndex: query.get('audiostreamindex'), copied: kept })
+      : EMPTY_PIECE;
+    return { status: 200, raw: { type: 'video/mp2t', data } };
   }
 
   #data(itemId: string): UserData {
@@ -209,6 +288,7 @@ export class MockJellyfin {
       return Object.fromEntries(Object.entries(all).filter(([k]) => (k === 'UserData' ? user : !ASK_FOR.has(k) || asked.has(k))));
     }
     const d = this.#data(item.Id);
+    const media = this.#mediaOf(item);
     const ticks = this.#ticks(item);
     const pct = ticks ? (100 * d.PlaybackPositionTicks) / ticks : 0;
     const episodes = item.Type === 'Series' ? this.titles.filter((i) => i.SeriesId === item.Id) : [];
@@ -220,21 +300,22 @@ export class MockJellyfin {
       ...(ticks ? { RunTimeTicks: ticks } : {}),
       ...art(item.Id),
       ...(item.SeriesId ? { SeriesPrimaryImageTag: 'art' } : { People: [...(item.People ?? []), ...this.#people], Studios: [{ Name: 'Invented Pictures' }] }),
-      ...(this.#media && item.Type !== 'Series' ? { MediaSources: [this.#source(item, this.#media)] } : {}),
+      ...(media ? { MediaSources: [this.#source(item, media)] } : {}),
       MediaType: item.Type === 'Series' ? 'Unknown' : 'Video',
       UserData: { ...d, ...played, Key: item.Id, ItemId: item.Id, ...(pct > 0 ? { PlayedPercentage: pct } : {}) },
     };
   }
 
   #ticks(item: MockItem): number | undefined {
-    return item.RunTimeTicks && this.#media ? this.#media.seconds * TICKS_PER_SECOND : item.RunTimeTicks;
+    const media = this.#mediaOf(item);
+    return item.RunTimeTicks && media ? media.seconds * TICKS_PER_SECOND : item.RunTimeTicks;
   }
 
-  #source(item: MockItem, media: MockMedia) {
+  #source(item: MockItem, media: MockMedia): Record<string, unknown> {
     return {
-      Id: item.Id, Name: item.Name, Protocol: 'File', Path: `/media/${item.Id}.${media.container}`, IsRemote: false,
+      Id: item.Id, Name: item.Name, Protocol: 'File', Path: `/media/${item.Id}.${media.container.startsWith('mov,mp4') ? 'mp4' : media.container.split(',')[0]}`, IsRemote: false,
       VideoType: 'VideoFile', Container: media.container, RunTimeTicks: media.seconds * TICKS_PER_SECOND,
-      MediaStreams: media.streams,
+      MediaStreams: media.streams, ...media.source,
     };
   }
 
@@ -305,8 +386,12 @@ export class MockJellyfin {
     this.#tokens.set(token, id);
     return { status: 200, body: { User: this.#user(id), AccessToken: token, ServerId: 'mock' } };
   }
+  #policy(id: string) {
+    const may = this.rights.get(id) ?? ALL_RIGHTS;
+    return { EnableVideoPlaybackTranscoding: may.video, EnableAudioPlaybackTranscoding: may.sound, EnablePlaybackRemuxing: may.repackage };
+  }
   #user(id = USER_ID) {
-    return { Name: this.#users.get(id)?.username, Id: id, HasPassword: true, Policy: { IsAdministrator: this.administrators.has(id), AuthenticationProviderId: 'mock', PasswordResetProviderId: 'mock' } };
+    return { Name: this.#users.get(id)?.username, Id: id, HasPassword: true, Policy: { ...this.#policy(id), IsAdministrator: this.administrators.has(id), AuthenticationProviderId: 'mock', PasswordResetProviderId: 'mock' } };
   }
 
   /** Apply a playback position the way Jellyfin's resume rules do. */
@@ -349,6 +434,7 @@ export class MockJellyfin {
     }),
     'GET /Users': () => ({ status: 200, body: [...this.#users.keys()].map((id) => this.#user(id)) }),
     'GET /Users/Me': ({ tokenUser }) => (tokenUser ? { status: 200, body: this.#user(tokenUser) } : { status: 400 }),
+    'GET /Users/{userId}': ({ params }) => (this.#users.has(plain(params['userId'])) ? { status: 200, body: this.#user(plain(params['userId'])) } : { status: 404 }),
     'GET /Library/VirtualFolders': () => ({
       status: 200,
       body: [
@@ -426,8 +512,31 @@ export class MockJellyfin {
       status: 200,
       raw: { type: 'image/svg+xml', data: artwork(plain(params['itemId']), params['imageType'] ?? '') },
     }),
-    'GET /Videos/{itemId}/stream': () =>
-      this.#media ? { status: 200, raw: { type: 'video/x-matroska', file: this.#media.file } } : { status: 404 },
+    'GET /Videos/{itemId}/stream': ({ params }) => {
+      const item = this.#item(params['itemId']);
+      const media = item && this.#mediaOf(item);
+      return media ? { status: 200, raw: { type: 'video/x-matroska', ...(media.file ? { file: media.file } : { data: EMPTY_PIECE }) } } : { status: 404 };
+    },
+    'POST /Items/{itemId}/PlaybackInfo': ({ params, body, query, token, tokenUser, deviceId }) => {
+      const item = this.#item(params['itemId']);
+      const user = tokenUser ?? plain(body['UserId']);
+      if (!item || !this.#sees(user, item)) return { status: 404 };
+      // The real server needs a user to look up what is allowed.
+      if (!this.#users.has(user)) return { status: 404 };
+      const media = this.#mediaOf(item);
+      const source = media && this.#source(item, media);
+      if (!source || plain(body['MediaSourceId']) !== item.Id) return { status: 200, body: { MediaSources: [], ErrorCode: 'NoCompatibleStream' } };
+      // Here the real server would refresh the item's metadata, or open a live stream. Nothing may ask for that.
+      const examined = !/\.strm$/i.test(String(source['Path'])) && (source['MediaStreams'] as { Type?: string }[]).some((s) => s.Type === 'Video');
+      if (!examined || body['AutoOpenLiveStream'] !== false || body['LiveStreamId'] || query.size) return { status: 418 };
+      const PlaySessionId = randomBytes(16).toString('hex');
+      const number = (name: string) => body[name] as number | undefined;
+      const answered = answer({
+        itemId: item.Id, source, profile: body['DeviceProfile'] as Profile, rights: this.rights.get(user) ?? ALL_RIGHTS, deviceId, token, playSessionId: PlaySessionId,
+        audioIndex: number('AudioStreamIndex'), subtitleIndex: number('SubtitleStreamIndex'), maxBitrate: number('MaxStreamingBitrate'),
+      });
+      return { status: 200, body: { MediaSources: [answered], PlaySessionId } };
+    },
     'GET /UserItems/Resume': ({ query, tokenUser }) =>
       this.#page(
         this.#filter(query, plain(query.get('userId')) || tokenUser)

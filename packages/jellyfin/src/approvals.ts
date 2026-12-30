@@ -3,22 +3,30 @@ import type { Approvals } from './policy.ts';
 
 const norm = (id: string) => id.replaceAll('-', '').toLowerCase();
 
-/** Why a media source cannot be fetched without the server refreshing it or starting ffmpeg. */
-export function directPlayBlocker(source: NonNullable<BaseItemDto['MediaSources']>[number]): string | undefined {
+type Source = NonNullable<BaseItemDto['MediaSources']>[number];
+
+/** Why the server must not be asked to convert a media source: it could refresh the item, or reach outside its own files. */
+export function conversionBlocker(source: Source): string | undefined {
   if (!source.Id) return 'no media source id';
   if (source.Protocol !== 'File' || source.IsRemote) return 'not a local file';
   if (!source.Path || /\.strm$/i.test(source.Path)) return 'a .strm link, which the server would re-probe';
-  if (source.VideoType !== 'VideoFile') return 'a disc image or folder, which needs ffmpeg';
-  if (source.IsInfiniteStream || source.RequiresOpening) return 'a live stream';
+  if (source.IsInfiniteStream || source.RequiresOpening || source.LiveStreamId) return 'a live stream';
   if (!source.MediaStreams?.some((s) => s.Type === 'Video')) {
     return 'no known video stream, so the server would re-probe it';
   }
   return undefined;
 }
 
+/** Why a media source cannot be fetched without the server refreshing it or starting ffmpeg. */
+export function directPlayBlocker(source: Source): string | undefined {
+  return conversionBlocker(source) ?? (source.VideoType === 'VideoFile' ? undefined : 'a disc image or folder, which needs ffmpeg');
+}
+
 /** Remembers which media and images are safe to fetch, judged from item data already read. */
 export class ApprovalRegistry implements Approvals {
   readonly #media = new Set<string>();
+  /** Per item, the sources that may be converted. */
+  readonly #convertible = new Map<string, ReadonlySet<string>>();
   readonly #images = new Set<string>();
   readonly #scopes = new Set<string>();
   readonly #playlists = new Set<string>();
@@ -41,6 +49,11 @@ export class ApprovalRegistry implements Approvals {
         const key = `${norm(item.Id)}/${norm(source.Id ?? '')}`;
         if (directPlayBlocker(source) === undefined) this.#media.add(key);
         else this.#media.delete(key);
+      }
+      // The server looks at whichever source comes first for this user, not at the one asked for. So all have to be good.
+      if (item.MediaSources) {
+        const good = item.MediaSources.every((s) => conversionBlocker(s) === undefined);
+        this.#convertible.set(norm(item.Id), new Set(good ? item.MediaSources.map((s) => norm(s.Id ?? '')) : []));
       }
     }
   }
@@ -83,6 +96,9 @@ export class ApprovalRegistry implements Approvals {
   }
   directPlay(itemId: string, mediaSourceId: string): boolean {
     return this.#media.has(`${norm(itemId)}/${norm(mediaSourceId)}`);
+  }
+  convertible(itemId: string, mediaSourceId: string): boolean {
+    return this.#convertible.get(norm(itemId))?.has(norm(mediaSourceId)) === true;
   }
   image(itemId: string, imageType: string, tag: string): boolean {
     return this.#images.has(this.#imageKey(itemId, imageType, tag));

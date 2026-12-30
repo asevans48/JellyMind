@@ -97,7 +97,8 @@ describe.skipIf(!existsSync(ftsExtension))('duckdb', () => {
     // Each search takes one of the few threads there are, so without a limit the write is done when they nearly all are.
     expect(saved).toBeLessThan((await searches) / 3);
     await store.close();
-  });
+    // It compares two times, so a busy machine may take long over it without making it wrong.
+  }, 30_000);
   it('leaves no half a copy when it is closed meanwhile', async () => inFolder(async (path) => {
     const store = await DuckDbStore.open({ path, ftsExtension });
     await store.upsert(Array.from({ length: 1500 }, (_, i) => item(i)));

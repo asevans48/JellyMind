@@ -214,7 +214,7 @@ change the library as a side effect, so "GET only" is not enough by itself:
 | Direct play, `GET /Videos/{itemId}/stream` with `static=true` | Allowed once item data shows an ordinary local file with a known video stream |
 | WebSocket: receive library changes, send keep-alives | Allowed |
 | Every request that is not a GET | Blocked: playback reporting, played, favourite, rating, playlists and collections. The one exception is signing in, when the viewer does so in the app |
-| Transcoding, remuxing and `PlaybackInfo` | Blocked unless `allowTranscode` is set. The desktop app leaves it off and converts on the viewer's own machine (section 5). A device that cannot convert, such as a Fire TV or a phone, sets it and asks Jellyfin (section 4.11, item 5) |
+| Transcoding, remuxing and `PlaybackInfo` | Blocked unless `allowTranscode` is set. The desktop app leaves it off and converts on the viewer's own machine (section 5). A device that cannot convert, such as a Fire TV or a phone, sets it and asks Jellyfin (section 4.11, item 5). That adds two requests that are not GETs, in read-only mode too: the question how to play a file, and the request to stop converting. What Jellyfin then writes of its own is listed there |
 | Metadata, library and admin routes | Blocked in every mode |
 | Anything else | Blocked until someone reviews it |
 
@@ -839,8 +839,59 @@ stream and runs no ffmpeg, so the converter of its own that stood here is droppe
   convert are set in Jellyfin's dashboard and in each user's permissions. JellyMind adds no limit of
   its own, so there is no "all converters are busy" from JellyMind. A viewer whose Jellyfin account
   may not convert is told so in plain words.
-- *What it costs the owner's PC.* Most of that library is MPEG-2 from DVDs (section 5), which the
-  Fire TV cannot play, so most titles need a full conversion there. Not measured on that PC yet.
+- *What it costs the owner's PC.* Counted on the owner's library on 2026-12-29 with reads only
+  (`apps/desktop/test/survey.ts`, an estimate from each file's formats; Jellyfin was not asked):
+
+  | | Files | Play as they are | Repackaged | Sound converted | Fully converted |
+  |---|---|---|---|---|---|
+  | Movies | 410 | 0 | 0 | 18 | 392 |
+  | Episodes | 2,665 | 424 | 33 | 174 | 2,034 |
+
+  So four files in five need a full conversion on a Fire TV, nearly all of them MPEG-2 from DVDs.
+  How many of those the PC can convert at once has not been measured.
+
+Built, against the mock only. `packages/jellyfin` has the description of what a Fire TV plays
+(`device.ts`), the question to Jellyfin and its answer as a plan for the player (`playback()`), the
+stop (`stopConversion()`), and a change of sound track, subtitle or place as one call. The rules
+allow the question, the two playlists, the pieces and the stop, each with reviewed parameters only.
+Nothing uses it yet: the Fire TV app will, and the desktop and server keep `allowTranscode` off.
+
+What the Jellyfin 12.4 source says these requests write, read on 2026-12-29:
+
+| Request | What Jellyfin writes |
+|---|---|
+| The question how to play a file | Nothing, for a file it has examined. For a `.strm` link, or a title whose first version has no known video stream, it would refresh the metadata, so the rules refuse those, and a title with any unexamined version |
+| The first playlist | Nothing |
+| The list of pieces | When an MKV file's picture is only repackaged, it works out where the key frames are and keeps that in its database. Nothing a viewer sees changes |
+| A piece | Starts ffmpeg, which writes pieces to the transcode folder and a log to the log folder. With a subtitle drawn in, it first takes subtitles and fonts out of the file into its own data folder, and keeps them |
+| The stop | Ends ffmpeg and deletes the pieces |
+
+No media file and no metadata a viewer sees is written. The key frame positions and the extracted
+subtitles and fonts stay on the server afterwards, which is more than temporary files.
+
+What the player has to know:
+
+- Stop the player before stopping the conversion: a piece asked for afterwards starts it again.
+- The stream covers the whole title from its beginning, so the player jumps to the place itself.
+- Without playback reports, Jellyfin ends a conversion about a minute after the last piece was
+  asked for, and the next piece starts it again.
+- An account that may not convert gets no error from Jellyfin: it sends the picture or sound
+  unconverted, which on a Fire TV never starts and gives no error. So the app reads the account's
+  permissions itself and says so in plain words.
+- The stream's address carries the viewer's token. It is never logged, shown or stored. The TV
+  signs in as the viewer, never with the administrator's API key.
+- Without a bitrate limit Jellyfin assumes 8 Mbit/s and would convert larger files for that alone, so
+  the app names a limit far above any file. Without "no subtitle" it may pick one from the
+  viewer's settings and convert the whole picture to draw it in, so the app always says which.
+
+Assumed on the safe side, because the test app did not show otherwise; each costs the server work
+if wrong, and is to be tried on a real stick: no HEVC inside HLS, stereo at most, 8-bit picture
+only (so no HDR), no interlaced H.264 or HEVC, HEVC in MP4 labelled `hvc1` only, and only a file's
+first sound track without repackaging. A chosen subtitle is drawn into the picture.
+
+Not checked: anything against a real Jellyfin or a real stick. `apps/desktop/test/convert-check.ts`
+asks a server to convert the beginning of one title and stops it again; it refuses to run without
+`--may-start-a-conversion`, and has only been run against the mock.
 
 **6. A load test.** Built, for one process. `pnpm load` starts the mock Jellyfin with an invented library,
 a stand-in AI server that takes four at a time and lines the rest up, and the real server in a process of
@@ -955,7 +1006,7 @@ Finish watching row for movies.
   not come back.
 - The packaged app carries its own ffmpeg (section 6.8). While developing, the machine's is used when
   `scripts/build-ffmpeg.sh` has not been run. The Windows and Linux encoders have not been tried.
-- hls.js and server transcoding are used only when `allowTranscode` is on.
+- The desktop app never asks the server to convert: it keeps `allowTranscode` off.
 - Text subtitles inside the file are drawn by the app. Most subtitles here are DVD images, which ffmpeg
   draws into the picture locally. Subtitles in separate files are not supported yet.
 - Trickplay thumbnails, media segment skip buttons, progress reporting.
@@ -1115,7 +1166,8 @@ app, and changing or deleting channels from the console.
 What follows for the real app:
 
 - Something must convert video and sound for the stick. Jellyfin does (decision 24, and section
-  4.11 item 5). MKV needs at least repackaging so that jumps work.
+  4.11 item 5, which also lists what the player has to do). MKV needs at least repackaging so that
+  jumps work.
 - The player refuses `http://` addresses without telling the app, unless the manifest lists them under
   `[network-traffic-policy.cleartext] allowed-domains`. `fetch` is not affected. The app cannot
   know a home server's address in advance, so it needs `"*"` or HTTPS on Core; whether the

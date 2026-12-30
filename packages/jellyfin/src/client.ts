@@ -1,12 +1,14 @@
 import { Jellyfin, type Api } from '@jellyfin/sdk';
 import type {
-  BaseItemDto, BaseItemKind, ItemFields, PlaybackProgressInfo, PlaybackStartInfo, PlaybackStopInfo,
+  BaseItemDto, BaseItemKind, ItemFields, PlaybackInfoDto, PlaybackInfoResponse, PlaybackProgressInfo, PlaybackStartInfo, PlaybackStopInfo,
   UserItemDataDto,
 } from '@jellyfin/sdk/lib/generated-client/models/index.js';
 import { getAuthenticationApi } from '@jellyfin/sdk/lib/utils/api/authentication-api.js';
 import type { JellyfinConfig } from '@jellymind/contracts';
 import axios, { type AxiosInstance } from 'axios';
 import { ApprovalRegistry } from './approvals.ts';
+import { deviceProfile, type Device } from './device.ts';
+import { PlaybackRefused, workIn, type PlaybackOptions, type PlaybackPlan } from './playback.ts';
 import { decide, REVIEWED_VERSION, type PolicyMode } from './policy.ts';
 
 export class ReadOnlyViolation extends Error {
@@ -71,6 +73,12 @@ export interface LibraryEvents {
 
 /** So that no address gets too long. */
 const chunks = (ids: readonly string[], size = 80): string[][] => Array.from({ length: Math.ceil(ids.length / size) }, (_, i) => ids.slice(i * size, (i + 1) * size));
+/** For requests about playing. The error axios makes holds the request, and so the viewer's token. */
+const plainly = <T>(request: Promise<T>): Promise<T> =>
+  request.catch((e: unknown) => {
+    if (!axios.isAxiosError(e)) throw e;
+    throw new Error(e.response ? `Jellyfin answered ${e.response.status}` : `Jellyfin did not answer (${e.code ?? 'no reason given'})`);
+  });
 const path = (template: string, id: string) => template.replace('{id}', encodeURIComponent(id));
 
 /**
@@ -85,6 +93,7 @@ export class JellyfinClient {
   readonly #api: Api;
   readonly #http: AxiosInstance;
   readonly #config: JellyfinConfig;
+  readonly #deviceId: string;
   #userId: string | undefined;
   #name: string | undefined;
   /** An API key has no user behind it, which changes what is safe to ask for. */
@@ -94,6 +103,7 @@ export class JellyfinClient {
 
   constructor(config: JellyfinConfig, identity: ClientIdentity) {
     this.#config = config;
+    this.#deviceId = identity.deviceId;
     this.#userId = config.userId;
     this.mode = {
       readOnly: config.readOnly,
@@ -381,6 +391,86 @@ export class JellyfinClient {
     })}`;
     this.assertAllowed('GET', url);
     return url;
+  }
+
+  /**
+   * Asks Jellyfin how this device can play a title. Needs `allowTranscode`. Starts no conversion: that happens when the
+   * player asks for the first piece of the stream. Throws PlaybackRefused when it cannot be played.
+   */
+  async playback(itemId: string, device: Device, options: PlaybackOptions = {}): Promise<PlaybackPlan> {
+    const [item] = await plainly(this.itemsById([itemId], ['MediaSources']));
+    const plain = (id: string | null | undefined) => id?.replaceAll('-', '').toLowerCase();
+    const wanted = plain(options.mediaSourceId);
+    const source = item?.MediaSources?.find((s) => !wanted || plain(s.Id) === wanted);
+    if (!source?.Id || !this.approvals.convertible(itemId, source.Id)) throw new PlaybackRefused('not-examined');
+
+    const question: PlaybackInfoDto = {
+      UserId: this.userId, MediaSourceId: source.Id, DeviceProfile: deviceProfile(device), AutoOpenLiveStream: false,
+      // Without a number Jellyfin picks a subtitle by the viewer's settings, and would convert the video to draw it in.
+      SubtitleStreamIndex: options.subtitleIndex ?? -1,
+      ...(options.audioIndex === undefined ? {} : { AudioStreamIndex: options.audioIndex }),
+      ...(options.start ? { StartTimeTicks: Math.round(options.start * 1e7) } : {}),
+      ...(options.maxBitrate === undefined ? {} : { MaxStreamingBitrate: options.maxBitrate }),
+    };
+    const answer = (await plainly(this.#send('POST', path('/Items/{id}/PlaybackInfo', itemId), question))) as PlaybackInfoResponse;
+    if (answer.ErrorCode) throw new PlaybackRefused(answer.ErrorCode === 'NotAllowed' ? 'not-allowed' : 'no-way');
+    const offered = answer.MediaSources?.find((s) => plain(s.Id) === plain(source.Id));
+    if (!offered || !answer.PlaySessionId) throw new PlaybackRefused('no-way');
+
+    const plan = {
+      itemId, mediaSourceId: source.Id, playSessionId: answer.PlaySessionId, start: options.start ?? 0,
+      audioIndex: offered.DefaultAudioStreamIndex ?? options.audioIndex, subtitleIndex: options.subtitleIndex, maxBitrate: options.maxBitrate,
+    };
+    if (offered.SupportsDirectPlay) {
+      return { ...plan, kind: 'file', work: 'as-is', url: this.directPlayUrl(itemId, source.Id), authorization: this.authorizationHeader };
+    }
+    // Relative to the server's own address, which may have a path. Without rights to convert it can be missing, or be no HLS address.
+    const at = offered.TranscodingUrl;
+    if (!at?.startsWith('/') || offered.TranscodingSubProtocol !== 'hls') {
+      const may = await this.#mayConvert();
+      throw new PlaybackRefused(may.video && may.sound && may.repackage ? 'no-way' : 'not-allowed');
+    }
+    const { work, sound, reasons } = workIn(at, offered, device);
+    // For an account that may not convert, Jellyfin still returns an address, and then sends the picture or the sound
+    // unconverted. A Fire TV shows nothing at all for that, not even an error.
+    if (work !== 'repackaged') {
+      const may = await this.#mayConvert();
+      if ((work === 'converted' && !may.video) || (sound && !may.sound)) throw new PlaybackRefused('not-allowed');
+    }
+    const url = `${this.#config.url}${at}`;
+    this.assertAllowed('GET', url);
+    return { ...plan, kind: 'stream', work, reasons, url };
+  }
+
+  async #mayConvert(): Promise<{ video: boolean; sound: boolean; repackage: boolean }> {
+    type Policy = { EnableVideoPlaybackTranscoding?: boolean; EnableAudioPlaybackTranscoding?: boolean; EnablePlaybackRemuxing?: boolean };
+    const { Policy: p } = await plainly(this.#get<{ Policy?: Policy }>(path('/Users/{id}', this.userId)));
+    return { video: p?.EnableVideoPlaybackTranscoding !== false, sound: p?.EnableAudioPlaybackTranscoding !== false, repackage: p?.EnablePlaybackRemuxing !== false };
+  }
+
+  /**
+   * Ends a conversion, so nothing keeps running on the server. Stop the player first: a piece it asks for afterwards
+   * starts the conversion again. Harmless when none is running.
+   */
+  async stopConversion(playSessionId: string): Promise<void> {
+    await plainly(this.#send('DELETE', `/Videos/ActiveEncodings?${new URLSearchParams({ deviceId: this.#deviceId, playSessionId })}`));
+  }
+
+  /**
+   * Another sound track, subtitle, limit or place: ends the running conversion, then asks again. What `change` leaves out
+   * stays as it was, so give `start` too when the viewer has moved on. Stop the player first, as for `stopConversion`.
+   */
+  async changePlayback(plan: PlaybackPlan, device: Device, change: PlaybackOptions): Promise<PlaybackPlan> {
+    if (plan.kind === 'stream') await this.stopConversion(plan.playSessionId);
+    const { mediaSourceId, start, audioIndex, subtitleIndex, maxBitrate } = plan;
+    return this.playback(plan.itemId, device, { mediaSourceId, start, audioIndex, subtitleIndex, maxBitrate, ...change });
+  }
+
+  /** Fetches a playlist or a piece of a planned stream, for checks. A player does this by itself. The first piece starts the conversion. */
+  async readStream(url: string): Promise<{ type: string; data: Uint8Array }> {
+    // The first piece can take a small machine a while.
+    const r = await plainly(this.#http.get<ArrayBuffer>(url, { responseType: 'arraybuffer', timeout: 120_000 }));
+    return { type: String(r.headers['content-type'] ?? ''), data: new Uint8Array(r.data) };
   }
 
   /** URL of an item's image, or undefined when it has none that is safe to fetch. */

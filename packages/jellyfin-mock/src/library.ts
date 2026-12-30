@@ -53,6 +53,23 @@ export interface MockUser {
   libraries?: readonly string[] | undefined;
 }
 
+/** What each kind of clip in the table "Fire TV: what the Vega test app showed" looks like in item data. Only `file` is missing. */
+const clip = (container: string, video: Record<string, unknown>, sound: Record<string, unknown>) => ({
+  container, seconds: 60,
+  streams: [
+    { Type: 'Video', Index: 0, Width: 1280, Height: 720, BitDepth: 8, IsInterlaced: false, ...video },
+    { Type: 'Audio', Index: 1, Channels: 2, IsDefault: true, ...sound },
+    { Type: 'Subtitle', Index: 2, Codec: 'subrip' },
+  ],
+});
+const [H264, HEVC, AAC, AC3] = [{ Codec: 'h264' }, { Codec: 'hevc', CodecTag: 'hvc1' }, { Codec: 'aac' }, { Codec: 'ac3' }];
+/** ffprobe's name for the family that MP4 belongs to, which is what Jellyfin keeps. */
+const MP4 = 'mov,mp4,m4a,3gp,3g2,mj2';
+export const CLIPS = {
+  'MP4, H.264 + AAC': clip(MP4, H264, AAC), 'MP4, HEVC + AAC': clip(MP4, HEVC, AAC), 'MKV, H.264 + AAC': clip('mkv,webm', H264, AAC),
+  'MP4, H.264 + AC-3': clip(MP4, H264, AC3), 'MKV, H.264 + AC-3': clip('mkv,webm', H264, AC3), 'MKV, MPEG-2 + AC-3': clip('mkv,webm', { Codec: 'mpeg2video', IsInterlaced: true }, AC3),
+} as const;
+
 export interface UserData {
   PlaybackPositionTicks: number;
   PlayCount: number;
