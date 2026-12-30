@@ -1,7 +1,7 @@
 import { episodeCode, facts } from '@jellymind/app-logic';
 import { directPlayBlocker, type JellyfinClient } from '@jellymind/jellyfin';
 import type { Playback, Track } from '../api.ts';
-import type { LibraryService } from './library.ts';
+import type { LibraryService } from '@jellymind/viewer';
 import type { MediaServer } from './media.ts';
 
 const VIDEO = new Set(['h264', 'vp8', 'vp9', 'av1']);

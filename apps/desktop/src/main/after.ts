@@ -1,5 +1,5 @@
 import { related, type Card } from '@jellymind/app-logic';
-import type { LibraryService } from './library.ts';
+import type { LibraryService } from '@jellymind/viewer';
 
 /**
  * What to start once a title is over and nothing else is queued: a movie like the movie, or a show

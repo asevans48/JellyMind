@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { SPEC_VERSION } from '@jellymind/jellyfin/spec';
 import { createReadStream, statSync } from 'node:fs';
-import { artwork } from './artwork.ts';
+import { artwork, paintedArtwork } from './artwork.ts';
 import {
   COLLECTIONS_LIBRARY, LIBRARY, LISTS, MOVIES_LIBRARY, PLAYLISTS_FOLDER, CHILD_USER_ID, OTHER_USER_ID, RESTRICTED, SHOWS_LIBRARY, USER_ID,
   type MockItem, type MockList, type MockUser, type UserData,
@@ -98,6 +98,8 @@ export interface MockOptions {
   library?: { titles: MockItem[]; lists: MockList[] };
   /** Beside the usual three. */
   users?: readonly MockUser[];
+  /** Artwork as PNG, for a device that shows no SVG. */
+  png?: boolean;
 }
 
 /** Stands in for Jellyfin wherever JellyMind writes. State lives in memory and starts empty. */
@@ -123,10 +125,14 @@ export class MockJellyfin {
   readonly #people: typeof PEOPLE;
   readonly #users: ReadonlyMap<string, MockUser>;
   readonly #media: MockMedia | undefined;
+  readonly #png: boolean;
+  /** Can be turned off, as an administrator may. */
+  quickConnect = true;
   #server: Server | undefined;
   url = '';
 
-  constructor({ media, ffmpeg, library, users = [] }: MockOptions = {}) {
+  constructor({ media, ffmpeg, library, users = [], png = false }: MockOptions = {}) {
+    this.#png = png;
     this.#media = media;
     this.#ffmpeg = ffmpeg;
     this.titles = library?.titles ?? structuredClone([...LIBRARY]);
@@ -168,6 +174,11 @@ export class MockJellyfin {
     const entry = [...this.#quickConnect.values()].find((q) => q.code === code);
     if (!entry) throw new Error(`No pending Quick Connect code ${code}`);
     entry.approved = true;
+  }
+
+  /** Quick Connect codes that nobody has approved yet, as a device shows them. */
+  codes(): string[] {
+    return [...this.#quickConnect.values()].filter((q) => !q.approved).map((q) => q.code);
   }
 
   /** The titles in a list, by its name. Undefined when there is none. */
@@ -510,7 +521,7 @@ export class MockJellyfin {
     }),
     'GET /Items/{itemId}/Images/{imageType}': ({ params }) => ({
       status: 200,
-      raw: { type: 'image/svg+xml', data: artwork(plain(params['itemId']), params['imageType'] ?? '') },
+      raw: this.#png ? { type: 'image/png', data: paintedArtwork(plain(params['itemId']), params['imageType'] ?? '') } : { type: 'image/svg+xml', data: artwork(plain(params['itemId']), params['imageType'] ?? '') },
     }),
     'GET /Videos/{itemId}/stream': ({ params }) => {
       const item = this.#item(params['itemId']);
@@ -569,8 +580,9 @@ export class MockJellyfin {
       const id = [...this.#users.values()].find((u) => body['Username'] === u.username && body['Pw'] === u.password)?.id;
       return id ? this.#signedIn(id) : { status: 401 };
     },
-    'GET /QuickConnect/Enabled': () => ({ status: 200, body: true }),
+    'GET /QuickConnect/Enabled': () => ({ status: 200, body: this.quickConnect }),
     'POST /QuickConnect/Initiate': () => {
+      if (!this.quickConnect) return { status: 401 };
       const secret = randomBytes(16).toString('hex');
       const code = String(100_000 + (randomBytes(4).readUInt32BE() % 900_000));
       this.#quickConnect.set(secret, { code, approved: false });

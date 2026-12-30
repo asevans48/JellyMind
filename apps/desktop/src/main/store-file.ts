@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { KeptFile } from '@jellymind/viewer';
 
-/** Reads and writes one JSON file, whole. A crash leaves the old one. */
-export class JsonFile<T> {
+/** One JSON file, whole. A crash leaves the old one. */
+export class JsonFile<T> implements KeptFile<T> {
   readonly #path: string | undefined;
   constructor(path?: string) {
     this.#path = path;

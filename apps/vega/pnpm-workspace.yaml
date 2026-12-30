@@ -1,0 +1,9 @@
+# A root of its own, so that installing the desktop app or the server does not bring React Native along.
+packages: []
+
+# As in the repository's own file: no release younger than three days.
+minimumReleaseAge: 4320
+minimumReleaseAgeStrict: true
+
+# Amazon's build tools look for packages beside each other, as npm lays them out.
+nodeLinker: hoisted

@@ -1,6 +1,7 @@
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Agent, Desk } from '@jellymind/agents/types';
-import type { Card, Channel, ChannelDraft, Cue, Entry, HomeParts, Library, ListCard } from '@jellymind/app-logic';
+import type { Card, Channel, ChannelDraft, Cue, Entry, HomeParts, Library } from '@jellymind/app-logic';
+import type { Details, Person } from '@jellymind/viewer';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
@@ -26,18 +27,7 @@ export interface ConnectOptions {
 /** Without a password but with an API key, a read-only connection uses the key alone and signs in to nothing. */
 export type ConnectRequest = ConnectOptions & { username: string; password: string };
 
-export interface Person { name: string; role: string; photo?: string }
-export interface Details {
-  card: Card;
-  people: Person[];
-  studios: string[];
-  audio: string[];
-  subtitles: string[];
-  quality: string;
-  /** For a series, in order. */
-  episodes: Card[];
-  collections: ListCard[];
-}
+export type { Details, Person };
 
 export interface Track { index: number; label: string }
 export interface Playback {

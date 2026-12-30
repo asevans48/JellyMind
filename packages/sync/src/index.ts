@@ -1,11 +1,10 @@
 /** Reads a Jellyfin library into what the index holds. */
 import { createHash } from 'node:crypto';
-import { cleanGenres, genresInTags } from '@jellymind/app-logic';
+import { cleanGenres, genresInTags, watchable, type LibraryRef } from '@jellymind/app-logic';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import type { IndexItem } from '@jellymind/store';
 
 const TICKS = 10_000_000;
-export interface LibraryRef { id: string; type: string | undefined }
 export interface CollectionRef { id: string; items: string[] }
 
 const ROLES = new Set(['Actor', 'GuestStar', 'Director', 'Writer', 'Creator']);
@@ -25,10 +24,6 @@ function indexItem(i: BaseItemDto, collections: string[]): IndexItem {
     seriesTitle: i.SeriesName ?? undefined, season: i.ParentIndexNumber ?? undefined, episode: i.IndexNumber ?? undefined, collections,
   };
 }
-
-/** Libraries of movies, shows, or both. */
-export const watchable = <T extends LibraryRef>(libraries: readonly T[]): T[] =>
-  libraries.filter((l) => l.type === undefined || l.type === 'movies' || l.type === 'tvshows');
 
 export async function readCollections(client: JellyfinClient, libraries: readonly LibraryRef[]): Promise<CollectionRef[]> {
   const out: CollectionRef[] = [];

@@ -16,5 +16,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["packages/*/src", "packages/*/test", "packages/*/scripts", "apps/*/src", "apps/*/test", "apps/*/*.ts", "spikes/**/*.ts", "evals", "scripts", "vitest.config.ts"]
+  "include": ["packages/*/src", "packages/*/test", "packages/*/scripts", "apps/*/src", "apps/*/test", "apps/*/*.ts", "spikes/**/*.ts", "evals", "scripts", "vitest.config.ts"],
+  "exclude": ["**/node_modules", "apps/vega/src"]
 }

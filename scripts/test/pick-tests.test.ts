@@ -13,7 +13,7 @@ const ids = (c: { run: Command[]; byHand: Command[] }) => [...c.run, ...c.byHand
 const partsIn = (c: { run: Command[] }) => c.run.filter((x) => x.id.startsWith('part ')).map((x) => x.id.slice(5)).toSorted();
 /** What vitest is given. Empty for all of it. */
 const units = (c: { run: Command[] }) => c.run.find((x) => x.id === 'units')?.argv.slice(3);
-const EVERYTHING = ['build', 'installer', 'lint', 'live', 'load', ...facts.parts.map((p) => `part ${p}`), 'start', 'survey', 'types', 'units'].toSorted();
+const EVERYTHING = ['build', 'installer', 'lint', 'live', 'load', ...facts.parts.map((p) => `part ${p}`), 'start', 'survey', 'tv', 'tv types', 'types', 'units'].toSorted();
 const OWN = 'scripts/test/pick-tests.test.ts';
 
 describe('the rules and the repository', () => {
@@ -27,7 +27,8 @@ describe('the rules and the repository', () => {
     const folders = [...readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8').matchAll(/^ {2}- (\S+)$/gm)].map((m) => m[1] ?? '');
     expect(folders.length).toBeGreaterThan(0);
     // The script looks for packages in these two. Others must be among the files that belong to none.
-    for (const f of folders.filter((x) => !['packages/*', 'apps/*'].includes(x))) expect(FILES.some(([p]) => fits(p, `${f}/package.json`)), f).toBe(true);
+    // The Fire TV app is installed by itself, and is a package to the script all the same.
+    for (const f of folders.filter((x) => !['packages/*', 'apps/*', "'!apps/vega'"].includes(x))) expect(FILES.some(([p]) => fits(p, `${f}/package.json`)), f).toBe(true);
     // The desktop app has a line for each file instead, as its files differ.
     for (const p of facts.packages) if (p.dir !== 'apps/desktop') expect(PARTS.some(([line]) => line === `${p.dir}/`), p.dir).toBe(true);
   });
@@ -76,7 +77,7 @@ describe('what is picked', () => {
   });
   it('leaves DuckDB and the other parts alone for the Postgres store', () => {
     const c = pick('packages/store-postgres/src/viewers.ts');
-    expect(units(c)).toEqual(['apps/desktop/test/', 'apps/server/test/', 'packages/store-postgres/test/', OWN]);
+    expect(units(c)).toEqual(['apps/desktop/test/', 'apps/server/test/', 'apps/vega/test/', 'packages/store-postgres/test/', OWN]);
     expect(partsIn(c)).toEqual(['remote']);
     expect(ids(c)).toContain('start');
     expect(ids(c)).not.toContain('load');
@@ -94,6 +95,17 @@ describe('what is picked', () => {
     expect(partsIn(c)).toEqual(['channels', 'remote']);
     expect(units(c)).toEqual(['apps/desktop/test/', OWN]);
     expect(ids(c)).toEqual(['build', 'installer', 'lint', 'part channels', 'part remote', 'types', 'units']);
+  });
+  it('is the checks of the Fire TV app for that app, and nothing of the desktop', () => {
+    for (const f of ['apps/vega/src/logic/session.ts', 'apps/vega/src/views/home.tsx', 'apps/vega/manifest.toml', 'apps/vega/pnpm-lock.yaml']) {
+      const c = pick(f);
+      expect(ids(c), f).toEqual(['lint', 'tv', 'tv types', 'types', 'units']);
+      expect(c.byHand.map((x) => x.by), f).toEqual(['tv']);
+      expect(units(c), f).toEqual(['apps/vega/test/', OWN]);
+    }
+    // And they are among those of what it is built on.
+    for (const f of ['packages/viewer/src/library.ts', 'packages/jellyfin/src/client.ts', 'packages/app-logic/src/library.ts']) expect(ids(pick(f)), f).toEqual(expect.arrayContaining(['tv', 'tv types']));
+    expect(ids(pick('apps/desktop/src/renderer/pages.tsx'))).not.toContain('tv');
   });
   it('is every part for what feeds every screen', () => {
     for (const f of ['apps/desktop/src/renderer/style.css', 'apps/desktop/src/main/main.ts', 'packages/jellyfin-mock/src/server.ts']) expect(partsIn(pick(f)), f).toEqual([...facts.parts].toSorted());
@@ -113,8 +125,9 @@ describe('what is picked', () => {
   it('is whoever uses it for a file beside the tests, in other packages too', () => {
     const standIn = pick('packages/ai/test/stand-in.ts');
     expect(units(standIn)).toEqual(['apps/server/test/', 'packages/ai/test/', OWN]);
-    expect(ids(standIn)).toEqual(['lint', 'load', 'types', 'units']);
-    expect(units(pick('packages/store-postgres/test/pglite.ts'))).toEqual(['apps/desktop/test/', 'apps/server/test/', 'packages/store-postgres/test/', OWN]);
+    // The Fire TV run starts the server the way the load test does.
+    expect(ids(standIn)).toEqual(['lint', 'load', 'tv', 'types', 'units']);
+    expect(units(pick('packages/store-postgres/test/pglite.ts'))).toEqual(['apps/desktop/test/', 'apps/server/test/', 'apps/vega/test/', 'packages/store-postgres/test/', OWN]);
     expect(ids(pick('apps/server/test/smoke.ts'))).toEqual(['lint', 'start', 'types', 'units']);
     expect(units(pick('apps/server/test/smoke.ts'))).toEqual([OWN]);
     expect(ids(pick('apps/server/test/load/viewer.ts'))).toEqual(['lint', 'load', 'types', 'units']);
@@ -158,7 +171,7 @@ describe('what is picked', () => {
     const c = pick('packages/jellyfin/src/policy.ts');
     for (const x of [...c.run, ...c.byHand]) expect(x.reasons[0]?.why, x.id).toBeTruthy();
     expect(c.left.every((l) => l.why)).toBe(true);
-    expect(c.byHand.map((x) => x.argv.join(' '))).toEqual(['scripts/with-env.sh node apps/desktop/test/live.ts', 'scripts/with-env.sh node apps/desktop/test/survey.ts', 'node apps/desktop/package.ts']);
+    expect(c.byHand.map((x) => x.argv.join(' '))).toEqual(['scripts/with-env.sh node apps/desktop/test/live.ts', 'scripts/with-env.sh node apps/desktop/test/survey.ts', 'node apps/vega/test/device.ts', 'node apps/desktop/package.ts']);
     const all = choose([], facts, 'asked for');
     expect(all.seconds).toBe(all.fullSeconds);
     expect(pick('apps/desktop/src/main/follow.ts').seconds).toBeLessThan(all.seconds);
@@ -166,8 +179,8 @@ describe('what is picked', () => {
   it('puts the cheap ones first, and the build before what needs it', () => {
     const order = choose([], facts, 'asked for').run.map((c) => c.id);
     expect(order.slice(0, 2).toSorted()).toEqual(['lint', 'types']);
-    expect(order.indexOf('build')).toBe(5);
-    expect(order.slice(6).every((id) => id.startsWith('part '))).toBe(true);
+    expect(order.indexOf('build')).toBe(6);
+    expect(order.slice(7).every((id) => id.startsWith('part '))).toBe(true);
   });
   it('leaves speaking out where it does not work, and says so', () => {
     const c = choose(['packages/ai/src/speech.ts'], { ...facts, platform: 'linux' });

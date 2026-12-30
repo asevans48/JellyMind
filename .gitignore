@@ -9,6 +9,7 @@ node_modules/
 dist/
 out/
 build/
+/apps/vega/buildinfo.json
 .turbo/
 coverage/
 

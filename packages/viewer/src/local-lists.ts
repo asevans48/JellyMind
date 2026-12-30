@@ -1,27 +1,26 @@
-import { randomUUID } from 'node:crypto';
 import type { ListKind } from '@jellymind/agents/types';
-import { JsonFile } from './store-file.ts';
+import { inMemory, type KeptFile } from './kept-file.ts';
 
 export interface LocalList { id: string; kind: ListKind; title: string; items: string[] }
-interface Kept {
+export interface KeptLists {
   lists: LocalList[];
   /** Playlists JellyMind made on the server. A sign-in cannot list them, but can read one it knows. */
   onServer: string[];
 }
 
-/** Playlists and collections, in a file on this device. */
+/** Playlists and collections, kept on this device. */
 export class LocalLists {
-  readonly #file: JsonFile<Kept>;
-  readonly #kept: Kept;
-  constructor(path?: string) {
-    this.#file = new JsonFile(path);
+  readonly #file: KeptFile<KeptLists>;
+  readonly #kept: KeptLists;
+  constructor(file: KeptFile<KeptLists> = inMemory()) {
+    this.#file = file;
     this.#kept = { lists: [], onServer: [], ...this.#file.read() };
   }
   all(): readonly LocalList[] {
     return this.#kept.lists;
   }
   /** Shaped like the server's ids. */
-  put(list: Omit<LocalList, 'id'>, id = randomUUID().replaceAll('-', '')): string {
+  put(list: Omit<LocalList, 'id'>, id = crypto.randomUUID().replaceAll('-', '')): string {
     const at = this.#kept.lists.findIndex((l) => l.id === id);
     if (at < 0) this.#kept.lists.push({ ...list, id });
     else this.#kept.lists[at] = { ...list, id };

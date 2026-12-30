@@ -1,0 +1,14 @@
+{
+  "name": "@jellymind/viewer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@jellymind/agents": "workspace:*",
+    "@jellymind/app-logic": "workspace:*",
+    "@jellymind/contracts": "workspace:*",
+    "@jellymind/jellyfin": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

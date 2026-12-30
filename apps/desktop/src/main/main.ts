@@ -18,13 +18,11 @@ import { openDesk } from './desk.ts';
 import { JsonFile } from './store-file.ts';
 import { CoreHost, type Index } from './core-host.ts';
 import { Follower } from './follow.ts';
-import { fingerprint } from '@jellymind/sync';
-import { LibraryService } from './library.ts';
+import { fingerprint, indexPages } from '@jellymind/sync';
+import { jellyfinBehind, keepAs, LibraryService, onDevice, ServerData, type Copy } from '@jellymind/viewer';
 import { MediaServer } from './media.ts';
 import { openPlayback } from './playback.ts';
-import { jellyfinBehind, keepAs, RemoteCore } from './remote-core.ts';
-import { ServerData, type Copy } from './server-data.ts';
-import { onDevice } from './viewer-data.ts';
+import { RemoteCore } from './remote-core.ts';
 
 if (process.env['JELLYMIND_DATA_DIR']) app.setPath('userData', process.env['JELLYMIND_DATA_DIR']);
 const data = (name: string) => join(app.getPath('userData'), name);
@@ -202,7 +200,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
   };
   const signedIn = { token: client.accessToken, userId };
   const every = Number(process.env['JELLYMIND_CHECK_SECONDS']);
-  const files = onDevice((name) => data(`${name}-${who}.json`));
+  const files = onDevice((name) => new JsonFile(data(`${name}-${who}.json`)));
   const library = new LibraryService(client, files);
   const channels = new ChannelService(library, files.channels, async (id, atLeast) => {
     const { core } = live();
@@ -296,7 +294,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     // One index per server and viewer, so it never holds a title this viewer may not see.
     path: data(`index-${who}.duckdb`), vendor: shipped('vendor'), models: shipped('models'), ai: aiSettings().ai, embeddingsSource: aiSettings().embeddingsSource,
     ...(databaseUrl ? { database: { url: databaseUrl, schema: `jellymind_${who}` } } : {}),
-  }, () => library.indexItems(), changed, () => send('home-changed'));
+  }, () => indexPages(client, library.indexed.libraries, library.indexed.collections), changed, () => send('home-changed'));
   const desk = openDesk({
     library, channels, file: new JsonFile(data(`tasks-${who}.json`)), explain: explainTask,
     mind: () => live().core,

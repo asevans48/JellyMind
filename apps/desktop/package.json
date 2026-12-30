@@ -29,6 +29,7 @@
     "@jellymind/store-duckdb": "workspace:*",
     "@jellymind/store-postgres": "workspace:*",
     "@jellymind/sync": "workspace:*",
+    "@jellymind/viewer": "workspace:*",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "electron": "45.8.2",

@@ -4,9 +4,8 @@ import { episodeCode, type Card, type Channel } from '@jellymind/app-logic';
 import { TitleIndex, plain, type IndexItem } from '@jellymind/core';
 import { ask, think, type Mind } from './ask.ts';
 import { draftOf, workOut } from './channel-job.ts';
-import { LONGEST, swapped } from './channel-store.ts';
 import type { ChannelService } from './channels.ts';
-import type { LibraryService } from './library.ts';
+import { LONGEST, swapped, type LibraryService } from '@jellymind/viewer';
 import type { JsonFile } from './store-file.ts';
 
 /** Sure enough of a name with a slip in it, when it could also be a description. */

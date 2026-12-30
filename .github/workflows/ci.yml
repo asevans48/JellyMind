@@ -22,6 +22,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm model
       - run: pnpm check
+      # Its packages have a lock file of their own, and React Native its own idea of what `fetch` is.
+      - name: Check the types of the Fire TV app
+        if: ${{ !cancelled() }}
+        run: |
+          pnpm install --frozen-lockfile --dir apps/vega
+          node apps/vega/typecheck.ts
       # Plain node, which refuses syntax that the tests let through.
       - name: Run the server as its owner does
         if: ${{ !cancelled() }}

@@ -283,3 +283,8 @@ export function homeRows(library: Library, now: number, parts: HomeParts = NOTHI
 }
 
 export const line = (c: Card, ...more: string[]): string => facts(c.year, ...more);
+
+export interface LibraryRef { id: string; type: string | undefined }
+/** Libraries of movies, shows, or both. */
+export const watchable = <T extends LibraryRef>(libraries: readonly T[]): T[] =>
+  libraries.filter((l) => l.type === undefined || l.type === 'movies' || l.type === 'tvshows');

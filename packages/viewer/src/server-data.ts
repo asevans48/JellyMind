@@ -1,9 +1,8 @@
-import { isDeepStrictEqual } from 'node:util';
 import { MineRowSchema, MOST, SentChannelSchema, type Mine, type MineKind, type MineRow, type MineValue, type SentChannel, type ServerChannel } from '@jellymind/contracts';
 import { START, type Channel, type OverlayEntry, type Place } from '@jellymind/app-logic';
 import { LONGEST, PLACES, swapped } from './channel-store.ts';
-import type { Ask } from './remote-core.ts';
-import type { JsonFile } from './store-file.ts';
+import type { Ask } from './ask.ts';
+import type { KeptFile } from './kept-file.ts';
 import type { Channels, Lists, Marks, Queue, Ratings, ViewerData } from './viewer-data.ts';
 
 /** What the server was last known to have, for when it cannot be reached. */
@@ -14,7 +13,7 @@ export interface Copy extends Mine {
 type Rows = Map<MineKind, Map<string, MineRow['value']>>;
 export interface ServerDataOptions {
   ask: Ask;
-  file: JsonFile<Copy>;
+  file: KeptFile<Copy>;
   /** The files on this device, which the server takes over once. They are only read. */
   local: ViewerData;
 }
@@ -22,6 +21,15 @@ export interface ServerDataOptions {
 const MUCH = 1_500_000;
 const TRY_AGAIN_MS = 10_000;
 
+/** Whether two values that came as JSON say the same, also inside a Map. */
+function alike(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+  if (a instanceof Map && b instanceof Map) return a.size === b.size && [...a].every(([k, v]) => b.has(k) && alike(v, b.get(k)));
+  if (Array.isArray(a) !== Array.isArray(b) || a instanceof Map || b instanceof Map) return false;
+  const [mine, other] = [Object.entries(a), new Map(Object.entries(b))];
+  return mine.length === other.size && mine.every(([k, v]) => other.has(k) && alike(v, other.get(k)));
+}
 const automatic = (id: string) => id === 'now' || id.startsWith('like:');
 const received = (c: SentChannel & { id: string }): Channel => swapped(c as Channel, LONGEST, Infinity);
 
@@ -84,7 +92,7 @@ export class ServerData implements ViewerData {
   #turn: Promise<unknown> = Promise.resolve();
   /** What a channel showed as next, with the place it was worked out from. */
   readonly #shown = new Map<string, { from: Place; place: Place }>();
-  #timer: NodeJS.Timeout | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
   constructor(options: ServerDataOptions) {
@@ -134,9 +142,9 @@ export class ServerData implements ViewerData {
     const before = { rows: this.#rows, channels: this.#channels };
     this.#fill(now);
     this.#save();
-    const same = (kind: MineKind) => isDeepStrictEqual(before.rows.get(kind) ?? new Map(), this.#rows.get(kind) ?? new Map());
+    const same = (kind: MineKind) => alike(before.rows.get(kind) ?? new Map(), this.#rows.get(kind) ?? new Map());
     if (!same('list') || !same('made')) return 'lists';
-    return isDeepStrictEqual(before, { rows: this.#rows, channels: this.#channels }) ? undefined : 'other';
+    return alike(before, { rows: this.#rows, channels: this.#channels }) ? undefined : 'other';
   }
   /** Once for each server. Nothing there is changed or removed by it, and the files stay as they are. */
   async #merge(): Promise<void> {

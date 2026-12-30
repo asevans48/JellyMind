@@ -1,9 +1,7 @@
-import { cleanGenres, genresInTags, settle, withOverlay, type Card, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
-import type { IndexItem } from '@jellymind/core';
+import { cleanGenres, genresInTags, settle, watchable as ofVideos, withOverlay, type Card, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
-import { indexPages, watchable as ofVideos } from '@jellymind/sync';
-import type { Details } from '../api.ts';
-import type { ListChange, Rules } from '@jellymind/agents';
+import type { ListChange } from '@jellymind/agents/types';
+import { artUrl } from './art.ts';
 import { finishedIn, onDevice, type Marks, type ViewerData } from './viewer-data.ts';
 
 const TICKS = 10_000_000;
@@ -14,7 +12,18 @@ const SMART = /\s*\[smart\]\s*$/i;
 
 const CODECS: Record<string, string> = { mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', h264: 'H.264', hevc: 'HEVC', vc1: 'VC-1' };
 
-const artUrl = (id: string, type: string, tag: string) => `jm://art/${id}/${type}/${encodeURIComponent(tag)}`;
+export interface Person { name: string; role: string; photo?: string }
+export interface Details {
+  card: Card;
+  people: Person[];
+  studios: string[];
+  audio: string[];
+  subtitles: string[];
+  quality: string;
+  /** For a series, in order. */
+  episodes: Card[];
+  collections: ListCard[];
+}
 
 /** Reads the library, keeps it in memory, and applies what JellyMind keeps for the viewer. */
 export class LibraryService {
@@ -129,9 +138,9 @@ export class LibraryService {
     this.#lists = lists;
   }
 
-  /** Everything worth indexing, in pages. Nothing about the viewer. */
-  indexItems(): AsyncGenerator<IndexItem[]> {
-    return indexPages(this.#client, this.#libraries, this.#lists.filter((l) => l.kind === 'collection' && !l.local));
+  /** What an index of this library is made from: its libraries, and the server's own collections. */
+  get indexed(): { libraries: readonly { id: string; type: string | undefined }[]; collections: readonly ListCard[] } {
+    return { libraries: this.#libraries, collections: this.#lists.filter((l) => l.kind === 'collection' && !l.local) };
   }
   /** Takes over the genres that the index matched. Answers whether that changed anything. */
   setMatched(matched: Record<string, string[]>): boolean {
@@ -152,7 +161,7 @@ export class LibraryService {
   }
 
   /** What may be done to the server's lists. */
-  get rules(): Rules {
+  get rules(): { readOnly: boolean; collections: boolean } {
     return { readOnly: this.#local, collections: this.#libraries.some((l) => l.type === 'boxsets') };
   }
   /** Carries out an approved change and answers the list's id. Read the lists again afterwards. */

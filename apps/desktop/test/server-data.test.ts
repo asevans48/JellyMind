@@ -7,17 +7,14 @@ import { START } from '@jellymind/app-logic';
 import { loadConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { LIBRARY, MOCK_API_KEY, MOCK_CHILD, MOCK_USER, MockJellyfin } from '@jellymind/jellyfin-mock';
+import { keepAs, LibraryService, onDevice, ServerData, type ViewerData } from '@jellymind/viewer';
 import { PostgresStore } from '@jellymind/store-postgres';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { pglite } from '../../../packages/store-postgres/test/pglite.ts';
 import { run, type Running } from '../../server/src/run.ts';
 import { ChannelService } from '../src/main/channels.ts';
 import { openDesk } from '../src/main/desk.ts';
-import { LibraryService } from '../src/main/library.ts';
-import { keepAs } from '../src/main/remote-core.ts';
-import { ServerData } from '../src/main/server-data.ts';
 import { JsonFile } from '../src/main/store-file.ts';
-import { onDevice, type ViewerData } from '../src/main/viewer-data.ts';
 
 let mock: MockJellyfin;
 let server: Running;
@@ -44,7 +41,7 @@ async function device(name: string, as = MOCK_USER, options: { url?: string; rea
   const client = new JellyfinClient({ url: mock.url, readOnly: false, allowTranscode: false, allowSignIn: true }, { deviceId: name, deviceName: name, version: '0' });
   await client.signIn(as.username, as.password);
   Object.assign(client.mode, { readOnly: options.readOnly ?? true });
-  const files = onDevice((what) => join(folder, `${name}-${what}.json`));
+  const files = onDevice((what) => new JsonFile(join(folder, `${name}-${what}.json`)));
   const data = new ServerData({ ask: keepAs(options.url ?? server.url, { token: client.accessToken, userId: client.userId }), local: files, file: new JsonFile(join(folder, `${name}-copy.json`)) });
   const library = new LibraryService(client, data);
   return { files, data, library, channels: new ChannelService(library, data.channels, async () => undefined) };
@@ -53,7 +50,7 @@ const queue = (d: ViewerData) => d.later.all().map((e) => e.id);
 const AWAY = 'http://127.0.0.1:1';
 
 it('takes over the files of a device once, and leaves them as they are', async () => {
-  const files = onDevice((what) => join(folder, `old-${what}.json`));
+  const files = onDevice((what) => new JsonFile(join(folder, `old-${what}.json`)));
   await files.ratings.set(id('Night Ferry'), 2);
   await files.hidden.change(id('Low Tide'), { hidden: true });
   await files.hidden.change(id('Cold Pier'), { hidden: false });
@@ -151,7 +148,7 @@ it('shows what it had last when the server is away, and says that a change was n
   expect(away.data.ratings.get(id('Second Sun'))).toBe(4);
   expect(away.data.marks.all()).toEqual([]);
   // One that never reached it shows its own files until then.
-  const files = onDevice((what) => join(folder, `e-${what}.json`));
+  const files = onDevice((what) => new JsonFile(join(folder, `e-${what}.json`)));
   await files.ratings.set(id('Raincheck'), 3);
   const never = await device('e', MOCK_USER, { url: AWAY });
   await expect(never.data.refresh()).rejects.toThrow();

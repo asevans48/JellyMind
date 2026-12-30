@@ -104,12 +104,20 @@ Only what a change can have broken:
 
 ```sh
 pnpm pick                    # what to run after the changes since the last tested commit, and why
-pnpm pick --run              # runs it, except what needs your server (--live) or makes the installer (--package)
+pnpm pick --run              # runs it, except what needs your server (--live), makes the installer (--package) or needs Amazon's tools (--tv)
 pnpm pick --files a.ts b.ts  # what a planned change would need
 pnpm pick --mark             # after committing what passed: count from this commit
 ```
 
 The rules are in `scripts/pick-tests.rules.ts`. A new package, folder or screen needs a line there, and a test says so when it is missing.
+
+The Fire TV app has its own dependencies and lock file, and needs [Amazon's Vega tools](https://developer.amazon.com/docs/vega/latest/) to build:
+
+```sh
+npx -y pnpm@12.31.0 install --frozen-lockfile --dir apps/vega
+node apps/vega/typecheck.ts     # its types; `pnpm check` covers its lint and unit tests
+node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega
+```
 
 How many viewers the server can take:
 

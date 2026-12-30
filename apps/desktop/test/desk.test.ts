@@ -7,14 +7,12 @@ import type { QueryPlan } from '@jellymind/contracts';
 import { readPrompt, TitleIndex, type IndexItem, type PlanAnswer } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_USER, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
+import { ChannelStore, LibraryService, LocalLists } from '@jellymind/viewer';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { Mind } from '../src/main/ask.ts';
 import { namedIn } from '../src/main/channel-job.ts';
-import { ChannelStore } from '../src/main/channel-store.ts';
 import { ChannelService } from '../src/main/channels.ts';
 import { openDesk } from '../src/main/desk.ts';
-import { LibraryService } from '../src/main/library.ts';
-import { LocalLists } from '../src/main/local-lists.ts';
 import { JsonFile } from '../src/main/store-file.ts';
 
 let mock: MockJellyfin;
@@ -42,10 +40,10 @@ const mind: Mind & { view(): { usable: boolean } } = {
 async function open(readOnly: boolean, as = MOCK_USER) {
   const client = new JellyfinClient({ url: mock.url, readOnly, allowTranscode: false, allowSignIn: true }, { deviceId: 't', deviceName: 't', version: '0' });
   await client.signIn(as.username, as.password);
-  const library = new LibraryService(client, { lists: new LocalLists(join(folder, 'lists.json')) });
+  const library = new LibraryService(client, { lists: new LocalLists(new JsonFile(join(folder, 'lists.json'))) });
   await library.load();
   const signIns = mock.writes.length;
-  const channels = new ChannelService(library, new ChannelStore(join(folder, 'channels.json')), async () => undefined);
+  const channels = new ChannelService(library, new ChannelStore(new JsonFile(join(folder, 'channels.json'))), async () => undefined);
   const desk = openDesk({
     library, channels, mind: () => mind, llm: () => undefined, file: new JsonFile<Desk>(join(folder, 'tasks.json')), changed: () => {}, listsChanged: () => {},
     explain: (e) => (e as Error).message,

@@ -5,10 +5,10 @@ import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { readPrompt, TitleIndex, type PlanAnswer } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { LIBRARY, LISTS, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
+import { LibraryService, Overlay } from '@jellymind/viewer';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ask, think, type Mind } from '../src/main/ask.ts';
-import { LibraryService } from '../src/main/library.ts';
-import { Overlay } from '../src/main/overlay.ts';
+import { JsonFile } from '../src/main/store-file.ts';
 
 let mock: MockJellyfin;
 let library: LibraryService;
@@ -20,7 +20,7 @@ beforeAll(async () => {
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  library = new LibraryService(client, { marks: new Overlay(join(mkdtempSync(join(tmpdir(), 'jellymind-')), 'changes.json')) });
+  library = new LibraryService(client, { marks: new Overlay(new JsonFile(join(mkdtempSync(join(tmpdir(), 'jellymind-')), 'changes.json'))) });
   await library.load();
 });
 afterAll(() => mock.stop());

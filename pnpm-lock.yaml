@@ -203,9 +203,21 @@ importers:
       '@jellymind/jellyfin':
         specifier: workspace:*
         version: link:packages/jellyfin
+      '@jellymind/jellyfin-mock':
+        specifier: workspace:*
+        version: link:packages/jellyfin-mock
       '@jellymind/store-duckdb':
         specifier: workspace:*
         version: link:packages/store-duckdb
+      '@jellymind/store-postgres':
+        specifier: workspace:*
+        version: link:packages/store-postgres
+      '@jellymind/sync':
+        specifier: workspace:*
+        version: link:packages/sync
+      '@jellymind/viewer':
+        specifier: workspace:*
+        version: link:packages/viewer
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5
@@ -276,6 +288,9 @@ importers:
       '@jellymind/sync':
         specifier: workspace:*
         version: link:../../packages/sync
+      '@jellymind/viewer':
+        specifier: workspace:*
+        version: link:../../packages/viewer
       '@types/react':
         specifier: 19.3.4
         version: 19.3.4
@@ -472,6 +487,24 @@ importers:
       '@jellymind/store':
         specifier: workspace:*
         version: link:../store
+
+  packages/viewer:
+    dependencies:
+      '@jellymind/agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@jellymind/app-logic':
+        specifier: workspace:*
+        version: link:../app-logic
+      '@jellymind/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@jellymind/jellyfin':
+        specifier: workspace:*
+        version: link:../jellyfin
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   spikes:
     dependencies:

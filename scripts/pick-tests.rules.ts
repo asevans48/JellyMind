@@ -83,7 +83,6 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
   ['apps/desktop/src/renderer/env.d.ts', ALL, 'types for the whole window'],
   // The main process
   ['apps/desktop/src/main/channels.ts', ['channels', 'remote'], 'what is on a channel; "remote" keeps them on the server'],
-  ['apps/desktop/src/main/channel-store.ts', ['channels', 'remote'], 'keeps the channels; "remote" takes them over'],
   ['apps/desktop/src/main/channel-job.ts', ['channels'], 'works out a channel asked for in the console'],
   ['apps/desktop/src/main/desk.ts', ['signed-in', 'read-only', 'channels'], 'carries out what the console is asked'],
   ['apps/desktop/src/main/ask.ts', ['signed-in', 'read-only', 'channels', 'remote', 'voice'], 'answers searches, tasks, "find a channel" and spoken requests'],
@@ -91,15 +90,9 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
   ['apps/desktop/src/main/follow.ts', ['updates'], 'notices changes on the server'],
   ['apps/desktop/src/main/media.ts', PLAYS, 'the parts that play something'],
   ['apps/desktop/src/main/playback.ts', PLAYS, 'the parts that play something'],
-  ['apps/desktop/src/main/watch-later.ts', ['signed-in', 'read-only', 'remote'], 'the queue: with the server keeping the marks, on this device, and on the JellyMind server'],
-  ['apps/desktop/src/main/local-lists.ts', ['read-only'], 'lists kept on this device'],
-  ['apps/desktop/src/main/overlay.ts', ['read-only', 'endings', 'channels', 'remote'], 'marks kept on this device: every part that watches or saves in read-only mode'],
   ['apps/desktop/src/main/remote-core.ts', ['remote'], 'only used with a JellyMind server'],
-  ['apps/desktop/src/main/server-data.ts', ['remote'], 'only used with a JellyMind server'],
   ['apps/desktop/src/main/main.ts', ALL, 'starts the app and answers every call'],
-  ['apps/desktop/src/main/library.ts', ALL, 'the titles on every screen'],
   ['apps/desktop/src/main/core-host.ts', ALL, 'starts the index, the search model and the speech model'],
-  ['apps/desktop/src/main/viewer-data.ts', ALL, 'marks, lists, the queue and channels together'],
   ['apps/desktop/src/main/store-file.ts', ALL, 'every file the app keeps'],
   ['apps/desktop/src/worker/', ALL, 'the process with the index and the models'],
   ['apps/desktop/src/api.ts', ALL, 'every call from the window to the main process'],
@@ -128,8 +121,16 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
   ['packages/contracts/', ALL, 'the settings, and what every process sends to another'],
   ['packages/jellyfin/', ALL, 'every request to Jellyfin'],
   ['packages/sync/', INDEX, 'fills the index and notices changes'],
+  ['packages/viewer/src/channel-store.ts', ['channels', 'remote'], 'keeps the channels; "remote" takes them over'],
+  ['packages/viewer/src/watch-later.ts', ['signed-in', 'read-only', 'remote'], 'the queue: with the server keeping the marks, on this device, and on the JellyMind server'],
+  ['packages/viewer/src/local-lists.ts', ['read-only'], 'lists kept on this device'],
+  ['packages/viewer/src/overlay.ts', ['read-only', 'endings', 'channels', 'remote'], 'marks kept on this device: every part that watches or saves in read-only mode'],
+  ['packages/viewer/src/server-data.ts', ['remote'], 'only used with a JellyMind server'],
+  ['packages/viewer/src/ask.ts', ['remote'], 'only used with a JellyMind server'],
+  ['packages/viewer/', ALL, 'the titles on every screen, and marks, lists, the queue and channels together'],
   ['packages/jellyfin-mock/', ALL, 'the Jellyfin that every part talks to'],
   ['apps/server/', ['remote'], 'the only part with a JellyMind server'],
+  ['apps/vega/', [], 'the Fire TV app, which has checks of its own and is no part of the desktop app'],
 ];
 
 /** Changes that the short load test cannot notice, though the server is built from them. The start test still runs. */
@@ -147,7 +148,7 @@ export const LIVE: readonly (readonly [pattern: string, why: string])[] = [
   ['packages/sync/', 'reads the library from Jellyfin'],
   ['packages/contracts/src/config.ts', 'reads the address and whether the server may be changed'],
   ['apps/desktop/src/main/main.ts', 'signs in to Jellyfin and holds the client'],
-  ['apps/desktop/src/main/library.ts', 'reads titles from Jellyfin, and sends marks and lists'],
+  ['packages/viewer/src/library.ts', 'reads titles from Jellyfin, and sends marks and lists'],
   ['apps/desktop/src/main/media.ts', 'reads the video from Jellyfin'],
   ['apps/desktop/src/main/playback.ts', 'asks Jellyfin how to play a title, and reports progress'],
   ['apps/desktop/src/main/follow.ts', 'decides how often Jellyfin is asked'],
@@ -159,8 +160,8 @@ export const SURVEY: readonly (readonly [pattern: string, why: string])[] = [
 
 /** Roughly how long each takes, in seconds, on the Mac it was written on, while that was busy with other things. */
 export const SECONDS = {
-  types: 1, lint: 1, start: 16, load: 51, build: 2,
+  types: 1, lint: 1, tv: 2, start: 16, load: 51, build: 2,
   part: { 'signed-in': 25, 'read-only': 20, endings: 45, channels: 25, updates: 22, remote: 22, voice: 25 } as Record<string, number>,
   /** The slowest folders. Folders are tested side by side, so the longest one counts and not the sum. */
-  tests: { 'packages/ai': 17, 'packages/store-postgres': 17, 'packages/store-duckdb': 15, 'apps/server': 16, 'apps/desktop': 13, 'packages/core': 7 } as Record<string, number>,
+  tests: { 'packages/ai': 17, 'packages/store-postgres': 17, 'packages/store-duckdb': 15, 'apps/server': 16, 'apps/desktop': 13, 'apps/vega': 6, 'packages/core': 7 } as Record<string, number>,
 };

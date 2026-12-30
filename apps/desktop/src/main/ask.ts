@@ -2,7 +2,7 @@ import { differs, type Hit } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import { refine, type Found, type PlanAnswer, type Reading } from '@jellymind/core';
 import type { Answer, Match } from '../api.ts';
-import type { LibraryService } from './library.ts';
+import type { LibraryService } from '@jellymind/viewer';
 
 /** The part of the index process a prompt needs. */
 export interface Mind {

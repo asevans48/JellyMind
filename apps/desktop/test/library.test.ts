@@ -3,12 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
-import { fingerprint } from '@jellymind/sync';
+import { fingerprint, indexPages } from '@jellymind/sync';
+import { LibraryService, Overlay, WatchLater } from '@jellymind/viewer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { afterTitle } from '../src/main/after.ts';
-import { LibraryService } from '../src/main/library.ts';
-import { Overlay } from '../src/main/overlay.ts';
-import { WatchLater } from '../src/main/watch-later.ts';
+import { JsonFile } from '../src/main/store-file.ts';
 
 let mock: MockJellyfin;
 let file: string;
@@ -20,13 +19,17 @@ beforeEach(async () => {
 afterEach(() => mock.stop());
 
 const id = (title: string) => LIBRARY.find((i) => i.Name === title)?.Id ?? '';
+/** As the desktop fills its index. */
+const indexItems = (lib: LibraryService) => indexPages(reader, lib.indexed.libraries, lib.indexed.collections);
+let reader: JellyfinClient;
 async function service(readOnly: boolean) {
   const client = new JellyfinClient(
     { url: mock.url, apiKey: MOCK_API_KEY, username: 'demo', readOnly, allowTranscode: false, allowSignIn: false },
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  const library = new LibraryService(client, { marks: new Overlay(file), later: new WatchLater(`${file}.later`) });
+  reader = client;
+  const library = new LibraryService(client, { marks: new Overlay(new JsonFile(file)), later: new WatchLater(new JsonFile(`${file}.later`)) });
   await library.load();
   return library;
 }
@@ -225,7 +228,7 @@ describe('titles under more than one genre', () => {
     expect(await sun(lib)).toMatchObject({ genres: ['Sci-fi', 'Adventure', 'Western'], matched: ['Western'] });
     expect((await lib.view()).titles.find((t) => t.title === 'Late Shift')?.matched).toBeUndefined();
     const items = [];
-    for await (const page of lib.indexItems()) items.push(...page);
+    for await (const page of indexItems(lib)) items.push(...page);
     expect(items.find((i) => i.title === 'Second Sun')).toMatchObject({ genres: ['Sci-fi', 'Adventure', 'Western'], matched: ['Western'] });
   });
   it('adds what the index matched, once', async () => {
@@ -242,7 +245,7 @@ describe('what goes into the index', () => {
     const lib = await service(true);
     await lib.setFavourite(id('Low Tide'), true);
     const items = [];
-    for await (const page of lib.indexItems()) items.push(...page);
+    for await (const page of indexItems(lib)) items.push(...page);
     expect(items.map((i) => i.id).toSorted()).toEqual(LIBRARY.map((i) => i.Id).toSorted());
     const tide = items.find((i) => i.title === 'Low Tide');
     expect(tide).toMatchObject({ type: 'Movie', year: 2020, people: expect.arrayContaining(['Ivo Harrow']), genres: ['Thriller'] });

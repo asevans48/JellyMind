@@ -1,6 +1,7 @@
 packages:
   - packages/*
   - apps/*
+  - '!apps/vega'
   - spikes
   - spikes/desktop
 

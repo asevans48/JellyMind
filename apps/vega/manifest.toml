@@ -1,0 +1,38 @@
+schema-version = 1
+
+[package]
+title = "JellyMind"
+version = "0.1.0"
+# Floor so local builds pass vpt validate; pass an increasing --build-number for every Appstore upload.
+build-number = 1
+id = "com.jellymind.tv"
+icon = "@image/app_icon.png"
+
+[os.version]
+min = "2.0"
+target = "2.0"
+
+# A home server has whatever address its owner gave it, and rarely a certificate. fetch works without this, pictures and
+# the player may not.
+[network-traffic-policy.cleartext]
+allowed-domains = ["*"]
+
+[needs]
+[wants]
+[[wants.module]]
+id = "/com.amazon.kepler.net.net_manager@INetManager"
+
+# The keyboard on the screen. Without it a text field takes the focus and nothing opens.
+[[wants.service]]
+id = "com.amazon.inputmethod.service"
+
+# The screen reader.
+[[wants.privilege]]
+id = "com.amazon.devconf.privilege.accessibility"
+
+[components]
+[[components.interactive]]
+id = "com.jellymind.tv.main"
+runtime-module = "/com.amazon.kepler.runtime.react_native_kepler_4@IReactNativeKepler_0"
+launch-type = "singleton"
+categories = ["com.amazon.category.main"]

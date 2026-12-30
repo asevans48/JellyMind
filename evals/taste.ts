@@ -13,7 +13,8 @@ import { loadConfig } from '@jellymind/contracts';
 import { Core, type IndexItem } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { DuckDbStore, ftsExtensionIn } from '@jellymind/store-duckdb';
-import { LibraryService } from '../apps/desktop/src/main/library.ts';
+import { indexPages } from '@jellymind/sync';
+import { LibraryService } from '@jellymind/viewer';
 
 const root = join(import.meta.dirname, '..');
 const config = loadConfig(process.env);
@@ -24,7 +25,7 @@ const library = new LibraryService(client);
 await library.load();
 const view = await library.view();
 const items: IndexItem[] = [];
-for await (const page of library.indexItems()) {
+for await (const page of indexPages(client, library.indexed.libraries, library.indexed.collections)) {
   if (page.some((i) => i.type === 'Episode')) break;
   items.push(...page);
 }

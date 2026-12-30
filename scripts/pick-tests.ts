@@ -14,9 +14,11 @@ import { FILES, LIVE, NOT_UNDER_LOAD, PARTS, SECONDS, SURVEY } from './pick-test
 const TESTED = 'refs/jellymind/tested';
 const UPSTREAM = 'origin/main';
 export const DESKTOP = 'apps/desktop';
+const TV = 'apps/vega';
 export const PROGRAMS = {
   start: 'apps/server/test/smoke.ts', load: 'apps/server/test/load/load.ts',
   parts: 'apps/desktop/test/e2e.ts', live: 'apps/desktop/test/live.ts', survey: 'apps/desktop/test/survey.ts',
+  tv: 'apps/vega/test/device.ts',
 } as const;
 const RULES_TEST = 'scripts/test/pick-tests.test.ts';
 const PARTS_AT_ONCE = 2;
@@ -102,7 +104,7 @@ export interface Command {
   seconds?: number;
   reasons: Reason[];
   /** The flag without which it is only listed. */
-  by?: 'live' | 'package';
+  by?: 'live' | 'package' | 'tv';
   needsBuild?: boolean;
 }
 export interface Choice {
@@ -152,7 +154,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     const files = reach([program], (f) => facts.refs.get(f) ?? []);
     return usesOf([...files].flatMap((f) => [...(facts.names.get(f) ?? []), ...(owner(f) ? [owner(f) as string] : [])]));
   };
-  const [start, load, parts, shipped] = [madeOf(PROGRAMS.start), madeOf(PROGRAMS.load), madeOf(PROGRAMS.parts), usesOf([DESKTOP])];
+  const [start, load, parts, shipped, tv] = [madeOf(PROGRAMS.start), madeOf(PROGRAMS.load), madeOf(PROGRAMS.parts), usesOf([DESKTOP]), usesOf([TV])];
   const gaps: Choice['gaps'] = [];
 
   const code = (r: Reason) => ['types', 'lint'].forEach((id) => add(reasons, id, r));
@@ -160,7 +162,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
   const everything = (r: Reason) => {
     code(r);
     installer(r);
-    for (const id of ['start', 'load', 'live', 'survey', ...facts.parts.map((p) => `part ${p}`)]) add(reasons, id, r);
+    for (const id of ['start', 'load', 'live', 'survey', 'tv types', 'tv', ...facts.parts.map((p) => `part ${p}`)]) add(reasons, id, r);
     for (const dir of tested) add(units, folderOf(dir), r);
   };
   const gap = (file: string) => {
@@ -193,6 +195,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     if (start.has(dir)) add(reasons, 'start', r);
     if (load.has(dir)) add(reasons, 'load', r);
     if (dir === DESKTOP) ['live', 'survey'].forEach((id) => add(reasons, id, r));
+    if (dir === TV) add(reasons, 'tv', r);
   };
 
   const source = (file: string, dir: string) => {
@@ -208,6 +211,10 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     const built = dir === 'apps/server' ? 'the server itself' : `the server or its test is built on ${dir}`;
     if (start.has(dir)) add(reasons, 'start', { file, why: built });
     if (load.has(dir) && !first(NOT_UNDER_LOAD, file)) add(reasons, 'load', { file, why: built });
+    if (tv.has(dir)) {
+      const r = { file, why: dir === TV ? 'the Fire TV app itself' : `the Fire TV app is built on ${dir}` };
+      ['tv types', 'tv'].forEach((id) => add(reasons, id, r));
+    }
     if (shipped.has(dir)) installer({ file, why: 'part of the desktop app' });
     if (parts.has(dir) || shipped.has(dir)) for (const p of rule[1]) add(reasons, `part ${p}`, { file, why: rule[2] });
     const [live, survey] = [first(LIVE, file), first(SURVEY, file)];
@@ -257,6 +264,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
   const names = paths.map((p) => p.replace(/\/test\/$/, ''));
   const every: Command[] = [
     { id: 'types', title: 'Type check', argv: ['npx', 'tsc', '--noEmit'], seconds: SECONDS.types },
+    { id: 'tv types', title: 'Type check of the Fire TV app', argv: ['node', 'apps/vega/typecheck.ts'], seconds: SECONDS.tv },
     { id: 'lint', title: 'Lint', argv: ['npx', 'oxlint', '--deny-warnings'], seconds: SECONDS.lint },
     { id: 'units', title: wide ? 'Unit tests: all' : `Unit tests: ${names.join(', ')}`, argv: ['npx', 'vitest', 'run', ...(wide ? [] : paths)], seconds: slowest(paths) },
     { id: 'start', title: 'Server start test', argv: ['node', PROGRAMS.start], seconds: SECONDS.start },
@@ -265,6 +273,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     ...facts.parts.map((p) => ({ id: `part ${p}`, title: `End to end: ${p}`, argv: ['node', PROGRAMS.parts, p], seconds: SECONDS.part[p] ?? 90, needsBuild: true })),
     { id: 'live', title: 'The app on the real library, reading only', argv: ['scripts/with-env.sh', 'node', PROGRAMS.live], by: 'live' as const, needsBuild: true },
     { id: 'survey', title: 'Counting what a Fire TV needs, on the real library', argv: ['scripts/with-env.sh', 'node', PROGRAMS.survey], by: 'live' as const },
+    { id: 'tv', title: "The Fire TV app on Amazon's virtual device", argv: ['node', PROGRAMS.tv], by: 'tv' as const },
     { id: 'installer', title: 'Installer', argv: ['node', 'apps/desktop/package.ts'], by: 'package' as const, needsBuild: true },
   ].map((c: Omit<Command, 'reasons'>) => ({ ...c, reasons: reasons.get(c.id) ?? [] }));
   const works = (c: Command) => c.id !== 'part voice' || mac;
@@ -277,6 +286,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     start: 'nothing changed in the server, what it is built on or the mock Jellyfin', load: 'nothing changed that a server under load would notice',
     build: 'nothing changed in the desktop app or what is built into it',
     live: 'nothing changed in what is sent to Jellyfin', survey: 'nothing changed in what it counts', installer: 'nothing changed in what is shipped',
+    'tv types': 'nothing changed in the Fire TV app or what it is built on', tv: 'nothing changed in the Fire TV app or what it is built on',
   };
   const left = every.filter((c) => !chosen.includes(c)).map((c) => ({
     title: c.id === 'units' ? 'Unit tests' : c.title,
@@ -284,7 +294,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
   }));
   const quiet = tested.filter((d) => !paths.some((p) => p.startsWith(`${d}/`)));
   if (paths.length && quiet.length) left.unshift({ title: `Unit tests: ${quiet.join(', ')}`, why: 'they use nothing that changed' });
-  const full = [...every.filter((c) => c.id !== 'units' && !c.by && works(c)), { ...every[2]!, seconds: slowest([...tested, RULES_TEST]) }];
+  const full = [...every.filter((c) => c.id !== 'units' && !c.by && works(c)), { ...(every.find((c) => c.id === 'units') as Command), seconds: slowest([...tested, RULES_TEST]) }];
   return { run, byHand: chosen.filter((c) => c.by), left, gaps, seconds: secondsOf(run), fullSeconds: secondsOf(full.toSorted(cheapest)) };
 }
 
@@ -391,7 +401,7 @@ export async function runAll(commands: readonly Command[], root: string, logs: s
 }
 
 /** What `--run` starts. Those that are not for every machine need their flag as well. */
-export const toRun = (choice: Choice, flags: { live?: boolean | undefined; package?: boolean | undefined }): Command[] => [...choice.run, ...choice.byHand.filter((c) => c.by && flags[c.by])];
+export const toRun = (choice: Choice, flags: { live?: boolean | undefined; package?: boolean | undefined; tv?: boolean | undefined }): Command[] => [...choice.run, ...choice.byHand.filter((c) => c.by && flags[c.by])];
 
 // ---- Printing
 
@@ -421,21 +431,23 @@ const HELP = `node scripts/pick-tests.ts          what to run after the changes 
   --all                 the full round, whatever changed
   --since <ref>         compare with this commit or branch instead
   --files a b c         as if these files had changed, and no others
-  --live, --package     with --run: also the runs on the real library, or the installer, when they were picked
+  --live, --package, --tv
+                        with --run: also the runs on the real library, the installer, or the Fire TV app on Amazon's
+                        virtual device, when they were picked
   --json                the choice as data
   --mark                record the current commit as tested`;
 
 async function main(root: string): Promise<number> {
   const { values: o, positionals } = parseArgs({ allowPositionals: true, options: {
     run: { type: 'boolean' }, all: { type: 'boolean' }, since: { type: 'string' }, files: { type: 'boolean' }, live: { type: 'boolean' },
-    package: { type: 'boolean' }, json: { type: 'boolean' }, mark: { type: 'boolean' }, help: { type: 'boolean' },
+    package: { type: 'boolean' }, tv: { type: 'boolean' }, json: { type: 'boolean' }, mark: { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (o.help) return console.log(HELP), 0;
   if (positionals.length && !o.files) throw new Problem(`Unknown: ${positionals.join(' ')}. Name files after --files`);
   if (o.files && !positionals.length) throw new Problem('Name at least one file after --files');
   if (Number(o.all ?? 0) + Number(o.files ?? 0) + Number(o.since !== undefined) > 1) throw new Problem('Use one of --all, --since and --files');
   if (o.json && o.run) throw new Problem('Use --json without --run');
-  if ((o.live || o.package) && !o.run) throw new Problem('--live and --package say what --run may start, so use them with it');
+  if ((o.live || o.package || o.tv) && !o.run) throw new Problem('--live, --package and --tv say what --run may start, so use them with it');
   if (o.mark) {
     if (Object.keys(o).length > 1) throw new Problem('Use --mark by itself');
     return console.log(`Marked ${mark(root).slice(0, 7)} as tested. From now on, changes are counted from there.`), 0;

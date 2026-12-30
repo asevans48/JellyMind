@@ -3,12 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
+import { ChannelStore, LibraryService, Overlay } from '@jellymind/viewer';
 import { titleOf, type Card, type Hit } from '@jellymind/app-logic';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { ChannelStore } from '../src/main/channel-store.ts';
+import { JsonFile } from '../src/main/store-file.ts';
 import { ChannelService, type Meaning } from '../src/main/channels.ts';
-import { LibraryService } from '../src/main/library.ts';
-import { Overlay } from '../src/main/overlay.ts';
 
 let mock: MockJellyfin;
 let folder: string;
@@ -29,11 +28,11 @@ async function service(similar: (id: string) => Promise<(string | Hit)[] | undef
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  const library = new LibraryService(client, { marks: new Overlay(join(folder, 'changes.json')) });
+  const library = new LibraryService(client, { marks: new Overlay(new JsonFile(join(folder, 'changes.json'))) });
   await library.load();
   // Far above any floor, unless a score is given.
   const near = async (about: string) => (await similar(about))?.map((x) => (typeof x === 'string' ? { id: x, score: 9 } : x));
-  return { library, channels: new ChannelService(library, new ChannelStore(join(folder, 'channels.json')), near, meaning) };
+  return { library, channels: new ChannelService(library, new ChannelStore(new JsonFile(join(folder, 'channels.json'))), near, meaning) };
 }
 const settings = { seed: 1 };
 const page = async (channels: ChannelService, channel: string, entries?: number) => {

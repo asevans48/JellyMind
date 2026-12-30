@@ -1,0 +1,37 @@
+{
+  "name": "@jellymind/vega",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "scripts": {
+    "build": "react-native build-vega --build-type Release",
+    "typecheck": "node typecheck.ts"
+  },
+  "dependencies": {
+    "@amazon-devices/react-native-async-storage__async-storage": "~2.1.9000000001",
+    "@amazon-devices/react-native-kepler": "~4.0.1",
+    "@amazon-devices/react-native-svg": "~3.0.9000000001",
+    "react": "19.2.0",
+    "react-native": "0.83.0",
+    "react-native-url-polyfill": "^4.0.0"
+  },
+  "devDependencies": {
+    "@amazon-devices/kepler-cli-platform": "~0.22.14",
+    "@babel/core": "^7.25.2",
+    "@babel/plugin-transform-export-namespace-from": "^7.29.17",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "20.0.0",
+    "@react-native/babel-preset": "0.83.0",
+    "@react-native/metro-config": "0.83.0",
+    "@types/react": "^19.2.0",
+    "typescript": "7.1.2"
+  },
+  "kepler": {
+    "projectType": "application",
+    "appName": "JellyMind",
+    "targets": [
+      "tv"
+    ]
+  }
+}

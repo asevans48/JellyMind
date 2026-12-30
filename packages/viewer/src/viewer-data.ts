@@ -2,7 +2,7 @@ import type { Channel, ChannelDraft, OverlayEntry, Place } from '@jellymind/app-
 import { ChannelStore } from './channel-store.ts';
 import { LocalLists, type LocalList } from './local-lists.ts';
 import { Overlay } from './overlay.ts';
-import { JsonFile } from './store-file.ts';
+import { inMemory, type KeptFile } from './kept-file.ts';
 import { WatchLater, type LaterEntry } from './watch-later.ts';
 
 /** Kept once this is over. It fails when it could not be, and then nothing has changed. */
@@ -72,10 +72,10 @@ export interface ViewerData {
 }
 
 class RatingFile implements Ratings {
-  readonly #file: JsonFile<Record<string, number>>;
+  readonly #file: KeptFile<Record<string, number>>;
   #stars: Record<string, number>;
-  constructor(path?: string) {
-    this.#file = new JsonFile(path);
+  constructor(file: KeptFile<Record<string, number>>) {
+    this.#file = file;
     this.#stars = this.#file.read() ?? {};
   }
   get(id: string): number | undefined {
@@ -91,8 +91,8 @@ class RatingFile implements Ratings {
   }
 }
 
-/** On this device, in a file for each. Without `file` it lasts as long as the app. */
-export const onDevice = (file: (name: string) => string | undefined = () => undefined): ViewerData => ({
+/** On this device, with a place for each. Without `file` it lasts as long as the app. */
+export const onDevice = (file: <T>(name: string) => KeptFile<T> = () => inMemory()): ViewerData => ({
   kept: 'device', marks: new Overlay(file('changes')), hidden: new Overlay(file('not-interested')), ratings: new RatingFile(file('ratings')),
   lists: new LocalLists(file('lists')), later: new WatchLater(file('watch-later')), channels: new ChannelStore(file('channels')),
 });

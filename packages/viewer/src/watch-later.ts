@@ -1,4 +1,4 @@
-import { JsonFile } from './store-file.ts';
+import { inMemory, type KeptFile } from './kept-file.ts';
 
 export interface LaterEntry {
   id: string;
@@ -6,12 +6,12 @@ export interface LaterEntry {
   again?: string[];
 }
 
-/** The Watch later queue, in order, in a file on this device. Jellyfin has no place for one. */
+/** The Watch later queue, in order, kept on this device. Jellyfin has no place for one. */
 export class WatchLater {
-  readonly #file: JsonFile<LaterEntry[]>;
+  readonly #file: KeptFile<LaterEntry[]>;
   #entries: LaterEntry[];
-  constructor(path?: string) {
-    this.#file = new JsonFile(path);
+  constructor(file: KeptFile<LaterEntry[]> = inMemory()) {
+    this.#file = file;
     this.#entries = this.#file.read() ?? [];
   }
   all(): readonly LaterEntry[] {

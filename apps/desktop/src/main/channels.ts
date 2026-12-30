@@ -3,8 +3,7 @@ import {
   type Card, type Channel, type ChannelDraft, type Hit, type Library, type Lineup,
 } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage, ChannelSearch, OnChannel } from '../api.ts';
-import type { LibraryService } from './library.ts';
-import { watchedLast, type Channels } from './viewer-data.ts';
+import { watchedLast, type Channels, type LibraryService } from '@jellymind/viewer';
 
 const NOW = 'now';
 const LIKE = 'like:';

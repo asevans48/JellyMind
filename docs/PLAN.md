@@ -81,6 +81,7 @@ packages/
   jellyfin-mock/    mock Jellyfin server for everything that writes (section 3.3)
   client/           typed client for the Core API
   app-logic/        shared, no platform code: home rows, filters, local search, watch state, subtitle reader
+  viewer/           shared by the apps: a viewer's library read from Jellyfin, and what is kept for them
 spikes/             Phase 0 experiments, rerunnable
 eval/               golden queries and relevance/intent harness
 docs/
@@ -1209,6 +1210,55 @@ What follows for the real app:
 - The JavaScript engine lacks `TextDecoder`, `structuredClone`, `toSorted` and `Map.groupBy`.
   Shared packages need replacements for the ones they use.
 - Not answered: microphone access.
+
+### Fire TV: the app, first piece
+
+`apps/vega`, built 2026-12-30 and run on Amazon's virtual device against the mock Jellyfin and a JellyMind
+server on the same machine. Not yet on a real stick: the package for it builds, and was never installed.
+
+What it does: the viewer types the JellyMind server's address (the port may be left out), the app asks which
+Jellyfin stands behind it and checks that the server at that address is that one. Sign-in is by Quick Connect
+code, shown at once, or by name and password, with read-only on unless turned off. Home has the desktop's
+rows from the same code, with their reasons. A film's page and a show's page have what the desktop's have:
+seasons, episodes, progress, My list, Watch later, More like this. A playlist or collection opens as a grid.
+Back goes back, and leaves the app only from the top of Home. When Jellyfin is away at the start the viewer
+stays signed in and the app tries again. Play and Resume are there and say that playing comes next. Search,
+Channels and My list are in the menu, marked "Later". Rating, hiding, marking watched and See all are not on
+the TV yet.
+
+How it is built:
+
+- *Its own packages.* Vega pins its own React Native and React, so `apps/vega` stands outside the pnpm
+  workspace with a lock file of its own, and reads `packages/` in place. `node apps/vega/typecheck.ts` checks
+  its types; the root lint and unit tests cover it.
+- *One copy of the logic.* `packages/viewer` now holds what both apps do with a viewer's library: reading it
+  from Jellyfin into cards, what is kept on the device or the JellyMind server, Watch later, local lists, and
+  the place on a channel. It was moved out of the desktop app, which uses it from there.
+- *What the engine lacks* is far more than the test app showed: `TextDecoder`, `structuredClone`, `crypto`,
+  streams, `Event`, iterator helpers, the copying list methods, `groupBy`, most of `AbortSignal`,
+  `Promise.withResolvers`, `URL.canParse`. Only what the shared code uses is supplied, in one place loaded
+  first, and a test fails when shared code starts to use another.
+- *`URL` is a safety matter.* React Native's own accepts any text and lists query values wrongly, which
+  would break the rules every Jellyfin request passes. A standard one replaces it.
+- *The keyboard* opens as soon as a text field has focus, so a field exists only while typing. It offers
+  "press and hold the microphone to say words", so speaking into any text field may come for free on a real
+  stick. Not tried: the virtual device has no microphone.
+- *Pictures.* PNG and JPEG only. Gradients are drawn as SVG.
+- *The device test* (`node apps/vega/test/device.ts`, or `--tv` with the test picker) builds the app, starts
+  the virtual device without a window, walks from connecting to signing out with the remote's keys, and saves
+  a picture of each screen. Vega's own tools take no pictures of the virtual device, so the emulator
+  underneath is started with its picture service, on this machine's own address and for that request alone.
+
+Open, and to settle before the app is used daily:
+
+- *The sign-in is not encrypted.* Vega gives JavaScript no lasting keystore, so the viewer's Jellyfin token is
+  in the app's own storage, which other apps cannot read but which is plain. A small native module around
+  Vega's keystore would be the safe way. The password is never kept.
+- *Redirects.* Vega follows them whatever the app says, so the client's "follow none" cannot be enforced
+  there. Answers from another address than the one asked are thrown away for the JellyMind server. For
+  requests to Jellyfin it is not yet known whether the sign-in is sent along to where a redirect leads.
+- *Cleartext* is allowed for every address, as a home server's cannot be known in advance. Whether the
+  Appstore accepts that is unknown.
 
 **Testing throughout**
 
