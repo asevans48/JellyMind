@@ -212,6 +212,8 @@ select.pill { appearance: none; }
 
 /* Channels */
 .page.editor { padding-bottom: 140px; }
+.new-name { display: flex; align-items: center; gap: 12px; margin: 6px 0; }
+.new-name .field { flex: 0 1 320px; min-width: 120px; height: 44px; }
 .channel-form { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-bottom: 24px; }
 .field { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); height: 42px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--s1); color: var(--text); font-size: 14px; outline: 0; user-select: text; }
 .field:focus, .field:focus-within { border-color: var(--teal); }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bareName, pick } from '../src/channel-names.ts';
 import { listName, plain } from '../src/draft.ts';
 import { isJob, readSteps, takeCount } from '../src/steps.ts';
 
@@ -56,11 +57,81 @@ describe('reading a job without a model', () => {
   });
   it.each([
     'play the comedy channel', 'start the comedy channel', 'put on my comedy channel', 'Channel Zero', 'the weather channel', 'a film about a tv channel', 'make a film about a tv channel',
-    'start a channel tunnel documentary', 'make me laugh like that channel', 'shows set in a space station', 'make a space station', 'get a petrol station movie', 'give me the channel', 'delete my comedy channel',
-    'rename the comedy channel to Laughs',
+    'start a channel tunnel documentary', 'make me laugh like that channel', 'shows set in a space station', 'make a space station', 'get a petrol station movie', 'give me the channel',
   ])('not a channel to make: %s', (text) => {
     expect(isJob(text)).toBe(false);
     expect(read(text)?.some((s) => s.do === 'channel') ?? false).toBe(false);
+  });
+  const CHANNELS = ['Comedy', 'Halloween', 'Tales to Tell', 'Tales from the Dark', 'Weather Channel Nights'].map(bareName);
+  const edit = (text: string, { last = false, onList = false } = {}) => readSteps(text, known, onList, { known: (name) => CHANNELS.includes(bareName(name)), last });
+  it.each([
+    ['rename the comedy channel to Laughs', 'the comedy channel', 'Laughs'],
+    ['Please rename my comedy station to Laughs.', 'my comedy station', 'Laughs'],
+    ['rename the channel Comedy to Laughs, please', 'the channel Comedy', 'Laughs'],
+    ['rename the channel called "Comedy" to "Laughs"', 'the channel called "Comedy', 'Laughs'],
+    ['rename the Tales to Tell channel to Stories to Share', 'the Tales to Tell channel', 'Stories to Share'],
+    ['rename channel Tales to Tell to Stories', 'channel Tales to Tell', 'Stories'],
+    ['call my westerns channel Dusty Trails', 'my westerns channel', 'Dusty Trails'],
+    ['call my Weather Channel Nights channel Storms', 'my Weather Channel Nights channel', 'Storms'],
+    ['change the name of the Halloween channel to Spooky season', 'the Halloween channel', 'Spooky season'],
+    ['change the Halloween channel’s name to Spooky season', 'the Halloween channel', 'Spooky season'],
+    ['can you rename the Halloween channel to The Rainy Days channel', 'the Halloween channel', 'The Rainy Days channel'],
+    ['rename the comedy channel', 'the comedy channel', undefined],
+    ['rename the comedy channel to', 'the comedy channel', undefined],
+  ])('a new name for a channel: %s', (text, channel, title) => expect(edit(text)).toEqual([{ do: 'renameChannel', channel, ...(title ? { title } : {}) }]));
+  it.each([
+    ['delete the comedy channel', 'the comedy channel'], ['remove my Halloween channel', 'my Halloween channel'], ['get rid of my Halloween channel', 'my Halloween channel'],
+    ['drop my Halloween channel, please', 'my Halloween channel'], ['could you delete the channel called Comedy?', 'the channel called Comedy'], ['delete comedy channel', 'comedy channel'],
+    ['I don\'t want the westerns channel any more', 'the westerns channel'], ['I don’t want the westerns channel anymore', 'the westerns channel'],
+    ['I do not need my westerns station', 'my westerns station'], ['delete the Tales from the Dark channel', 'the Tales from the Dark channel'],
+  ])('an end to a channel: %s', (text, channel) => expect(edit(text)).toEqual([{ do: 'deleteChannel', channel }]));
+  it.each(['delete all my channels', 'remove all of my channels', 'delete every channel', 'get rid of my channels', 'I don’t want my channels any more', 'delete all TV channels'])(
+    'every channel: %s', (text) => expect(edit(text)).toEqual([{ do: 'deleteChannel', all: true }]));
+  it('takes several at a time', () => {
+    const two = [{ do: 'deleteChannel', channel: 'the comedy channel' }, { do: 'deleteChannel', channel: 'the Halloween channel' }];
+    expect(edit('delete the comedy channel and the Halloween channel')).toEqual(two);
+    expect(edit('delete the comedy channel and delete the Halloween channel')).toEqual(two);
+    expect(edit('delete the comedy and Halloween channels')).toEqual([{ do: 'deleteChannel', channel: 'the comedy' }, { do: 'deleteChannel', channel: 'Halloween channels' }]);
+    expect(edit('delete the comedy channel and change the name of the Halloween channel to Boo')).toEqual([two[0], { do: 'renameChannel', channel: 'the Halloween channel', title: 'Boo' }]);
+  });
+  it('knows "it" for a channel only right after one', () => {
+    expect(edit('rename it to Laughs', { last: true })).toEqual([{ do: 'renameChannel', title: 'Laughs' }]);
+    expect(edit('call it Channel of Dust', { last: true })).toEqual([{ do: 'renameChannel', title: 'Channel of Dust' }]);
+    expect(edit('call this channel Dust', { last: true })).toEqual([{ do: 'renameChannel', channel: 'this channel', title: 'Dust' }]);
+    expect(edit('delete it', { last: true })).toEqual([{ do: 'deleteChannel' }]);
+    expect(edit('delete the playlist', { last: true })).toEqual([{ do: 'delete' }]);
+    expect(edit('delete it', { onList: true })).toEqual([{ do: 'delete' }]);
+    expect(edit('call it Orbit', { onList: true })).toEqual([{ do: 'rename', title: 'Orbit' }]);
+    expect(edit('rename the comedy channel to Laughs and delete it')).toEqual([{ do: 'renameChannel', channel: 'the comedy channel', title: 'Laughs' }, { do: 'deleteChannel' }]);
+    expect(edit('sort Rainy Days by rating and rename it to Wet', { last: true })).toEqual([{ do: 'sort', by: 'rating', list: 'Rainy Days' }, { do: 'rename', title: 'Wet' }]);
+  });
+  it('leaves lists and titles alone that have such a word in them', () => {
+    const lists = ['Space Station', 'Channel Surfing'].map(plain);
+    const on = (text: string, onList = false) => readSteps(text, (n) => lists.includes(plain(listName(n))), onList, { known: (n) => CHANNELS.includes(bareName(n)), last: false });
+    expect(on('delete Space Station')).toEqual([{ do: 'delete', list: 'Space Station' }]);
+    expect(on('rename Channel Surfing to Waves')).toEqual([{ do: 'rename', list: 'Channel Surfing', title: 'Waves' }]);
+    expect(on('rename Space Station to The Comedy Channel')).toEqual([{ do: 'rename', list: 'Space Station', title: 'The Comedy Channel' }]);
+    expect(on('delete the comedy channel playlist')).toEqual([{ do: 'delete', list: 'the comedy channel playlist' }]);
+    expect(on('remove Petrol Station', true)).toEqual([{ do: 'remove', find: 'Petrol Station' }]);
+    expect(on('remove Station Seven from Space Station')).toEqual([{ do: 'remove', list: 'Space Station', find: 'Station Seven' }]);
+    // Taking a title off a channel is not deleting the channel.
+    expect(on('remove Low Tide from the comedy channel')).toEqual([{ do: 'remove', list: 'the comedy channel', find: 'Low Tide' }]);
+    expect(on('I don’t want westerns on my comedy channel')).toBeUndefined();
+    expect(on('I don’t want to watch the comedy channel')).toBeUndefined();
+  });
+  it('sends a change to a channel to the console, and nothing that may be a title', () => {
+    for (const text of ['delete my comedy channel', 'rename the comedy channel to Laughs', 'call my westerns channel Dusty Trails', 'delete all my channels', 'I don’t want the westerns channel any more', 'drop my crime station']) {
+      expect([text, isJob(text)]).toEqual([text, true]);
+    }
+    for (const text of ['Drop Station Seven', 'remove the last station', 'Call the Midnight Station', 'a channel I don’t want', 'I don’t want to watch the news channel', 'delete the channel', 'call it Channel Zero']) {
+      expect([text, isJob(text)]).toEqual([text, false]);
+    }
+  });
+  it('takes an answer for one of the choices only when it fits one', () => {
+    const among = [{ id: 'a', title: 'Comedy Nights', kind: 'channel' }, { id: 'b', title: 'Comedy Classics', kind: 'channel', shared: true }, { id: 'c', title: 'Laughs', kind: 'playlist' }] as const;
+    const answer = (text: string) => pick(text, among)?.id;
+    expect(['comedy nights', 'the classics one', 'the Comedy Nights channel', 'the playlist', 'I mean the nights channel', 'the shared one', 'the second one'].map(answer)).toEqual(['a', 'b', 'a', 'c', 'a', 'b', 'b']);
+    expect(['comedy', 'the channel', 'delete the comedy nights channel', 'make a channel like Laughs', 'yes', ''].map(answer)).toEqual(Array(6).fill(undefined));
   });
   it('asks what a channel should play when nothing is said about it', () => {
     expect(read('make a channel')).toBeUndefined();

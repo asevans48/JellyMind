@@ -164,6 +164,46 @@ it('makes channels from plain words, on this device only', async () => {
   expect(writes()).toEqual([]);
 });
 
+it('renames and deletes channels, on this device only, and brings back all of one', async () => {
+  const { tell, channels, desk, writes } = await open(true);
+  const id = (title: string) => LIBRARY.find((i) => i.Name === title)?.Id ?? '';
+  // The longest range of lengths is Infinity, which JSON does not have.
+  const comedy = await channels.save({ title: 'Comedy', seed: 7, unwatched: true, without: [id('Raincheck')], rules: { genres: ['Comedy'], runtimes: [Infinity] } });
+  const ferry = await channels.save({ title: 'Boats', seed: 8, items: [id('Night Ferry')], alike: true, reach: 'wide' });
+  const before = channels.one(comedy);
+  const waiting = await tell('rename the comedy channel to Laughs', false);
+  expect(waiting.task).toMatchObject({ state: 'waiting', edits: [{ id: comedy, title: 'Laughs', renamedFrom: 'Comedy' }] });
+  // Changed elsewhere while the viewer was asked: only the name is new.
+  await channels.save({ ...before, seed: 9 } as Parameters<typeof channels.save>[0]);
+  desk.approve(waiting.id);
+  await desk.idle();
+  expect(channels.one(comedy)).toEqual({ ...before, seed: 9, title: 'Laughs' });
+
+  const { id: task } = await tell('get rid of the laughs channel');
+  expect(channels.names()).toEqual(['Boats']);
+  // Also after a restart.
+  const again = await open(true);
+  expect(again.channels.names()).toEqual(['Boats']);
+  await again.desk.undo(task);
+  expect(again.channels.one(comedy)).toEqual({ ...before, seed: 9, title: 'Laughs' });
+
+  expect((await again.tell('delete all my channels')).task).toMatchObject({ state: 'done', edits: [{ deleted: true }, { deleted: true }] });
+  expect(again.channels.names()).toEqual([]);
+  await again.channels.save({ title: 'Boats', id: ferry, seed: 1, items: [id('Night Ferry')] });
+  await expect(again.desk.undo(again.desk.view().tasks[0]?.id ?? '')).rejects.toThrow('“Boats” is back already');
+  expect(writes().filter((r) => r !== 'POST /Users/AuthenticateByName')).toEqual([]);
+});
+
+it('says that a channel made from what is watched cannot be changed', async () => {
+  const { tell, library, channels } = await open(true);
+  await library.setPlayed(LIBRARY.find((i) => i.Name === 'Night Ferry')?.Id ?? '', true);
+  const automatic = (await channels.list()).find((c) => c.automatic)?.channel.title;
+  expect(automatic).toBeDefined();
+  const { task } = await tell(`delete the ${automatic} channel`);
+  expect(task).toMatchObject({ state: 'failed' });
+  expect(task?.log.at(-1)?.text).toContain(`“${automatic}” is made for you from what you watch, so it cannot be renamed or deleted`);
+});
+
 it('finds names that have "and" or a comma in them', () => {
   const shows = ['Parks and Recreation', 'The Office', 'The Middle', 'Me, Myself and Irene', 'Modern Family'].map((title) => ({ id: title, title }) as Card);
   const index = new TitleIndex(shows as unknown as IndexItem[]);

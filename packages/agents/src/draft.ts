@@ -1,3 +1,4 @@
+import { plain } from './channel-names.ts';
 import type { Entry, ListChange, ListKind, ListState } from './types.ts';
 
 /** A plain sentence for the viewer about something that cannot be done. */
@@ -11,9 +12,7 @@ export interface Rules {
 }
 
 export const same = (a: string, b: string) => plain(a) === plain(b);
-/** Lower case, no accents or punctuation. */
-export const plain = (s: string): string =>
-  s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '').replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export { plain };
 /** A plain list name, without the words around it. */
 export const listName = (s: string): string =>
   s.trim().replace(/^["“”']+|["“”']+$/g, '').replace(/^(?:the|my|our)\s+/i, '').replace(/^(?:playlist|collection)\s+(?=\S)/i, '')

@@ -497,6 +497,7 @@ const handlers: Handlers = {
   startTask: async (text) => live().desk.start(Prompt.parse(text)),
   replyTask: async (id, text) => live().desk.reply(TaskId.parse(id), Prompt.parse(text)),
   approveTask: async (id) => live().desk.approve(TaskId.parse(id)),
+  undoTask: async (id) => live().desk.undo(TaskId.parse(id)),
   discardTask: async (id) => live().desk.discard(TaskId.parse(id)),
   stopTask: async (id) => live().desk.stop(TaskId.parse(id)),
   removeTask: async (id) => live().desk.remove(TaskId.parse(id)),

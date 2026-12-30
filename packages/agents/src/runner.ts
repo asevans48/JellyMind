@@ -1,8 +1,10 @@
 import type { AiProvider } from '@jellymind/ai';
-import { Draft, plain, Refusal, same, type Rules } from './draft.ts';
+import { asLikely, nameless, partOf, pick, sameName } from './channel-names.ts';
+import { Draft, listName, plain, Refusal, same, type Rules } from './draft.ts';
 import { planSteps } from './planner.ts';
 import { makesChannel, readSteps, takeCount } from './steps.ts';
-import type { Agent, ChannelPlan, ChannelStep, Desk, Entry, Job, ListChange, ListKind, ListState, SortBy, Step, Task, When } from './types.ts';
+import { isListStep } from './types.ts';
+import type { Agent, ChannelChange, ChannelEdit, ChannelPlan, ChannelState, ChannelStep, Choice, Desk, Entry, Job, ListChange, ListKind, ListState, SortBy, Step, Task, When } from './types.ts';
 
 export interface Found {
   entries: Entry[];
@@ -29,6 +31,13 @@ export interface World {
   channel(step: ChannelStep, loose: boolean): Promise<{ plan: Omit<ChannelPlan, 'id'>; notes: string[] }>;
   /** Makes it and answers its id. */
   makeChannel(plan: ChannelPlan): Promise<string>;
+  /** The viewer's own channels, and those for everyone. */
+  channels(): ChannelState[];
+  /** Names of the channels made from what the viewer watches, which nobody can change. */
+  automatic(): Promise<string[]>;
+  /** Renames or deletes one. Answers what brings a deleted one back. */
+  applyChannel(change: ChannelChange): Promise<unknown>;
+  restoreChannel(was: unknown): Promise<void>;
   /** For the language model: the genres of the library, and names of titles that may suit a request. */
   offer(request: string): Promise<{ genres: string[]; titles: string[] }>;
   llm(): Pick<AiProvider, 'chatJson'> | undefined;
@@ -47,11 +56,39 @@ const ROUNDS = 3;
 /** As many as fit a description before the matches get loose. */
 const CLOSEST = 20;
 const HELP = 'That was not clear. Try “create a playlist called Rainy days with cosy comedies”, “add Night Ferry to Rainy days” or “sort Rainy days by rating”.';
+const EDIT_HELP = 'That was not clear. Try “rename the … channel to …”, “delete the … channel” or “make a channel like …”. What plays on a channel is changed on its own page.';
 const CHANNEL_HELP = 'Say what the channel should play. Try “make a channel like” and the name of a show you have, “make a 90s comedy channel”, or “make a channel called Popcorn with” and a few titles.';
 
 /** "Everything in …", for copying a list. */
 const ALL_OF = /^(?:everything|all|all of it|(?:all )?(?:the )?(?:movies|films|shows|titles|contents))(?: that(?: i|['’])s)? (?:in|from|on|of) (.+)$/i;
 const titles = (n: number) => `${n} ${n === 1 ? 'title' : 'titles'}`;
+/** As long as the editor lets it be. */
+const LONGEST_NAME = 100;
+const NAMED = 8;
+const quoted = (all: readonly string[], most = Infinity) => {
+  const shown = all.slice(0, most).map((n) => `“${n}”`);
+  return [...shown, ...(all.length > most ? [`${all.length - most} more`] : [])].join(', ').replace(/, ([^,]*)$/, ' and $1');
+};
+/** Says which kind of list it is about. */
+const LIST_WORD = /\b(?:play ?list|collection|list)\b/i;
+const CHANNEL_WORD = /\b(?:channel|station)s?\b/i;
+/** More than one thing was meant. Neither the app nor a language model may choose. */
+class Question extends Refusal {
+  readonly step: Step | ChannelEdit;
+  readonly among: Choice[];
+  constructor(step: Step | ChannelEdit, among: Choice[]) {
+    const kinds = new Set(among.map((c) => c.kind));
+    const each = among.map((c) => (kinds.size > 1 ? `the ${c.kind} “${c.title}”` : `“${c.title}”${c.shared ? ', which is for everyone' : ''}`));
+    const twins = new Set(among.map((c) => `${c.kind} ${plain(c.title)} ${c.shared ?? false}`)).size === 1;
+    super(twins ? `You have ${among.length} channels called “${among[0]?.title}”. Open the one you mean on the Channels page, and change it there`
+      : `Which one do you mean: ${each.slice(0, -1).join(', ')} or ${each.at(-1)}?`);
+    this.step = step;
+    this.among = twins ? [] : among;
+  }
+}
+/** A channel as it would be after what was asked so far. */
+type Now = ChannelState & { /** Its name today, when it is to get another. */ was?: string; plan?: ChannelPlan };
+
 /** One line about a change, for the log and for agents. */
 export function describeChange(c: ListChange): string {
   if (c.deleted) return `Deleted “${c.title}”`;
@@ -63,8 +100,21 @@ export function describeChange(c: ListChange): string {
   return `“${c.title}”: ${parts.join(', ')}`;
 }
 
+const choice = (c: Now): Choice => ({ id: c.id, title: c.title, kind: 'channel', ...(c.shared ? { shared: true } : {}) });
+const isChannel = (title: string) => `“${title}” is a channel. Say “the channel ${title}” if you mean that one`;
+/** What was said, without the words around it. */
+const shortName = (name: string) => listName(name).replace(/(?<=\S)\s+(?:(?:tv|television)\s+)?(?:channels?|stations?)$/i, '').replace(/^["“”']+|["“”']+$/g, '');
+const listStep = ({ do: what, title }: ChannelEdit, list: Pick<ListState, 'title' | 'kind'>): Step =>
+  ({ do: what === 'deleteChannel' ? 'delete' : 'rename', list: `${list.title} ${list.kind}`, ...(title ? { title } : {}) });
+/** The step, once it is known what it is about. */
+function chosen(step: Step | ChannelEdit, { id, title, kind }: Choice): Job {
+  if (kind !== 'channel') return isListStep(step) ? { ...step, list: `${title} ${kind}` } : listStep(step, { title, kind });
+  if (!isListStep(step)) return { ...step, id };
+  return { do: step.do === 'delete' ? 'deleteChannel' : 'renameChannel', id, ...(step.title ? { title: step.title } : {}) };
+}
+
 /** Something is left for the viewer to save. */
-const open = (t: Task): boolean => t.changes.some((c) => !c.done) || (t.channels ?? []).some((c) => !c.done);
+const open = (t: Task): boolean => t.changes.some((c) => !c.done) || (t.channels ?? []).some((c) => !c.done) || (t.edits ?? []).some((c) => !c.done);
 
 export class Runner {
   readonly #world: World;
@@ -128,7 +178,7 @@ export class Runner {
     const task = this.#task(id);
     if (task.state === 'working' || task.state === 'applying') throw new Refusal('It is still working');
     task.log.push({ who: 'you', text });
-    if (task.state === 'done' || task.state === 'discarded') [task.changes, task.channels] = [[], []];
+    if (task.state === 'done' || task.state === 'discarded') [task.changes, task.channels, task.edits] = [[], [], []];
     task.state = 'working';
     this.#run(task, (signal) => this.#answer(task, text, signal));
   }
@@ -157,6 +207,28 @@ export class Runner {
     if (task.state !== 'waiting') return;
     task.state = 'applying';
     this.#run(task, () => this.#carryOut(task));
+  }
+
+  /** Brings back the channels that a task deleted. */
+  undo(id: string): Promise<void> {
+    const task = this.#task(id);
+    const work = this.#queue.then(async () => {
+      const back: string[] = [];
+      try {
+        for (const e of task.edits ?? []) {
+          if (!e.deleted || !e.done || e.undone || e.was === undefined) continue;
+          await this.#world.restoreChannel(e.was);
+          e.undone = true;
+          delete e.was;
+          back.push(e.title);
+        }
+      } finally {
+        if (back.length) task.log.push({ who: 'said', text: `${quoted(back)} ${back.length === 1 ? 'is' : 'are'} back on your Channels page` });
+        this.#save();
+      }
+    });
+    this.#queue = work.catch(() => {});
+    return work;
   }
 
   #run(task: Task, work: (signal: AbortSignal) => Promise<void>): void {
@@ -188,18 +260,32 @@ export class Runner {
   async #answer(task: Task, text: string, signal: AbortSignal): Promise<void> {
     const draft = new Draft(this.#world.lists(), this.#world.rules(), task.changes);
     const llm = this.#world.llm();
-    let steps = readSteps(text, (name) => draft.find(name) !== undefined, task.last !== undefined && draft.get(task.last) !== undefined);
+    const { asking } = task;
+    delete task.asking;
+    const meant = asking && pick(text, asking.among);
+    const channel = (name: string) => !nameless(name) && this.#channels(task).some((c) => sameName(name, c.title) || (c.was !== undefined && sameName(name, c.was)));
+    let steps: Job[] | undefined = asking && meant ? [chosen(asking.step, meant), ...asking.rest]
+      : readSteps(text, (name) => draft.find(name) !== undefined, task.last !== undefined && draft.get(task.last) !== undefined, { known: channel, last: task.lastChannel !== undefined });
     let problems: string[] = [];
     // The plain reading first. It is quick, and the same every time.
     if (steps) problems = await this.#steps(task, draft, steps, signal, { loose: !llm });
-    else if (!llm) throw new Refusal(makesChannel(text) ? CHANNEL_HELP : HELP);
+    else if (!llm) {
+      if (asking) {
+        task.asking = asking;
+        throw new Refusal(asking.text);
+      }
+      const words = /^(?:please )?(?:delete|remove|get rid of) (.+?)[.!]*$/i.exec(text.trim())?.[1];
+      const there = words === undefined ? undefined : this.#channels(task).find((c) => sameName(c.title, words));
+      throw new Refusal(there ? isChannel(there.title) : makesChannel(text) ? CHANNEL_HELP : CHANNEL_WORD.test(text) ? EDIT_HELP : HELP);
+    }
     const channels = steps?.filter((s) => s.do === 'channel') ?? [];
     const offer = llm && (problems.length || !steps) && /\b(?:channel|station)\b/i.test(text) ? await this.#world.offer(text) : undefined;
     let said = false;
-    for (let round = 0; (problems.length || !steps) && round < ROUNDS; round++) {
+    for (let round = 0; (problems.length || !steps) && !task.asking && round < ROUNDS; round++) {
       if (!llm) break;
       const plan = await planSteps(llm, {
-        lists: draft.all(), last: task.last === undefined ? undefined : draft.get(task.last), log: task.log.slice(0, -1), request: text, problems, offer,
+        lists: draft.all(), last: task.last === undefined ? undefined : draft.get(task.last), channels: this.#channels(task),
+        lastChannel: this.#channels(task).find((c) => c.id === task.lastChannel), log: task.log.slice(0, -1), request: text, problems, offer,
       }, signal).catch((e: unknown) => {
         // The plain reading's own problem says more than a failed second opinion.
         if (steps && !signal.aborted) return undefined;
@@ -213,9 +299,10 @@ export class Runner {
         said = plan.say !== '';
         break;
       }
-      problems = await this.#steps(task, draft, plan.steps, signal, { loose: true });
+      problems = await this.#steps(task, draft, plan.steps, signal, { loose: true, request: text });
       if (signal.aborted) return;
     }
+    said ||= task.asking !== undefined;
     // The model was of no help, so the plain reading does what it can.
     if (llm && problems.length && !said && channels.length && !task.channels?.some((c) => !c.done)) problems = await this.#steps(task, draft, channels, signal, { loose: true });
     if (signal.aborted) return;
@@ -229,16 +316,25 @@ export class Runner {
   }
 
   /** Works steps into the draft and answers what went wrong. */
-  async #steps(task: Task, draft: Draft, steps: readonly Job[], signal: AbortSignal, { agent, loose = false }: { agent?: Agent; loose?: boolean } = {}): Promise<string[]> {
+  async #steps(task: Task, draft: Draft, steps: readonly Job[], signal: AbortSignal, { agent, loose = false, request }: { agent?: Agent; loose?: boolean; /** What the steps of a language model were made from. */ request?: string } = {}): Promise<string[]> {
     const problems: string[] = [];
     for (const step of steps) {
       if (signal.aborted) break;
       try {
-        const line = step.do === 'channel' ? await this.#channel(task, step, loose, signal) : await this.#step(task, draft, step, agent);
+        const line = await this.#one(task, draft, step, signal, { agent, loose, request });
         if (signal.aborted) break;
         task.log.push({ who: 'step', text: line });
-        if (!agent && step.do !== 'channel') task.steps.push(step);
+        if (!agent && isListStep(step)) task.steps.push(step);
       } catch (e) {
+        if (e instanceof Question) {
+          if (!e.among.length) problems.push(e.message);
+          else {
+            task.log.push({ who: 'said', text: e.message });
+            // The other steps may be about the same one, so they wait for the answer.
+            task.asking = { step: e.step, among: e.among, rest: steps.slice(steps.indexOf(step) + 1), text: e.message };
+          }
+          break;
+        }
         problems.push(this.#explain(e));
         // Later steps would work on the wrong list.
         if (step.do === 'create' || step.do === 'channel') break;
@@ -248,11 +344,118 @@ export class Runner {
     return problems;
   }
 
+  async #one(task: Task, draft: Draft, step: Job, signal: AbortSignal, { agent, loose, request = '' }: { agent: Agent | undefined; loose: boolean; request: string | undefined }): Promise<string> {
+    if (step.do === 'channel') return this.#channel(task, step, loose, signal);
+    if (isListStep(step)) {
+      // A model leaves out the word "playlist" that the viewer did say.
+      if (!agent && !LIST_WORD.test(request)) this.#orChannel(task, draft, step);
+      return this.#step(task, draft, step, agent);
+    }
+    return this.#edit(task, draft, step, request);
+  }
+
+  /** The channels as they would be, with those that are not made yet. */
+  #channels(task: Task): Now[] {
+    const edits = new Map((task.edits ?? []).filter((e) => !e.done).map((e) => [e.id, e]));
+    const real = this.#world.channels().flatMap((c): Now[] => {
+      const e = edits.get(c.id);
+      return e?.deleted ? [] : [e ? { ...c, title: e.title, was: c.title } : c];
+    });
+    return [...real, ...(task.channels ?? []).filter((c) => !c.done).map((plan): Now => ({ id: plan.id, title: plan.title, shared: false, locked: false, plan }))];
+  }
+  /** "Delete Laughs", when both a list and a channel are called that. */
+  #orChannel(task: Task, draft: Draft, step: Step): void {
+    if ((step.do !== 'rename' && step.do !== 'delete') || step.list === undefined || LIST_WORD.test(step.list)) return;
+    const name = step.list;
+    const list = draft.find(name);
+    const channels = this.#channels(task).filter((c) => sameName(c.title, name));
+    if (!channels.length) return;
+    if (!list) throw new Refusal(isChannel(channels[0]?.title ?? name));
+    throw new Question(step, [{ id: list.id, title: list.title, kind: list.kind }, ...channels.map(choice)]);
+  }
+  /** The channel a step means. Never one of several. */
+  async #meant(task: Task, lists: readonly ListState[], step: ChannelEdit): Promise<Now | ListState> {
+    const all = this.#channels(task);
+    const { channel: name, id } = step;
+    if (id !== undefined) {
+      const found = all.find((c) => c.id === id);
+      if (!found) throw new Refusal('That channel is not there any more');
+      return found;
+    }
+    if (name === undefined || nameless(name)) {
+      const own = all.filter((c) => !c.locked);
+      const titled = name === undefined ? [] : all.filter((c) => sameName(c.title, name));
+      const found = all.find((c) => c.id === task.lastChannel) ?? (titled.length === 1 ? titled[0] : name !== undefined && own.length === 1 ? own[0] : undefined);
+      if (found) return found;
+      if (own.length > 1 && own.length <= NAMED) throw new Question(step, own.map(choice));
+      throw new Refusal(own.length ? `Say which channel you mean. You have ${quoted(own.map((c) => c.title), NAMED)}` : 'You have no channels of your own yet');
+    }
+    const list = lists.find((l) => plain(l.title) === plain(name));
+    const settle = (fits: Now[]): Now | undefined => {
+      if (fits.length > 1) throw new Question(step, fits.map(choice));
+      return fits[0];
+    };
+    const exact = all.filter((c) => sameName(c.title, name) || (c.was !== undefined && sameName(c.was, name)));
+    if (exact.length && list) throw new Question(step, [{ id: list.id, title: list.title, kind: list.kind }, ...exact.map(choice)]);
+    if (exact.length) return settle(exact) as Now;
+    // "Delete Space Station" is about the playlist of that name.
+    if (list) return list;
+    const automatic = await this.#world.automatic();
+    const made = automatic.find((t) => sameName(t, name));
+    const found = made === undefined ? settle(all.filter((c) => partOf(name, c.title))) : undefined;
+    if (found) return found;
+    const alike = made ?? automatic.find((t) => partOf(name, t));
+    if (alike !== undefined) throw new Refusal(`“${alike}” is made for you from what you watch, so it cannot be renamed or deleted. “Keep this channel” on its page makes one of your own`);
+    throw new Refusal(all.length ? `There is no channel called “${shortName(name)}”. You have ${quoted(all.map((c) => c.title), NAMED)}` : `There is no channel called “${shortName(name)}”. You have no channels of your own yet`);
+  }
+  /** Puts a new name for a channel, or its end, in the task. */
+  async #edit(task: Task, draft: Draft, step: ChannelEdit, request: string): Promise<string> {
+    const put = (c: Now, change: Pick<ChannelChange, 'title'> & Partial<ChannelChange>) => {
+      task.edits = [...(task.edits ?? []).filter((e) => e.done || e.id !== c.id), { id: c.id, shared: c.shared, ...change }];
+    };
+    if (step.all) {
+      const all = this.#channels(task).filter((c) => !c.plan);
+      const own = all.filter((c) => !c.shared);
+      const rest = all.filter((c) => c.shared);
+      if (!own.length) throw new Refusal(rest.length ? `You have no channels that are only yours. For everyone there is ${quoted(rest.map((c) => c.title), NAMED)}, which you can delete by name` : 'You have no channels of your own to delete');
+      for (const c of own) put(c, { title: c.was ?? c.title, deleted: true });
+      delete task.lastChannel;
+      if (rest.length) task.log.push({ who: 'said', text: `Left alone, because ${rest.length === 1 ? 'it is' : 'they are'} for everyone: ${quoted(rest.map((c) => c.title), NAMED)}. Name one to delete it` });
+      return `Delete ${own.length === 1 ? 'your only channel' : `all ${own.length} of your channels`}: ${quoted(own.map((c) => c.title))}`;
+    }
+    const c = await this.#meant(task, CHANNEL_WORD.test(request) ? [] : draft.all(), step);
+    if ('items' in c) return this.#step(task, draft, listStep(step, c), undefined);
+    // Where the viewer's words fit another as well, a model has guessed.
+    const others = step.channel === undefined ? [] : asLikely(request, c, this.#channels(task));
+    if (others.length) throw new Question(step, [c, ...others].map(choice));
+    if (c.locked) throw new Refusal(`“${c.title}” is for everyone. Only whoever made it, or an administrator, can change it`);
+    delete task.last;
+    task.lastChannel = c.id;
+    if (step.do === 'deleteChannel') {
+      if (c.plan) task.channels = (task.channels ?? []).filter((p) => p !== c.plan);
+      else put(c, { title: c.was ?? c.title, deleted: true });
+      delete task.lastChannel;
+      return c.plan ? `Channel “${c.title}” will not be made` : `Delete the channel “${c.title}”`;
+    }
+    const title = step.title?.trim();
+    if (!title) throw new Refusal(`Say what “${c.title}” should be called, such as “call it Laughs”`);
+    if (title.length > LONGEST_NAME) throw new Refusal(`The name of a channel can have at most ${LONGEST_NAME} characters`);
+    if (title === c.title) return `“${c.title}” keeps its name`;
+    // The editor allows it as well, but it is seldom what somebody wants.
+    if (this.#channels(task).some((o) => o.id !== c.id && same(o.title, title))) task.log.push({ who: 'said', text: `There already is a channel called “${title}”, so there would be two` });
+    if (c.plan) c.plan.title = title;
+    else if (title === c.was) task.edits = (task.edits ?? []).filter((e) => e.done || e.id !== c.id);
+    else put(c, { title, renamedFrom: c.was ?? c.title });
+    return `Channel “${c.title}” becomes “${title}”`;
+  }
+
   /** Works out a channel and puts it in the task. One of the same name that was not saved yet makes way. */
   async #channel(task: Task, step: ChannelStep, loose: boolean, signal: AbortSignal): Promise<string> {
     const { plan, notes } = await this.#world.channel(step, loose);
     if (signal.aborted) return '';
-    task.channels = [...(task.channels ?? []).filter((c) => c.done || !same(c.title, plan.title)), { ...plan, id: `new:${crypto.randomUUID()}` }];
+    const id = `new:${crypto.randomUUID()}`;
+    task.channels = [...(task.channels ?? []).filter((c) => c.done || !same(c.title, plan.title)), { ...plan, id }];
+    task.lastChannel = id;
     task.log.push(...notes.map((text) => ({ who: 'said' as const, text })));
     return `Channel “${plan.title}” with ${titles(plan.total)}`;
   }
@@ -275,6 +478,7 @@ export class Runner {
       const entries = step.find || step.titles?.length ? await this.#which(draft, step, kind) : [];
       const list = draft.create(kind, title, entries);
       task.last = list.id;
+      delete task.lastChannel;
       task.made.push({ id: list.id, title });
       return `${kind === 'playlist' ? 'Playlist' : 'Collection'} “${title}” with ${titles(list.items.length)}`;
     }
@@ -286,6 +490,7 @@ export class Runner {
     }
     const list = this.#list(task, draft, step.list, agent);
     task.last = list.id;
+    delete task.lastChannel;
     const name = `“${list.title}”`;
     switch (step.do) {
       case 'add': {
@@ -376,15 +581,37 @@ export class Runner {
       if (agent && !change.deleted) this.#own(agent, id, task.made.find((m) => m.id === id)?.title ?? change.renamedFrom ?? change.title);
       this.#save();
     }
+    await this.#carryOutEdits(task);
     for (const plan of task.channels ?? []) {
       if (plan.done) continue;
-      plan.id = await this.#world.makeChannel(plan);
+      const id = await this.#world.makeChannel(plan);
+      if (task.lastChannel === plan.id) task.lastChannel = id;
+      plan.id = id;
       plan.done = true;
       task.log.push({ who: 'said', text: `“${plan.title}” is on your Channels page` });
       this.#save();
     }
     task.state = 'done';
     this.#noteFor(task, todo.map(describeChange).join('. ') || 'Nothing needed changing');
+  }
+
+  async #carryOutEdits(task: Task): Promise<void> {
+    const gone: string[] = [];
+    try {
+      for (const e of task.edits ?? []) {
+        if (e.done) continue;
+        const was = await this.#world.applyChannel(e);
+        e.done = true;
+        if (!e.deleted) task.log.push({ who: 'said', text: `“${e.renamedFrom}” is now called “${e.title}”` });
+        else {
+          gone.push(e.title);
+          if (was !== undefined) e.was = was;
+        }
+        this.#save();
+      }
+    } finally {
+      if (gone.length) task.log.push({ who: 'said', text: `${quoted(gone)} ${gone.length === 1 ? 'was' : 'were'} deleted` });
+    }
   }
 
   // Agents

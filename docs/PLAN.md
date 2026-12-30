@@ -1140,13 +1140,22 @@ starts from, and genres, decades, "movies" and "shows" become rules. Other words
 best titles start the channel. A language model may work out the same step, and titles it names that are not
 in the library are dropped and said. The task shows the name, what it starts from or its rules, how many
 titles are on it and the first of them, and nothing is made until it is approved. "Play the comedy channel"
-is not such a job. These jobs only make channels, and do not become agents that repeat.
+is not such a job. These jobs do not become agents that repeat.
+
+"Rename the comedy channel to Laughs", "call my westerns channel Dusty Trails", "delete the Halloween
+channel" and "I don't want the westerns channel any more" are jobs too, with or without a language
+model. The task shows which channel and the new name, and nothing changes until it is approved. A
+deleted channel has an Undo on its task. When more than one channel fits the name the task asks which,
+and when none does it names the channels there are. "Delete all my channels" lists every name first and
+leaves channels for everyone alone. Automatic channels, and channels for everyone made by someone else,
+are refused in plain words, as on the channel's page, which has Rename beside Delete. A language
+model's choice of channel is checked against the real ones.
 
 Channels are kept on this device, one file per server and viewer, or on the JellyMind server when there is
 one (section 4.11, item 3). Nothing is written to Jellyfin.
 
 Left out: programmes that start at fixed times whether or not anyone watches, channels on the Fire TV
-app, and changing or deleting channels from the console.
+app, and taking single titles off a channel from the console.
 
 ### Fire TV: what the Vega test app showed
 
@@ -1189,6 +1198,9 @@ What follows for the real app:
 - The read-only guard has its own test against the full OpenAPI spec (section 3.2).
 - Relevance and intent eval sets, rerun on any change to ranking, prompts or embedding model.
 - Playwright end-to-end tests on the packaged desktop app.
+- `node scripts/pick-tests.ts` picks the tests a change can have broken, from the packages and their
+  imports and a table of rules. Work is done in batches and followed by what it picks; `--all --run`
+  is the full round, at the end. The run on the real library and the installer start only when asked.
 
 ### 6.1 Phase 0 results
 

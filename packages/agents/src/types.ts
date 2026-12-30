@@ -71,7 +71,44 @@ export interface ChannelStep {
   /** False plays only the titles it starts from. */
   alike?: boolean;
 }
-export type Job = Step | ChannelStep;
+/** Changes one of the viewer's channels. They go by name; without one, the one talked about last is meant. */
+export interface ChannelEdit {
+  do: 'renameChannel' | 'deleteChannel';
+  channel?: string;
+  /** Known for certain, because the viewer was asked. */
+  id?: string;
+  /** The new name. */
+  title?: string;
+  /** Every channel of the viewer's own. */
+  all?: true;
+}
+export type Job = Step | ChannelStep | ChannelEdit;
+/** Works on a playlist or collection. */
+export const isListStep = (job: Job): job is Step => job.do !== 'channel' && job.do !== 'renameChannel' && job.do !== 'deleteChannel';
+
+export interface ChannelState {
+  id: string;
+  title: string;
+  /** For everyone on the JellyMind server. */
+  shared: boolean;
+  /** Made by another viewer, who alone may change it, or an administrator. */
+  locked: boolean;
+}
+/** A new name for a channel, or its end. */
+export interface ChannelChange {
+  id: string;
+  title: string;
+  shared: boolean;
+  renamedFrom?: string;
+  deleted?: true;
+  done?: true;
+  /** What brings a deleted channel back. Only the app knows what is in it. */
+  was?: unknown;
+  /** It was brought back. */
+  undone?: true;
+}
+/** One of the things a name may have meant. */
+export interface Choice { id: string; title: string; kind: ListKind | 'channel'; shared?: boolean }
 
 /** A channel as it would be. Nothing is kept until the viewer saves it. */
 export interface ChannelPlan {
@@ -106,12 +143,18 @@ export interface Task {
   changes: ListChange[];
   /** Channels it wants to make. */
   channels?: ChannelPlan[];
+  /** Channels it wants to rename or delete. */
+  edits?: ChannelChange[];
   /** What was carried out on lists, for making an agent of it. Channels are not in it: they refill themselves. */
   steps: Step[];
   /** Lists it made, by the name the step gave them. */
   made: { id: string; title: string }[];
   /** The list "it" means. */
   last?: string;
+  /** The channel "it" means. Never beside `last`. */
+  lastChannel?: string;
+  /** A name fitted more than one thing. With an answer, `step` is done to that one, and then the rest. */
+  asking?: { step: Step | ChannelEdit; among: Choice[]; rest: Job[]; text: string };
 }
 
 export type When = 'manual' | 'daily' | 'library';

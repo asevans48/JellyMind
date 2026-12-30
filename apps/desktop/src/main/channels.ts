@@ -92,6 +92,16 @@ export class ChannelService {
   names(): string[] {
     return this.#store.all().map((c) => c.title);
   }
+  /** The viewer's own and those for everyone, without what is on them. */
+  kept(): { id: string; title: string; shared: boolean; locked: boolean }[] {
+    return this.#store.all().map(({ id, title }) => {
+      const { shared, mayChange } = this.#store.about(id);
+      return { id, title, shared, locked: !mayChange };
+    });
+  }
+  one(id: string): Channel | undefined {
+    return this.#store.all().find((c) => c.id === id);
+  }
   /** What would be on a channel that has not been made. */
   preview(draft: ChannelDraft): Promise<Card[]> {
     return this.#members(this.#library.titles())(draft);

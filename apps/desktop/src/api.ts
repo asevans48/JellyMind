@@ -206,6 +206,8 @@ export interface Api {
   replyTask(id: string, text: string): Promise<void>;
   /** The only way a task's changes are carried out, apart from an agent that may do so alone. */
   approveTask(id: string): Promise<void>;
+  /** Brings back the channels it deleted. */
+  undoTask(id: string): Promise<void>;
   discardTask(id: string): Promise<void>;
   stopTask(id: string): Promise<void>;
   removeTask(id: string): Promise<void>;
@@ -224,5 +226,5 @@ export interface Api {
 export const CALLS = [
   'status', 'retry', 'findServer', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
   'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setRating', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
-  'desk', 'startTask', 'replyTask', 'approveTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
+  'desk', 'startTask', 'replyTask', 'approveTask', 'undoTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

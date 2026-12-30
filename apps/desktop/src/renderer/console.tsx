@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, genreList, type ListCard } from '@jellymind/app-logic';
-import type { Agent, ChannelPlan, Desk, Entry, ListChange, Task, TaskState, When } from '@jellymind/agents/types';
+import type { Agent, ChannelChange, ChannelPlan, Desk, Entry, ListChange, Task, TaskState, When } from '@jellymind/agents/types';
 import { api, message } from './bridge.ts';
 import { Art } from './cards.tsx';
 import { wordsFor } from './channels.tsx';
@@ -70,6 +70,33 @@ function NewChannel({ plan }: { plan: ChannelPlan }) {
   );
 }
 
+/** Channels that get another name, one by one, and those that go, together. */
+function ChannelChanges({ edits, undo }: { edits: ChannelChange[]; undo(): void }) {
+  const { go, library } = useStore();
+  const gone = edits.filter((e) => e.deleted);
+  const [first] = gone;
+  const where = (all: ChannelChange[]) => (all.every((e) => e.shared) ? 'for everyone on your JellyMind server' : `kept ${keptIn(library)}`);
+  const what = gone.length > 1 ? `Delete ${gone.length} channels` : 'Delete the channel';
+  return (
+    <>
+      {edits.filter((e) => !e.deleted).map((e) => (
+        <section className="change" key={e.id} aria-label={`Channel ${e.title}`}>
+          <p className="meta">Channel, {where([e])}</p>
+          <h3>{e.title}{e.done && <button type="button" className="text-button" onClick={() => go({ name: 'channel', id: e.id })}>Open the channel</button>}</h3>
+          <p>Renamed from “{e.renamedFrom}”</p>
+        </section>
+      ))}
+      {first && (
+        <section className="change" aria-label={gone.length > 1 ? what : `${what} ${first.title}`}>
+          <p className="meta">{what}, {where(gone)}</p>
+          {gone.map((e) => <h3 key={e.id}>{e.title}{e.undone && <span className="meta">Brought back</span>}</h3>)}
+          {gone.some((e) => e.done && !e.undone && e.was !== undefined) && <p><button type="button" className="text-button" onClick={undo}>Undo</button></p>}
+        </section>
+      )}
+    </>
+  );
+}
+
 function Repeat({ task, close }: { task: Task; close(): void }) {
   const { toast } = useStore();
   const [when, setWhen] = useState<When>('daily');
@@ -113,6 +140,7 @@ function TaskCard({ task, agent }: { task: Task; agent: Agent | undefined }) {
       </ul>
       {state !== 'discarded' && task.changes.map((c) => <Change key={c.id} change={c} />)}
       {state !== 'discarded' && task.channels?.map((c) => <NewChannel key={c.id} plan={c} />)}
+      {state !== 'discarded' && !!task.edits?.length && <ChannelChanges edits={task.edits} undo={() => act(api.undoTask(task.id))} />}
       {state === 'waiting' && (
         <p className="buttons">
           <button type="button" className="primary" onClick={() => act(api.approveTask(task.id))}><Icon name="check" size={18} />Save changes</button>
@@ -204,7 +232,7 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
       <header className="heading">
         <div>
           <h1>Console</h1>
-          <p className="meta">Make and look after playlists and collections, and make channels. Nothing is changed until you save it{status.readOnly ? `, and in read-only mode lists are kept ${keptIn(library)}` : ''}.</p>
+          <p className="meta">Make and look after playlists and collections, and make, rename and delete channels. Nothing is changed until you save it{status.readOnly ? `, and in read-only mode lists are kept ${keptIn(library)}` : ''}.</p>
         </div>
       </header>
       <form className="follow-up ask" onSubmit={(e) => {

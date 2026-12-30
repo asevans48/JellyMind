@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Desk } from '@jellymind/agents';
 import { FakeEmbedder } from '@jellymind/ai';
 import { START } from '@jellymind/app-logic';
 import { loadConfig } from '@jellymind/contracts';
@@ -11,6 +12,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { pglite } from '../../../packages/store-postgres/test/pglite.ts';
 import { run, type Running } from '../../server/src/run.ts';
 import { ChannelService } from '../src/main/channels.ts';
+import { openDesk } from '../src/main/desk.ts';
 import { LibraryService } from '../src/main/library.ts';
 import { keepAs } from '../src/main/remote-core.ts';
 import { ServerData } from '../src/main/server-data.ts';
@@ -191,6 +193,50 @@ it('gives every viewer their own place on a channel for everyone', async () => {
   expect(await child.channels.page(made)).toBeUndefined();
   await maker.channels.remove(made);
   expect(await maker.channels.page(made)).toBeUndefined();
+});
+
+it('renames and deletes a channel from the console, for every device, and only for who may', async () => {
+  const chat = ({ library, channels }: Awaited<ReturnType<typeof device>>) => {
+    const desk = openDesk({
+      library, channels, mind: () => { throw new Error('not needed'); }, llm: () => undefined, file: new JsonFile<Desk>(undefined), changed: () => {}, listsChanged: () => {}, explain: (e) => (e as Error).message,
+    });
+    return { desk, tell: async (text: string) => {
+      const task = desk.start(text);
+      await desk.idle();
+      desk.approve(task);
+      await desk.idle();
+      return desk.view().tasks.find((t) => t.id === task);
+    } };
+  };
+  const [maker, other, child] = [await device('chat'), await device('chat-2'), await device('chat-child', MOCK_CHILD)];
+  for (const d of [maker, other, child]) {
+    await d.data.refresh();
+    await d.library.load();
+  }
+  const made = await maker.channels.save({ title: 'Evening', seed: 1, items: ['Night Ferry', 'Kite Season'].map(id) }, true);
+  const mine = await maker.channels.save({ title: 'Quiet', seed: 2, items: [id('Night Ferry')] });
+  const { desk, tell } = chat(maker);
+  const seen = async (d: typeof maker, channel: string) => {
+    await d.data.refresh();
+    return d.channels.kept().find((c) => c.id === channel);
+  };
+  expect((await tell('rename the evening channel to Night in'))?.state).toBe('done');
+  expect(await seen(other, made)).toMatchObject({ title: 'Night in', shared: true });
+  expect(await seen(child, made)).toMatchObject({ title: 'Night in', locked: true });
+  const refused = await chat(child).tell('delete the night in channel');
+  expect(refused).toMatchObject({ state: 'failed' });
+  expect(refused?.log.at(-1)?.text).toContain('Only whoever made it, or an administrator');
+
+  // Those for everyone stay when all of one's own go.
+  await tell('delete all my channels');
+  expect(await seen(other, mine)).toBeUndefined();
+  expect(await seen(other, made)).toBeDefined();
+  const task = await tell('delete the night in channel');
+  expect([await seen(other, made), await seen(child, made)]).toEqual([undefined, undefined]);
+  await desk.undo(task?.id ?? '');
+  expect(await seen(other, made)).toMatchObject({ title: 'Night in', shared: true });
+  expect(await seen(child, made)).toMatchObject({ title: 'Night in', locked: true });
+  await maker.channels.remove(made);
 });
 
 it('never writes to Jellyfin for any of it', () => {

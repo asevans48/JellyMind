@@ -1,8 +1,9 @@
 /** Reads a job without a language model. No imports that need one, so the window can use it too. */
 import { hasRules, readWish } from '@jellymind/app-logic';
-import type { ChannelStep, Job, ListKind, SortBy, Step } from './types.ts';
+import { nameless } from './channel-names.ts';
+import { isListStep, type ChannelEdit, type ChannelStep, type Job, type ListKind, type SortBy, type Step } from './types.ts';
 
-const START = 'create|make|build|start|put together|set up|add|put|include|remove|take|drop|delete|get rid of|rename|call|name|sort|order|arrange|shuffle|fill|keep|update|refresh';
+const START = 'create|make|build|start|put together|set up|add|put|include|remove|take|drop|delete|get rid of|rename|call|name|sort|order|arrange|shuffle|fill|keep|update|refresh|change the name|i do(?:n[\'’]?t| not) want';
 /** Where one job ends and the next begins. */
 const NEXT = new RegExp(`\\s*(?:;|\\.\\s|,?\\s+(?:and then|then|and)\\s|,\\s)\\s*(?=(?:${START})\\s)`, 'i');
 const POLITE = /^(?:(?:hey|ok|okay|please|now|also|then|can you|could you|would you|will you|i want you to|i want to|i would like to|i['’]d like to|i['’]d like you to|let['’]?s|go ahead and)[,\s]+)+/i;
@@ -154,8 +155,73 @@ function readChannel(text: string): ChannelStep | undefined {
   return { ...step, title: step.title ?? nameFor(both), rules, ...(unwatched ? { unwatched } : {}) };
 }
 
+/** What the reader has to know about channels. */
+export interface KnownChannels {
+  /** One has exactly this name, but for "the", "my" and "channel". */
+  known(name: string): boolean;
+  /** "It" is a channel. */
+  last: boolean;
+}
+const NO_CHANNELS: KnownChannels = { known: () => false, last: false };
+/** `IT` without the words for lists. */
+const THIS = /^(?:it|that|this|that one|this one|them)$/i;
+const OWN = /^(?:all|every|the|my|our|that|this)\s/i;
+const EVERY = /^(?:(?:all|every one|each)(?: of)?\s+)?(?:(?:the|my|our)\s+)?(?:(?:tv|television)\s+)?(?:channels|stations)$|^every (?:one of (?:the|my|our) )?(?:channel|station)s?$/i;
+/** "My comedy channel", "the channel called Comedy", "channel Comedy". */
+const saysChannel = (name: string) => !LISTS.test(name) && !/^(?:an?|another)\s/i.test(name) &&
+  /^(?:(?:all|every|of|the|my|our|that|this)\s+)*(?:(?:tv|television)\s+)?(?:channel|station)s?\b|\b(?:channel|station)s?$/i.test(name);
+
+/**
+ * A new name for a channel, or its end. It has to say channel or station. Words that are also the name of a list,
+ * or that may be a title to take off the list worked on last, are left to the lists unless it is plain that a channel is meant.
+ */
+function readEdit(text: string, isList: (name: string) => boolean, onList: boolean, { known, last }: KnownChannels): ChannelEdit | undefined {
+  const said = text.replace(/[,\s]+(?:please|thanks|thank you)$/i, '');
+  const sure = (name: string) => saysChannel(name) && (known(name) || (OWN.test(name) && /\bchannels?\b/i.test(name)) || (!onList && !isList(name)));
+  const named = (name: string, title: string): ChannelEdit => ({ do: 'renameChannel', ...(THIS.test(name) ? {} : { channel: unquote(name) }), ...(unquote(title) ? { title: unquote(title) } : {}) });
+  /** Of all the places where the new name may begin, the one that leaves the name of a channel. */
+  const rename = (all: [string, string][]): ChannelEdit | undefined => {
+    const list = all.findIndex(([name]) => !saysChannel(name) && isList(name));
+    const at = all.find(([name]) => saysChannel(name) && known(name)) ?? (list >= 0 ? all.slice(0, list) : all).find(([name]) => (last && THIS.test(name)) || sure(name));
+    return at && named(...at);
+  };
+  const places = (words: string, between: RegExp) => [...words.matchAll(between)].map((x): [string, string] => [unquote(words.slice(0, x.index)), words.slice(x.index + x[0].length)]);
+
+  let m = /^(?:rename|(?:change|set) the (?:name|title) of)\s+(.+?)(?:\s+(?:to|as|into))?$/i.exec(said);
+  if (m) {
+    const all = places(m[1] ?? '', /\s+(?:to|as|into)\s+/gi);
+    return rename(all) ?? ((!all.length || known(m[1] ?? '')) && (sure(m[1] ?? '') || (last && THIS.test(m[1] ?? ''))) ? named(m[1] ?? '', '') : undefined);
+  }
+  m = /^change\s+(.+?)(?:['’]s?)?\s+(?:name|title)\s+to\s+(.+)$/i.exec(said);
+  if (m) return rename([[m[1] ?? '', m[2] ?? '']]);
+  m = /^(?:call|name)\s+(.+)$/i.exec(said);
+  if (m) {
+    const it = /^(?:it|them|(?:that|this)(?: one)?(?!\s+(?:(?:tv|television)\s+)?(?:channel|station)\b))\s+(.+)$/i.exec(m[1] ?? '');
+    if (it) return last ? named('it', it[1] ?? '') : undefined;
+    const all = places(m[1] ?? '', /\s+/g);
+    // After the word itself, unless the name is known to be longer.
+    return rename([...all.filter(([name]) => known(name)), ...all.filter(([name]) => /\b(?:channel|station)$/i.test(name))]);
+  }
+  m = /^(?:delete|remove|get rid of|drop|erase|scrap|cancel)\s+(.+)$/i.exec(said);
+  const unwanted = /^(?:i|we) (?:(?:do not|don['’]?t) (?:want|need)|no longer (?:want|need))\s+(.+?)(?:\s+(?:any ?more|any longer|now))?$/i.exec(said);
+  const what = unquote((m ?? unwanted)?.[1] ?? '');
+  if (!what || (unwanted && !OWN.test(what) && !known(what) && !(last && THIS.test(what)))) return undefined;
+  if (last && THIS.test(what)) return { do: 'deleteChannel' };
+  if (EVERY.test(what)) return { do: 'deleteChannel', all: true };
+  // "Low Tide from my comedy channel" is about a title.
+  return sure(what) && (known(what) || !/\s(?:from|off|out of)\s/i.test(what)) ? { do: 'deleteChannel', channel: what } : undefined;
+}
+/** "The comedy channel and the crime channel", "the comedy and crime channels". */
+function apart(edit: ChannelEdit, known: (name: string) => boolean): ChannelEdit[] {
+  const { channel } = edit;
+  if (edit.do !== 'deleteChannel' || !channel || known(channel)) return [edit];
+  const names = channel.split(/\s*(?:,\s*(?:and\s+)?|\s+and\s+)/i).filter(Boolean);
+  const each = /\b(?:channels|stations)$/i.test(channel) || names.every(saysChannel);
+  return each && names.length > 1 ? names.map((name) => ({ ...edit, channel: name })) : [edit];
+}
+
 /** The steps of a job, or undefined when any part of it is not understood. `last` is true when there is a list "it" can mean. */
-export function readSteps(text: string, known: (name: string) => boolean, last = false): Job[] | undefined {
+export function readSteps(text: string, known: (name: string) => boolean, last = false, channels: KnownChannels = NO_CHANNELS): Job[] | undefined {
   const said = text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '');
   const steps: Job[] = [];
   for (const part of said.split(NEXT)) {
@@ -166,7 +232,13 @@ export function readSteps(text: string, known: (name: string) => boolean, last =
       before.title = unquote(name);
       continue;
     }
-    const step = readChannel(words) ?? readOne(words, known, last || steps.some((s) => s.do !== 'channel'));
+    const onList = before ? isListStep(before) : last && !channels.last;
+    const edit = readEdit(words, known, onList, { known: channels.known, last: before ? !isListStep(before) : channels.last });
+    if (edit) {
+      steps.push(...apart(edit, channels.known));
+      continue;
+    }
+    const step = readChannel(words) ?? readOne(words, known, last || steps.some(isListStep));
     if (!step) {
       // The name of a title may begin like a job: "with The Office, Keep Breathing and The Middle".
       const whole = readChannel(said.replace(POLITE, '').trim());
@@ -180,9 +252,18 @@ export function readSteps(text: string, known: (name: string) => boolean, last =
 /** Asks to make a channel, whether or not the rest is understood. */
 export const makesChannel = (text: string): boolean => channelIn(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, '')) !== undefined;
 
+/** Asks to rename or delete a channel. Where a title may be typed as well, it has to be plain: "Drop Station Seven" may be a film. */
+function editsChannel(text: string): boolean {
+  const edit = readEdit(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, ''), () => false, false, NO_CHANNELS);
+  if (!edit) return false;
+  if (edit.all) return true;
+  const { channel = '' } = edit;
+  return !nameless(channel) && OWN.test(channel) && (/\bchannels?\b/i.test(channel) || /^(?:my|our)\s/i.test(channel)) && (edit.do === 'deleteChannel' || edit.title !== undefined);
+}
+
 /** A job for the console, typed where a title to watch was expected. */
 export const isJob = (text: string): boolean =>
-  makesChannel(text) ||
+  makesChannel(text) || editsChannel(text) ||
   /^(?:create|make|build|start|put together|set up|rename|delete|sort|shuffle|add|remove|fill)\s.*\b(?:play ?list|collection)\b/i.test(text.trim().replace(POLITE, ''));
 
 const WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'fifteen', 'twenty'];

@@ -268,6 +268,29 @@ function OnIt({ titles, off }: { titles: Page['titles']; off: ((id: string, titl
   );
 }
 
+/** A new name and nothing else, in the place of the old one. */
+function NewName({ name, save, close }: { name: string; save(name: string): void; close(): void }) {
+  const [title, setTitle] = useState(name);
+  const ready = !!title.trim();
+  return (
+    <form className="new-name" onSubmit={(e) => {
+      e.preventDefault();
+      if (!ready) return;
+      if (title.trim() === name) close();
+      else save(title.trim());
+    }}>
+      <input type="text" className="field" aria-label="New name" maxLength={100} autoFocus value={title} spellCheck={false} onFocus={(e) => e.target.select()}
+        onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => {
+          if (e.key !== 'Escape') return;
+          e.stopPropagation();
+          close();
+        }} />
+      <button type="submit" className="primary" disabled={!ready}>Save name</button>
+      <button type="button" className="secondary" onClick={close}>Cancel</button>
+    </form>
+  );
+}
+
 /** Entries on the page of a channel. */
 const UP_NEXT = 6;
 export function ChannelPage({ id }: { id: string }) {
@@ -276,6 +299,7 @@ export function ChannelPage({ id }: { id: string }) {
   /** Null once it is known to be gone. */
   const [page, setPage] = useState<Page | null>();
   const [changed, setChanged] = useState(0);
+  const [naming, setNaming] = useState(false);
   const now = useNow(page);
   useEffect(() => {
     let current = true;
@@ -315,7 +339,10 @@ export function ChannelPage({ id }: { id: string }) {
         <Collage art={page.art} />
         <div>
           <p className="meta">{page.automatic && <Spark />}{facts(page.shared && 'Shared', kindOf(page))}</p>
-          <h1>{channel.title}</h1>
+          {naming ? <NewName name={channel.title} close={() => setNaming(false)} save={(title) => save({ ...channel, title }, () => {
+            setNaming(false);
+            setChanged((n) => n + 1);
+          })} /> : <h1>{channel.title}</h1>}
           <p className="meta">{facts(titlesOf(page.count), channel.unwatched && 'Only what you have not watched')}</p>
           {channel.rules && <p className="meta">{wordsFor(channel.rules)}</p>}
           {channel.alike && !page.automatic && <p className="meta">Starts from {startsFrom(channel.items, library.titles)}, and fills itself with titles like {channel.items.length === 1 ? 'it' : 'them'}</p>}
@@ -330,6 +357,7 @@ export function ChannelPage({ id }: { id: string }) {
               <>
                 <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: channel, shared: page.shared ?? false })}>Edit</button>
                 <button type="button" className="secondary" disabled={lineup.length < 2} onClick={() => save({ ...channel, seed: newSeed() }, () => setChanged(changed + 1))}><Icon name="shuffle" size={18} />Shuffle again</button>
+                <button type="button" className="secondary" disabled={naming} onClick={() => setNaming(true)}>Rename</button>
                 <button type="button" className="secondary" onClick={() => void remove(channel)}>Delete</button>
               </>
             )}

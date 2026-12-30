@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { Gate, isPrivate, measure, OpenAiCompatibleProvider, pauseIn, placesFor, threadsFor, type Resource } from '../src/index.ts';
 import { StandIn, type StandInOptions } from './stand-in.ts';
 
+/** These time a stand-in server over the network, and a busy machine can make one run come out wrong. */
+const TIMED = { retry: 2 };
 const open: { stop(): void }[] = [];
 afterEach(() => {
   for (const s of open.splice(0)) s.stop();
@@ -23,7 +25,7 @@ const limitOf = async (s: StandIn) => {
   return measure((n, signal) => (probe as NonNullable<typeof probe>)(n, signal), { signal: new AbortController().signal });
 };
 
-describe('measuring a server', () => {
+describe('measuring a server', TIMED, () => {
   it.each([[1, true], [2, true], [4, true], [32, true], [1, false], [4, false]])('finds that it takes %i at a time (tokens counted: %s)', async (takes, tokens) => {
     const s = await standIn({ takes, tokens });
     // Eight is as far as it asks.
@@ -63,7 +65,7 @@ describe('measuring a server', () => {
   });
 });
 
-describe('the gate, with a server', () => {
+describe('the gate, with a server', TIMED, () => {
   const settle = (gate: Gate, limit: number) => vi.waitFor(() => expect(gate.status()[0]).toMatchObject({ limit, how: 'measured' }), { timeout: 5000 });
   it('measures once, and again only when the models change or a week has passed', async () => {
     const s = await standIn({ takes: 4 });

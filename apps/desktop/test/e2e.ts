@@ -897,6 +897,25 @@ try {
     await page.locator('.toast', { hasText: 'My evenings deleted' }).getByRole('button', { name: 'Undo' }).click();
     await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
   });
+  await step('a channel gets another name on its page', async () => {
+    await button('Rename').click();
+    const name = page.getByLabel('New name');
+    await name.fill('  ');
+    assert(await button('Save name').isDisabled());
+    await name.fill('Dropped');
+    await page.keyboard.press('Escape');
+    await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
+    await button('Rename').click();
+    await name.fill('Late evenings');
+    await shot('channel-rename');
+    await page.keyboard.press('Enter');
+    await page.locator('.list-head h1', { hasText: 'Late evenings' }).waitFor();
+    await shot('channel-renamed');
+    await button('Rename').click();
+    await name.fill('My evenings');
+    await button('Save name').click();
+    await page.locator('.list-head h1', { hasText: 'My evenings' }).waitFor();
+  });
   await tab('Channels');
   await page.getByRole('radio', { name: 'Guide' }).click();
   const kept = await what('Just these');
@@ -954,6 +973,46 @@ try {
         await tab('Channels');
         await row('Office hours').locator('.block').first().waitFor();
         assert.equal(await page.locator('.guide-row:not(.times)').count(), 1);
+      });
+      await step('a channel is renamed and deleted from the chat, after agreeing, and Undo brings it back', async () => {
+        const renaming = await job('rename the office hours channel to Desk jobs');
+        await state(renaming, 'Waiting for you');
+        await renaming.getByRole('region', { name: 'Channel Desk jobs' }).getByText('Renamed from “Office hours”').waitFor();
+        await shot('chat-channel-rename');
+        await tab('Channels');
+        await row('Office hours').waitFor();
+        await tab('Console');
+        await renaming.getByRole('button', { name: 'Save changes' }).click();
+        await renaming.getByText('“Office hours” is now called “Desk jobs”').waitFor();
+        await tab('Channels');
+        await row('Desk jobs').locator('.block').first().waitFor();
+        assert.equal(await row('Office hours').count(), 0);
+        // From the prompt at the top of every page as well.
+        await page.getByLabel('Search', { exact: true }).fill('I don’t want the desk jobs channel any more');
+        await page.keyboard.press('Enter');
+        const deleting = page.getByRole('article', { name: 'I don’t want the desk jobs channel any more' });
+        await state(deleting, 'Waiting for you');
+        await deleting.getByRole('region', { name: 'Delete the channel Desk jobs' }).waitFor();
+        await shot('chat-channel-delete');
+        await deleting.getByRole('button', { name: 'Save changes' }).click();
+        await deleting.getByText('“Desk jobs” was deleted').waitFor();
+        await shot('chat-channel-deleted');
+        await tab('Channels');
+        await page.getByText('You have no channels yet').waitFor();
+        await tab('Console');
+        await deleting.getByRole('button', { name: 'Undo' }).click();
+        await deleting.getByText('“Desk jobs” is back on your Channels page').waitFor();
+        assert.equal(await deleting.getByRole('button', { name: 'Undo' }).count(), 0);
+        await tab('Channels');
+        await row('Desk jobs').locator('.block').first().waitFor();
+        const missing = await job('delete the gardening channel');
+        await missing.getByText('There is no channel called “gardening”. You have “Desk jobs”').waitFor();
+        const back = await job('call the desk jobs channel Office hours');
+        await state(back, 'Waiting for you');
+        await back.getByRole('button', { name: 'Save changes' }).click();
+        await state(back, 'Done');
+        await tab('Channels');
+        await row('Office hours').waitFor();
       });
       await step('a title is taken off a channel, and put back in the editor', async () => {
         const gone = async (name: string) => page.getByRole('region', { name: 'On this channel', exact: true }).getByRole('button', { name, exact: true }).waitFor({ state: 'detached' });
@@ -1210,6 +1269,35 @@ try {
         await movie('Night Ferry');
         await rated(5);
       });
+      await step('a channel on the server is renamed and deleted from the chat, for other devices too', async () => {
+        const save = async (task: Awaited<ReturnType<typeof job>>) => {
+          await state(task, 'Waiting for you');
+          await task.getByRole('button', { name: 'Save changes' }).click();
+          await state(task, 'Done');
+        };
+        const renaming = await job(`rename the ${made} channel to Night in`);
+        await renaming.getByText('for everyone on your JellyMind server').waitFor();
+        await shot('chat-shared-channel-rename');
+        await save(renaming);
+        await tab('Channels');
+        await button('Open Night in').waitFor();
+        made = 'Night in';
+        const [first, shown] = [app, page.getByRole('button', { name: 'Open Night in', exact: true })];
+        // As when somebody comes back to the app.
+        const look = () => first.evaluate(({ app: main }) => main.emit('browser-window-focus'));
+        await onAnother('demo', async () => {
+          await tab('Channels');
+          await button('Open Night in').waitFor();
+          const deleting = await job('delete the night in channel');
+          await save(deleting);
+          await look();
+          await shown.waitFor({ state: 'detached' });
+          await deleting.getByRole('button', { name: 'Undo' }).click();
+          await deleting.getByText('“Night in” is back on your Channels page').waitFor();
+          await look();
+          await shown.waitFor();
+        });
+      });
       await step('another viewer sees the channel, without what they may not see or change', async () => {
         await onAnother('child', async () => {
           await tab('Channels');
@@ -1218,7 +1306,7 @@ try {
           await page.getByRole('region', { name: 'On this channel' }).getByRole('button', { name: 'Kite Season', exact: true }).waitFor();
           assert.equal(await page.getByText('Night Ferry').count(), 0, 'a hidden title showed');
           await button('Play').waitFor();
-          for (const name of ['Edit', 'Shuffle again', 'Delete']) assert.equal(await button(name).count(), 0, `${name} was offered`);
+          for (const name of ['Edit', 'Shuffle again', 'Rename', 'Delete']) assert.equal(await button(name).count(), 0, `${name} was offered`);
           assert.equal(await page.getByRole('button', { name: /^Not on this channel/ }).count(), 0);
           await shot('shared-channel-other');
           const answer = await page.evaluate((title) => {
@@ -1227,6 +1315,8 @@ try {
             return raw.channels().then(({ ok }) => raw.saveChannel({ ...ok.find((c) => c.channel.title === title)?.channel, title: 'Taken' }));
           }, made);
           assert.match(answer.problem ?? '', /Only whoever made this channel/);
+          const refused = await job(`delete the ${made} channel`);
+          await refused.getByText('Only whoever made it, or an administrator, can change it').waitFor();
           await movie('Kite Season');
           await page.getByText('Rate it', { exact: true }).waitFor();
           await tab('My list');

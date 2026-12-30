@@ -1,9 +1,10 @@
 import type { AiProvider } from '@jellymind/ai';
 import { Refusal, Runner, type Desk, type Entry, type ListKind, type SortBy, type World } from '@jellymind/agents';
-import { episodeCode, type Card } from '@jellymind/app-logic';
+import { episodeCode, type Card, type Channel } from '@jellymind/app-logic';
 import { TitleIndex, plain, type IndexItem } from '@jellymind/core';
 import { ask, think, type Mind } from './ask.ts';
 import { draftOf, workOut } from './channel-job.ts';
+import { LONGEST, swapped } from './channel-store.ts';
 import type { ChannelService } from './channels.ts';
 import type { LibraryService } from './library.ts';
 import type { JsonFile } from './store-file.ts';
@@ -110,6 +111,24 @@ export function openDesk({ library, channels, mind, llm, file, changed, listsCha
     },
     channel: (step, loose) => workOut(step, loose, { titles: library.titles(), channels, find: byName() }),
     makeChannel: async (plan) => channels.save(draftOf(plan)),
+    channels: () => channels.kept(),
+    automatic: async () => (await channels.list()).flatMap((c) => (c.automatic ? [c.channel.title] : [])),
+    applyChannel: async ({ id, title, deleted }) => {
+      const now = channels.one(id);
+      if (!now) {
+        if (deleted) return undefined;
+        throw new Refusal('That channel is not there any more');
+      }
+      if (deleted) await channels.remove(id);
+      // The rest of it as it is now, which may be newer than what the viewer was shown.
+      else await channels.save({ ...now, title });
+      return deleted ? swapped(now, Infinity, LONGEST) : undefined;
+    },
+    restoreChannel: async (was) => {
+      const channel = swapped(was as Channel, LONGEST, Infinity);
+      if (channels.one(channel.id)) throw new Refusal(`“${channel.title}” is back already`);
+      await channels.save(channel);
+    },
     offer: async (request) => {
       const titles = library.titles();
       return { genres: [...new Set(titles.flatMap((c) => c.genres))].toSorted(), titles: await channels.namesFor(request) };
