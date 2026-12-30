@@ -60,7 +60,8 @@ export function recommend(
   const chosen = varied.filter((s) => !points.length || (room[s.point] = (room[s.point] ?? 0) - 1) >= 0).slice(0, limit);
   const picks = chosen.map(({ id, score }) => {
     const v = vectors.get(id) as number[];
-    const why = liked.map((l) => ({ id: l.id, s: dot(v, l.v) * Math.min(1, 0.8 + 0.05 * l.weight) })).toSorted((a, b) => b.s - a.s)[0];
+    // A title that was saved or put in a playlist, and not watched, may be picked itself. It is no reason for itself.
+    const why = liked.filter((l) => l.id !== id).map((l) => ({ id: l.id, s: dot(v, l.v) * Math.min(1, 0.8 + 0.05 * l.weight) })).toSorted((a, b) => b.s - a.s)[0];
     return { id, score, ...(why ? { because: why.id } : {}) };
   });
   return { picks, fit };

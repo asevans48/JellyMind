@@ -64,6 +64,15 @@ describe.skipIf(!existsSync(ftsExtension))('recommendations', () => {
     expect(home?.themes[0]?.items[0]).toMatch(/^space/);
     await c.close();
   });
+  it('does not give a liked title that may be picked as its own reason', async () => {
+    const c = await open();
+    // Saved and not watched: liked, and not left out.
+    const home = await c.home(taste({ liked: [{ id: 'space1', weight: 3, saved: true }, { id: 'space2', weight: 1 }], exclude: ['space2'] }));
+    const own = home?.picks.find((p) => p.id === 'space1');
+    expect(own).toBeDefined();
+    expect(own?.because).toBe('space2');
+    await c.close();
+  });
   it('serves several interests, and turns away from what was turned down', async () => {
     const c = await open();
     const liked = ['space1', 'space2', 'space3', 'space4', 'heist1', 'heist2', 'heist3', 'heist4'].map((id) => ({ id, weight: 1 }));

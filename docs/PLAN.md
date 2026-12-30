@@ -1389,6 +1389,11 @@ Built 2026-12-30, on the virtual device against the mock.
 Nothing new is asked of Jellyfin. Marking watched and clearing the history send the requests the desktop
 sends, only with read-only off.
 
+A pick's reason, seen in a picture of this walk and wrong on the desktop too: a title that is saved, rated
+or in a playlist of the viewer's, and not watched, could be picked and named as its own reason, and any
+such title was said to have been "watched". Now a pick is never its own reason, and the words say what
+the viewer did: watched, saved, started, rated, or that it is in their playlists.
+
 Left: a Home row scrolled to its end keeps that place when the viewer leaves it, and can then show only
 its "See all" card until they move into it. The rule editor for channels, "make a channel from this
 search" and clearing single titles from the history are not on the television.

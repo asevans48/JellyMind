@@ -233,8 +233,13 @@ export function homeRows(library: Library, now: number, parts: HomeParts = NOTHI
   const day = Math.floor(now / DAY);
   const pool = (picks.length ? picks : best).filter((c) => c.wide && c.overview).slice(0, picks.length ? 5 : 10);
   const hero = pool[day % (pool.length || 1)];
-  const seed = byId.get(parts.picks.find((p) => p.id === hero?.id)?.because ?? '');
-  const heroWhy = !picks.length ? 'Not watched yet' : seed ? `Top pick for you, because you ${seed.favourite && !seed.played ? 'saved' : 'watched'} ${seed.title}` : 'Top pick for you';
+  const following = new Set(library.next.flatMap((c) => c.seriesId ?? []));
+  // What is liked is not always watched: it may be saved, started, rated, or in a playlist of the viewer's.
+  const did = (c: Card) => (c.played ? 'watched' : c.favourite ? 'saved' : c.position || following.has(c.id) ? 'started' : c.mine ? 'rated' : undefined);
+  const named = parts.picks.find((p) => p.id === hero?.id)?.because;
+  const seed = named === hero?.id ? undefined : byId.get(named ?? '');
+  const how = seed && did(seed);
+  const heroWhy = !picks.length ? 'Not watched yet' : seed ? `Top pick for you, because ${how ? `you ${how} ${seed.title}` : `${seed.title} is in your playlists`}` : 'Top pick for you';
 
   const started = library.lists.filter((l) => l.kind === 'collection').flatMap((l) => {
     const cards = cardsOf(l.items);

@@ -126,6 +126,13 @@ describe('home with recommendations', () => {
     for (const r of rows.filter((x) => x.ai && !x.id.startsWith('because:'))) expect(r.reason).toBeTruthy();
   });
   it('never shows a title marked Not interested', () => expect(rows.flatMap((r) => ids(r.cards))).not.toContain('m5'));
+  it('names what the viewer did with the title a pick is like, and never the pick itself', () => {
+    const why = (because: (id: string) => string) => homeRows(library, NOW, { ...parts, picks: parts.picks.map((p) => ({ id: p.id, because: because(p.id) })) }).heroWhy;
+    expect(why(() => 'm6')).toBe('Top pick for you, because you saved m6');
+    // In a playlist of the viewer's: liked, and neither watched nor saved.
+    expect(why(() => 'm40')).toBe('Top pick for you, because m40 is in your playlists');
+    expect(why((id) => id)).toBe('Top pick for you');
+  });
   it('keeps rows of one kind apart and mostly different from their neighbours', () => {
     const kind = (id: string) => id.split(':')[0];
     rows.slice(1).forEach((r, i) => {
