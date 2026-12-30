@@ -214,7 +214,7 @@ change the library as a side effect, so "GET only" is not enough by itself:
 | Direct play, `GET /Videos/{itemId}/stream` with `static=true` | Allowed once item data shows an ordinary local file with a known video stream |
 | WebSocket: receive library changes, send keep-alives | Allowed |
 | Every request that is not a GET | Blocked: playback reporting, played, favourite, rating, playlists and collections. The one exception is signing in, when the viewer does so in the app |
-| Transcoding, remuxing and `PlaybackInfo` | Blocked unless `allowTranscode` is set. The app converts on the viewer's own machine instead (section 5) |
+| Transcoding, remuxing and `PlaybackInfo` | Blocked unless `allowTranscode` is set. The desktop app leaves it off and converts on the viewer's own machine (section 5). A device that cannot convert, such as a Fire TV or a phone, sets it and asks Jellyfin (section 4.11, item 5) |
 | Metadata, library and admin routes | Blocked in every mode |
 | Anything else | Blocked until someone reviews it |
 
@@ -679,7 +679,7 @@ server needs first, more than one process last. The owner settled the open quest
 | Background work | The process that answers requests also reads the library, makes embeddings and sorts genres | Two processes would each do that work again, and each would hold its own copy of the library |
 | Database | A DuckDB file unless a Postgres address is set | DuckDB is for one process. More than one needs Postgres |
 | Ratings, playlists, channels | Kept by the server for each viewer (items 2 and 3). Files on the desktop without one | The same on all of a viewer's devices. Channels can be for everyone |
-| Streaming | Video goes from Jellyfin straight to the app, which converts it on the device when it must | The load is Jellyfin's. A Fire TV or phone cannot convert, so that needs a service |
+| Streaming | Video goes from Jellyfin straight to the app, which converts it on the device when it must | The load is Jellyfin's. A Fire TV or phone cannot convert, so it asks Jellyfin to (item 5) |
 | Slow requests | Every request to a model waits its turn, and viewers take turns (item 1) | A full language model does not hold up plain searches |
 
 **1. A queue in front of the AI server.** Measured on the owner's AI server on 2026-12-29 (a LiteLLM
@@ -820,13 +820,27 @@ Still to check, by CI after a push: the DuckDB full-text extension and the built
 the stop. Only on the owner's PC: starting after a restart with nobody signed in, Ctrl+C in a console,
 the firewall rule from another device, and memory and processor beside Jellyfin with the real library.
 
-**5. Converting video for the Fire TV.** Playing a file as it is stays between the app and
-Jellyfin, so any number of viewers on the same title or different ones is Jellyfin's work, and
-JellyMind is not in the way. A Fire TV or phone cannot convert what it cannot play, so the server
-does: one ffmpeg process a stream, on the machine's hardware encoder when it has one. How many
-streams it converts at once is measured when it starts, like the AI server's limit, and it takes
-only what Jellyfin leaves free. When all are taken the answer is a plain "all converters are
-busy", not a worse picture for everyone.
+**5. Converting video for the Fire TV: Jellyfin does it.** Settled by the owner on 2026-12-29
+(decision 24). Playing a file as it is stays between the app and Jellyfin, so any number of viewers
+on the same title or different ones is Jellyfin's work, and JellyMind is not in the way. A Fire TV
+or phone cannot convert what it cannot play, so it asks Jellyfin: the app says what the device can
+play, and Jellyfin answers with the file as it is, the same picture and sound repackaged, the sound
+alone converted, or a full conversion, sent as an HLS stream. JellyMind's server is not in the
+stream and runs no ffmpeg, so the converter of its own that stood here is dropped.
+
+- *The address is Jellyfin's.* A converted stream is always played from the address Jellyfin gives,
+  never one the app puts together (section 3).
+- *What may be asked.* Only with `allowTranscode` set, only for a file the server has already
+  examined, so that asking cannot set off a metadata refresh, and never for a live stream. A Fire TV
+  or phone sets it. The desktop app leaves it off and converts locally as before.
+- *Stopping.* When the viewer stops, the app tells Jellyfin to stop converting, so nothing keeps
+  running on a small machine.
+- *Limits are Jellyfin's.* How many conversions run at once, the hardware encoder, and who may
+  convert are set in Jellyfin's dashboard and in each user's permissions. JellyMind adds no limit of
+  its own, so there is no "all converters are busy" from JellyMind. A viewer whose Jellyfin account
+  may not convert is told so in plain words.
+- *What it costs the owner's PC.* Most of that library is MPEG-2 from DVDs (section 5), which the
+  Fire TV cannot play, so most titles need a full conversion there. Not measured on that PC yet.
 
 **6. A load test.** Built, for one process. `pnpm load` starts the mock Jellyfin with an invented library,
 a stand-in AI server that takes four at a time and lines the rest up, and the real server in a process of
@@ -1100,8 +1114,8 @@ app, and changing or deleting channels from the console.
 
 What follows for the real app:
 
-- The computer running Core must convert video and sound, as the desktop app does locally today.
-  MKV needs at least repackaging so that jumps work. This is the largest missing piece.
+- Something must convert video and sound for the stick. Jellyfin does (decision 24, and section
+  4.11 item 5). MKV needs at least repackaging so that jumps work.
 - The player refuses `http://` addresses without telling the app, unless the manifest lists them under
   `[network-traffic-policy.cleartext] allowed-domains`. `fetch` is not affected. The app cannot
   know a home server's address in advance, so it needs `"*"` or HTTPS on Core; whether the
@@ -1262,7 +1276,7 @@ it is used with read-only mode off.
 |---|---|
 | Fire TV is splitting into Vega OS (new sticks, React Native only, Appstore only) and Fire OS (existing sticks, Android) | React Native stack chosen for this reason. Vega ships first (decision 5). Thin clients keep a second TV app affordable. |
 | Fire TV apps do not get the remote's microphone; Amazon routes it to Alexa | Spike in Phase 9. Candidates: voice dictation through the system keyboard, the phone app acting as microphone for the TV session, or Alexa Video Skills integration. Typed prompts always work. |
-| Chromium cannot play most of this library | The desktop app converts locally with ffmpeg (section 5). Mobile and Fire TV need their own check in Phases 8 and 9: a device that cannot decode MPEG-2 would need server transcoding, or conversion on the machine running Core. |
+| Chromium cannot play most of this library | The desktop app converts locally with ffmpeg (section 5). A Fire TV or phone cannot, so it asks Jellyfin to convert (decision 24). That puts the work on the machine running Jellyfin, which for the owner is an old i5 that also rips discs: turn on its hardware encoder in Jellyfin's dashboard, and measure before counting on more than one stream. |
 | Jellyfin API changes between versions | Use the official SDK, pin a minimum server version, run read-only tests against the live server, and re-pin the mock's OpenAPI spec when the server is upgraded. |
 | The mock accepts a write the real server would handle differently | The mock validates against the real server's OpenAPI spec. Writes reach a real server only when the owner turns read-only mode off, and the first such run is watched. |
 | The built-in speech model knows only English and was measured with synthetic voices | Try it with real voices. `JELLYMIND_STT_MODEL` moves speech to a larger model on the AI server |
@@ -1287,7 +1301,7 @@ it is used with read-only mode off.
 | 5 | Fire TV: Fire OS sticks, Vega sticks, or both? | **Decided:** Vega first. Fire OS later, if wanted. The owner has the newest Vega stick |
 | 6 | Electron or Tauri for desktop? | Electron |
 | 7 | Minimum Jellyfin version? | 12.x only |
-| 8 | In read-only mode, may the live server be asked to transcode? | No. The desktop app reads the original file and converts it locally |
+| 8 | In read-only mode, may the live server be asked to transcode? | Not by the desktop app, which reads the original file and converts it locally. A Fire TV or phone may (decision 24) |
 | 9 | In read-only mode, how does development authenticate? | Settled: an API key the owner created by hand, plus the username to read as. The sign-in routes are not called on the live server |
 | 10 | Should the packaged app start in read-only mode? | Yes. It is a switch on the connect screen, on by default. A server that the environment settings mark read-only cannot be signed in to |
 | 11 | How are features and tests that write exercised? | Settled: against the mock Jellyfin server (section 3.3). No real Jellyfin server is written to, and no throwaway Jellyfin container is used |
@@ -1303,6 +1317,7 @@ it is used with read-only mode off.
 | 21 | How big a machine is assumed? | Settled by the owner: a small one. An enthusiast's server is one modest computer that does other things too, so the default is one JellyMind process with a DuckDB file and built-in models, taking turns and leaving room for the rest. Larger setups are scaled up to from there |
 | 22 | Clustering? | Settled by the owner: later. What it needs is put in now: requests that need nothing from the one before, shared things (places at the AI server, a viewer's data, channels) behind interfaces with a one-process form and a Postgres form, and roles that can be split. Running several processes is built after everything else in section 4.11 |
 | 23 | Replace Jellyfin with a server of our own, or put JellyMind inside it? | Settled by the owner on 2026-12-29: neither. Jellyfin stays the media server: it finds and names the files, converts what a device cannot play, and serves every other Jellyfin app in the house. JellyMind runs beside it as its own process, so one can stop or be updated without the other. Dropping Jellyfin would free a few hundred megabytes on a small machine and none of the work of converting video. What a viewer owns is kept by a neutral viewer and media server id, so another media source later needs no change to the tables |
+| 24 | Who converts video for a Fire TV or phone, which cannot do it themselves? | Settled by the owner on 2026-12-29: Jellyfin. The device says what it can play and Jellyfin sends the file as it is, repackaged, or converted. JellyMind's server runs no ffmpeg and is not in the stream. The alternative was a converter inside JellyMind's server: a second ffmpeg competing with Jellyfin's on the same small machine, and a second place to set limits |
 
 ## 9. References
 
