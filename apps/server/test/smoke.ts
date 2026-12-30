@@ -6,12 +6,19 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MOCK_API_KEY, MOCK_USER, MockJellyfin } from '@jellymind/jellyfin-mock';
 import { checkFile } from '@jellymind/store-duckdb';
 
-const PORT = 18865;
+/** A free one each time, so that two copies of this test can run on one machine. */
+const PORT = await new Promise<number>((found, failed) => {
+  const probe = createServer().once('error', failed).listen(0, '127.0.0.1', () => {
+    const { port } = probe.address() as { port: number };
+    probe.close(() => found(port));
+  });
+});
 const at = `http://127.0.0.1:${PORT}`;
 const src = join(import.meta.dirname, '../src');
 const folder = mkdtempSync(join(tmpdir(), 'jellymind smoke '));

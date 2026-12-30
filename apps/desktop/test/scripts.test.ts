@@ -62,6 +62,18 @@ describe('the conversion check', () => {
     expect(mock.conversions).toEqual([]);
     expectDiscreet(said);
   }, 30_000);
+  it('picks among episodes only when asked to', async () => {
+    const asked = () => mock.requests.find((r) => r.path.endsWith('/PlaybackInfo'))?.path.split('/')[2];
+    const kind = (id: string | undefined) => LIBRARY.find((i) => i.Id.replaceAll('-', '') === id?.replaceAll('-', ''))?.Type;
+    expect((await run('convert-check.ts', FLAG)).code).toBe(0);
+    expect(kind(asked())).toBe('Movie');
+    mock.requests.length = 0;
+    const { said, code } = await run('convert-check.ts', FLAG, '--episode');
+    expect(code).toBe(0);
+    expect(kind(asked())).toBe('Episode');
+    expect(mock.conversions).toEqual([]);
+    expectDiscreet(said);
+  }, 60_000);
   it('says so when the account may not convert', async () => {
     mock.rights.set(USER_ID, { video: false, sound: false, repackage: false });
     const { said, code } = await run('convert-check.ts', FLAG);

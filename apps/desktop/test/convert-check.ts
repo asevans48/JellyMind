@@ -1,6 +1,7 @@
 /**
  * Lets Jellyfin convert the beginning of one title for a Fire TV, and stops it again.
- *   scripts/with-env.sh node apps/desktop/test/convert-check.ts --may-start-a-conversion
+ *   scripts/with-env.sh node apps/desktop/test/convert-check.ts --may-start-a-conversion [--episode]
+ * `--episode` picks among episodes only.
  * Prints yes or no, times and Jellyfin's reason codes: never a title, path, id or address.
  */
 import { loadConfig, type JellyfinConfig } from '@jellymind/contracts';
@@ -13,12 +14,13 @@ it deletes when the check stops the conversion, and a log file to its log folder
 If the owner of that server agrees, run it again with ${FLAG}`;
 const PAGE = 200;
 
+type Kind = 'Movie' | 'Episode';
 /** Finds the first file that needs its picture converted. */
-async function pick(client: JellyfinClient): Promise<string | undefined> {
+async function pick(client: JellyfinClient, types: Kind[]): Promise<string | undefined> {
   for (const l of await client.libraries()) {
     if (l.type === 'boxsets') continue;
     for (let startIndex = 0; ; startIndex += PAGE) {
-      const { items } = await client.items({ libraryId: l.id, types: ['Movie', 'Episode'], startIndex, limit: PAGE, fields: ['MediaSources'], sortBy: 'SortName', userData: false });
+      const { items } = await client.items({ libraryId: l.id, types, startIndex, limit: PAGE, fields: ['MediaSources'], sortBy: 'SortName', userData: false });
       for (const { Id, MediaSources } of items) {
         const source = MediaSources?.[0];
         if (Id && source?.Id && client.approvals.convertible(Id, source.Id) && estimateWork(source, FIRE_TV) === 'converted') return Id;
@@ -29,7 +31,7 @@ async function pick(client: JellyfinClient): Promise<string | undefined> {
   return undefined;
 }
 
-export async function convertCheck(config: JellyfinConfig, say: (line: string) => void): Promise<boolean> {
+export async function convertCheck(config: JellyfinConfig, say: (line: string) => void, types: Kind[] = ['Movie', 'Episode']): Promise<boolean> {
   const client = new JellyfinClient({ ...config, readOnly: true, allowTranscode: true, allowSignIn: false }, { deviceId: 'jellymind-convert-check', deviceName: 'JellyMind conversion check', version: '0' });
   let good = true;
   let plan: PlaybackPlan | undefined;
@@ -58,7 +60,7 @@ export async function convertCheck(config: JellyfinConfig, say: (line: string) =
 
   const id = await step('a file that needs full conversion', async () => {
     await client.connect();
-    const found = await pick(client);
+    const found = await pick(client, types);
     if (!found) throw fail('none found');
     return ['', found];
   });
@@ -108,7 +110,7 @@ if (import.meta.main) {
     process.exitCode = 2;
   } else {
     try {
-      process.exitCode = (await convertCheck(loadConfig(process.env).jellyfin, (line) => console.log(line))) ? 0 : 1;
+      process.exitCode = (await convertCheck(loadConfig(process.env).jellyfin, (line) => console.log(line), process.argv.includes('--episode') ? ['Episode'] : undefined)) ? 0 : 1;
     } catch (e) {
       console.log(`FAIL  ${(e as Error).name}`);
       process.exitCode = 1;
