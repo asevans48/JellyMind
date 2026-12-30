@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings",
     "test": "vitest run",
+    "pick": "node scripts/pick-tests.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "mock": "node packages/jellyfin-mock/src/cli.ts",
     "env:check": "scripts/env-check.sh",

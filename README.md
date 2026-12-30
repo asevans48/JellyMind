@@ -100,6 +100,17 @@ pnpm e2e        # drives the app against the mock server
 pnpm live:app   # drives the app against your server, reading only; prints counts, never titles
 ```
 
+Only what a change can have broken:
+
+```sh
+pnpm pick                    # what to run after the changes since the last tested commit, and why
+pnpm pick --run              # runs it, except what needs your server (--live) or makes the installer (--package)
+pnpm pick --files a.ts b.ts  # what a planned change would need
+pnpm pick --mark             # after committing what passed: count from this commit
+```
+
+The rules are in `scripts/pick-tests.rules.ts`. A new package, folder or screen needs a line there, and a test says so when it is missing.
+
 How many viewers the server can take:
 
 ```sh
