@@ -17,6 +17,22 @@ export class ReadOnlyViolation extends Error {
 export class UnreviewedServerVersion extends Error {
   override name = 'UnreviewedServerVersion';
 }
+/**
+ * A request that Jellyfin refused or did not answer. Made without the original error, which holds the request: the
+ * viewer's token, the address with its query, a password being sent, and what the server answered.
+ */
+export class JellyfinError extends Error {
+  override name = 'JellyfinError';
+  /** What Jellyfin answered. Undefined when it did not. */
+  readonly status: number | undefined;
+  /** Why there was no answer, such as ECONNREFUSED. */
+  readonly code: string | undefined;
+  constructor({ status, code }: { status?: number; code?: string }) {
+    super(status === undefined ? `Jellyfin did not answer (${code ?? 'no reason given'})` : `Jellyfin answered ${status}`);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 /** One line of the request log. Never holds a query string, header or body. */
 export interface RequestLogEntry {
@@ -73,12 +89,14 @@ export interface LibraryEvents {
 
 /** So that no address gets too long. */
 const chunks = (ids: readonly string[], size = 80): string[][] => Array.from({ length: Math.ceil(ids.length / size) }, (_, i) => ids.slice(i * size, (i + 1) * size));
-/** For requests about playing. The error axios makes holds the request, and so the viewer's token. */
-const plainly = <T>(request: Promise<T>): Promise<T> =>
-  request.catch((e: unknown) => {
-    if (!axios.isAxiosError(e)) throw e;
-    throw new Error(e.response ? `Jellyfin answered ${e.response.status}` : `Jellyfin did not answer (${e.code ?? 'no reason given'})`);
-  });
+/** Everything but our own refusal is replaced: errors from Node can hold an address too. */
+const withoutRequest = (e: unknown): never => {
+  if (e instanceof ReadOnlyViolation) throw e;
+  if (axios.isAxiosError(e) && e.response) throw new JellyfinError({ status: e.response.status });
+  const { code } = (e ?? {}) as { code?: unknown };
+  throw new JellyfinError(typeof code === 'string' ? { code } : {});
+};
+const statusOf = (e: unknown) => (e instanceof JellyfinError ? e.status : undefined);
 const path = (template: string, id: string) => template.replace('{id}', encodeURIComponent(id));
 
 /**
@@ -117,6 +135,8 @@ export class JellyfinClient {
       this.assertAllowed(request.method ?? 'GET', url, request.data);
       return request;
     });
+    // The SDK sends with this instance too, so no request has another way out.
+    this.#http.interceptors.response.use(undefined, withoutRequest);
     this.#jellyfin = new Jellyfin({
       clientInfo: { name: 'JellyMind', version: identity.version },
       deviceInfo: { name: identity.deviceName, id: identity.deviceId },
@@ -226,7 +246,7 @@ export class JellyfinClient {
     // The server answers 400 here for an API key and 200 for a user's own token.
     this.#usesApiKey = await this.#get('/Users/Me').then(
       () => false,
-      (e: unknown) => axios.isAxiosError(e) && e.response?.status === 400,
+      (e: unknown) => statusOf(e) === 400,
     );
     return { version, userId: this.#userId };
   }
@@ -241,7 +261,7 @@ export class JellyfinClient {
     try {
       return of(await this.#get<User>('/Users/Me'));
     } catch (e) {
-      if (!axios.isAxiosError(e) || e.response?.status !== 400) throw e;
+      if (statusOf(e) !== 400) throw e;
     }
     const wanted = named?.replaceAll('-', '').toLowerCase();
     return wanted ? of((await this.#get<User[]>('/Users')).find((u) => u.Id?.replaceAll('-', '').toLowerCase() === wanted)) : undefined;
@@ -330,7 +350,7 @@ export class JellyfinClient {
     const header = this.#jellyfin.createApi(this.#config.url, key, this.#http).authorizationHeader;
     // The server answers 400 to a key, which belongs to no user.
     const isKey = await this.#get('/Users/Me', {}, header).then(() => false, (e: unknown) => {
-      const code = axios.isAxiosError(e) ? e.response?.status : undefined;
+      const code = statusOf(e);
       if (code === 400 || code === 401) return code === 400;
       throw e;
     });
@@ -362,7 +382,7 @@ export class JellyfinClient {
       const route = path('/Playlists/{id}/Items', playlistId);
       return this.#learn(await this.#get(route, { userId: this.userId, fields, enableUserData: true })).items;
     } catch (e) {
-      if (axios.isAxiosError(e) && (e.response?.status === 403 || e.response?.status === 404)) return undefined;
+      if (statusOf(e) === 403 || statusOf(e) === 404) return undefined;
       throw e;
     }
   }
@@ -398,7 +418,7 @@ export class JellyfinClient {
    * player asks for the first piece of the stream. Throws PlaybackRefused when it cannot be played.
    */
   async playback(itemId: string, device: Device, options: PlaybackOptions = {}): Promise<PlaybackPlan> {
-    const [item] = await plainly(this.itemsById([itemId], ['MediaSources']));
+    const [item] = await this.itemsById([itemId], ['MediaSources']);
     const plain = (id: string | null | undefined) => id?.replaceAll('-', '').toLowerCase();
     const wanted = plain(options.mediaSourceId);
     const source = item?.MediaSources?.find((s) => !wanted || plain(s.Id) === wanted);
@@ -412,7 +432,7 @@ export class JellyfinClient {
       ...(options.start ? { StartTimeTicks: Math.round(options.start * 1e7) } : {}),
       ...(options.maxBitrate === undefined ? {} : { MaxStreamingBitrate: options.maxBitrate }),
     };
-    const answer = (await plainly(this.#send('POST', path('/Items/{id}/PlaybackInfo', itemId), question))) as PlaybackInfoResponse;
+    const answer = (await this.#send('POST', path('/Items/{id}/PlaybackInfo', itemId), question)) as PlaybackInfoResponse;
     if (answer.ErrorCode) throw new PlaybackRefused(answer.ErrorCode === 'NotAllowed' ? 'not-allowed' : 'no-way');
     const offered = answer.MediaSources?.find((s) => plain(s.Id) === plain(source.Id));
     if (!offered || !answer.PlaySessionId) throw new PlaybackRefused('no-way');
@@ -444,7 +464,7 @@ export class JellyfinClient {
 
   async #mayConvert(): Promise<{ video: boolean; sound: boolean; repackage: boolean }> {
     type Policy = { EnableVideoPlaybackTranscoding?: boolean; EnableAudioPlaybackTranscoding?: boolean; EnablePlaybackRemuxing?: boolean };
-    const { Policy: p } = await plainly(this.#get<{ Policy?: Policy }>(path('/Users/{id}', this.userId)));
+    const { Policy: p } = await this.#get<{ Policy?: Policy }>(path('/Users/{id}', this.userId));
     return { video: p?.EnableVideoPlaybackTranscoding !== false, sound: p?.EnableAudioPlaybackTranscoding !== false, repackage: p?.EnablePlaybackRemuxing !== false };
   }
 
@@ -453,7 +473,7 @@ export class JellyfinClient {
    * starts the conversion again. Harmless when none is running.
    */
   async stopConversion(playSessionId: string): Promise<void> {
-    await plainly(this.#send('DELETE', `/Videos/ActiveEncodings?${new URLSearchParams({ deviceId: this.#deviceId, playSessionId })}`));
+    await this.#send('DELETE', `/Videos/ActiveEncodings?${new URLSearchParams({ deviceId: this.#deviceId, playSessionId })}`);
   }
 
   /**
@@ -469,7 +489,7 @@ export class JellyfinClient {
   /** Fetches a playlist or a piece of a planned stream, for checks. A player does this by itself. The first piece starts the conversion. */
   async readStream(url: string): Promise<{ type: string; data: Uint8Array }> {
     // The first piece can take a small machine a while.
-    const r = await plainly(this.#http.get<ArrayBuffer>(url, { responseType: 'arraybuffer', timeout: 120_000 }));
+    const r = await this.#http.get<ArrayBuffer>(url, { responseType: 'arraybuffer', timeout: 120_000 });
     return { type: String(r.headers['content-type'] ?? ''), data: new Uint8Array(r.data) };
   }
 

@@ -25,8 +25,8 @@ export function directPlayBlocker(source: Source): string | undefined {
 /** Remembers which media and images are safe to fetch, judged from item data already read. */
 export class ApprovalRegistry implements Approvals {
   readonly #media = new Set<string>();
-  /** Per item, the sources that may be converted. */
-  readonly #convertible = new Map<string, ReadonlySet<string>>();
+  /** Per item, all its versions. Empty as long as the server has not examined every one of them. */
+  readonly #examined = new Map<string, ReadonlySet<string>>();
   readonly #images = new Set<string>();
   readonly #scopes = new Set<string>();
   readonly #playlists = new Set<string>();
@@ -53,7 +53,7 @@ export class ApprovalRegistry implements Approvals {
       // The server looks at whichever source comes first for this user, not at the one asked for. So all have to be good.
       if (item.MediaSources) {
         const good = item.MediaSources.every((s) => conversionBlocker(s) === undefined);
-        this.#convertible.set(norm(item.Id), new Set(good ? item.MediaSources.map((s) => norm(s.Id ?? '')) : []));
+        this.#examined.set(norm(item.Id), new Set(good ? item.MediaSources.map((s) => norm(s.Id ?? '')) : []));
       }
     }
   }
@@ -98,7 +98,10 @@ export class ApprovalRegistry implements Approvals {
     return this.#media.has(`${norm(itemId)}/${norm(mediaSourceId)}`);
   }
   convertible(itemId: string, mediaSourceId: string): boolean {
-    return this.#convertible.get(norm(itemId))?.has(norm(mediaSourceId)) === true;
+    return this.#examined.get(norm(itemId))?.has(norm(mediaSourceId)) === true;
+  }
+  everyVersionExamined(itemId: string): boolean {
+    return (this.#examined.get(norm(itemId))?.size ?? 0) > 0;
   }
   image(itemId: string, imageType: string, tag: string): boolean {
     return this.#images.has(this.#imageKey(itemId, imageType, tag));

@@ -7,7 +7,7 @@ import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage,
 import { Refusal, type Runner } from '@jellymind/agents';
 import { LINEUP, RUNTIMES, settle, tasteOf, type ChannelDraft } from '@jellymind/app-logic';
 import { channelSchema, ChannelIdSchema, loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
-import { JellyfinClient } from '@jellymind/jellyfin';
+import { JellyfinClient, JellyfinError } from '@jellymind/jellyfin';
 import { z } from 'zod';
 import { OpenAiCompatibleProvider } from '@jellymind/ai';
 import type { AiChoice, AiServer, Api, IndexView, OnChannel, Status } from '../api.ts';
@@ -32,12 +32,13 @@ const data = (name: string) => join(app.getPath('userData'), name);
 /** Shown to the viewer as they are. Anything else becomes a plain sentence without details. */
 class Friendly extends Error {}
 function explain(e: unknown): string {
-  const err = e as { name?: string; message?: string; code?: string; response?: { status?: number } };
+  const err = e as { name?: string; message?: string; code?: string };
+  const status = e instanceof JellyfinError ? e.status : undefined;
   if (e instanceof Friendly || e instanceof Refusal) return e.message;
   if (err.name === 'UnreviewedServerVersion' || err.name === 'ConfigError') return err.message ?? '';
   if (err.name === 'ReadOnlyViolation') return 'Read-only mode stopped that request';
-  if (err.response?.status === 401 || err.response?.status === 403) return 'The server did not accept those details';
-  if (err.response?.status) return `The server answered with an error (${err.response.status})`;
+  if (status === 401 || status === 403) return 'The server did not accept those details';
+  if (status) return `The server answered with an error (${status})`;
   // macOS answers this way, at once, when it has not been told to allow the app.
   if (err.code === 'EHOSTUNREACH' && process.platform === 'darwin') {
     return 'The server could not be reached. If it is running, allow JellyMind in System Settings, under Privacy & Security, Local Network. Then quit and reopen JellyMind';
@@ -121,9 +122,8 @@ function findFfmpeg(): string {
 
 /** For a task: what it could not reach or was refused, in the words of the console. */
 function explainTask(e: unknown): string {
-  const { response, name } = e as { response?: { status?: number }; name?: string };
-  if (response?.status === 401 || response?.status === 403) return 'Your account on the server may not change that list';
-  if (name === 'AiError') return 'The AI server did not give a usable answer. Try again, or put it more simply';
+  if (e instanceof JellyfinError && (e.status === 401 || e.status === 403)) return 'Your account on the server may not change that list';
+  if ((e as { name?: string }).name === 'AiError') return 'The AI server did not give a usable answer. Try again, or put it more simply';
   return explain(e);
 }
 

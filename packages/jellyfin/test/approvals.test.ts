@@ -1,6 +1,6 @@
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models/index.js';
 import { describe, expect, it } from 'vitest';
-import { ApprovalRegistry, conversionBlocker, directPlayBlocker } from '../src/index.ts';
+import { ApprovalRegistry, conversionBlocker, decide, directPlayBlocker } from '../src/index.ts';
 
 type Source = NonNullable<BaseItemDto['MediaSources']>[number];
 const ID = 'a'.repeat(32);
@@ -62,5 +62,25 @@ describe('ApprovalRegistry', () => {
     expect(a.convertible(ID, second)).toBe(true);
     a.learn([{ Id: ID, MediaSources: [good] }]);
     expect([a.convertible(ID, ID), a.convertible(ID, second)]).toEqual([true, false]);
+  });
+  it.each<[boolean, string, Partial<Source> | undefined]>([
+    [true, 'is the only one', undefined], [true, 'has another good file beside it', {}], [true, 'has a disc folder beside it', { VideoType: 'Dvd' }],
+    [false, 'has an unprobed file beside it', { MediaStreams: [] }], [false, 'has a .strm link beside it', { Path: '/media/film.strm' }],
+    [false, 'has a remote version beside it', { Protocol: 'Http', IsRemote: true }],
+  ])('%s: subtitles of a good version that %s. The file itself can always be fetched', (ok, _, other) => {
+    const a = new ApprovalRegistry();
+    const second = 'b'.repeat(32);
+    const get = (url: string) => decide({ method: 'GET', url }, { readOnly: true, allowTranscode: false, allowSignIn: false }, a).allowed;
+    expect(a.everyVersionExamined(ID)).toBe(false);
+    // The good one is named, but the item is the other one's.
+    a.learn([{ Id: second, MediaSources: [...(other ? [{ ...good, ...other, Id: second }] : []), good] }]);
+    expect(a.everyVersionExamined(second)).toBe(ok);
+    expect(get(`/Videos/${second}/${ID}/Subtitles/2/Stream.vtt`)).toBe(ok);
+    expect(get(`/Videos/${second}/stream?static=true&mediaSourceId=${ID}`)).toBe(true);
+  });
+  it('knows no examined version of an item without files', () => {
+    const a = new ApprovalRegistry();
+    a.learn([{ Id: ID, MediaSources: [] }]);
+    expect(a.everyVersionExamined(ID)).toBe(false);
   });
 });

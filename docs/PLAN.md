@@ -197,7 +197,7 @@ change the library as a side effect, so "GET only" is not enough by itself:
 
 | Route | What it can do |
 |---|---|
-| `/Items/{itemId}/PlaybackInfo` (GET and POST), subtitle and attachment extraction | Full metadata refresh of an item that is a `.strm` link or has no known video stream |
+| `/Items/{itemId}/PlaybackInfo` (GET and POST), subtitle and attachment extraction | Full metadata refresh of an item that is a `.strm` link or has no known video stream. The server looks at the item's own first version, whichever version is named, so the rules ask that every version has been examined. The subtitle route also lets old query parameters (`itemId`, `mediaSourceId`, `index`, `format`) replace the ones in its path, so the rules pass only its four reviewed ones. Re-check both before reviewing a newer server version |
 | `GET /Items/{itemId}` | Refreshes a person's metadata |
 | `GET /Items/{itemId}/Images`, and an image that is still a remote link | Saves image changes to the item |
 | `/UserViews`, and recursive queries with no parent | Creates or refreshes library view items |
@@ -259,6 +259,10 @@ Limits worth knowing:
 - Jellyfin does its own bookkeeping for authenticated requests (device last-seen, activity
   entries) and fills its own caches when asked for resized images or extracted subtitles. No
   client can avoid that. It does not touch the library, metadata or anyone's watch state.
+
+An error that leaves the Jellyfin client is a `JellyfinError` with the status or the network reason and
+nothing else. The error underneath holds the request, and so the viewer's token, the address and a
+password being sent; it is dropped in one place, for the SDK's own requests too.
 
 Read-only mode is lifted only by setting `jellyfin.readOnly: false` deliberately. In normal use
 with it off, the only writes JellyMind makes are sign-in, playback reporting, the viewer's own

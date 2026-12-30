@@ -5,7 +5,7 @@ import { loadSpec } from '../src/spec.ts';
 const ID = 'a'.repeat(32);
 const LOCKED: PolicyMode = { readOnly: true, allowTranscode: false, allowSignIn: false };
 const OPEN: PolicyMode = { readOnly: false, allowTranscode: true, allowSignIn: true };
-const all: Approvals = { directPlay: () => true, convertible: () => true, image: () => true, scope: () => true, playlistsFolder: () => false, playlist: () => true, collection: () => true, hasCollections: () => true };
+const all: Approvals = { directPlay: () => true, convertible: () => true, everyVersionExamined: () => true, image: () => true, scope: () => true, playlistsFolder: () => false, playlist: () => true, collection: () => true, hasCollections: () => true };
 const get = (url: string, approvals?: Approvals) => decide({ method: 'GET', url }, LOCKED, approvals).allowed;
 
 /** What the server has but leaves out of its spec: its HLS controllers, read in the 12.4 source. */
@@ -195,6 +195,18 @@ describe('streams and images', () => {
     ['static repeated in another case', `?static=true&Static=false&mediaSourceId=${ID}`, all],
     ['extra encoding parameter', `?static=true&mediaSourceId=${ID}&videoCodec=h264`, all],
   ])('blocks %s', (_, q, approvals) => expect(get(stream + q, approvals)).toBe(false));
+  it.each<[boolean, string, string, Approvals | undefined]>([
+    [true, 'a vetted file, all versions examined', '', all],
+    [true, 'a part of it, with its times', '?startPositionTicks=0&endPositionTicks=9&copyTimestamps=true&addVttTimeMap=true', all],
+    [false, 'nothing known', '', undefined],
+    [false, 'a source not vetted', '', { ...all, directPlay: () => false }],
+    [false, 'a vetted source beside an unexamined version', '', { ...all, everyVersionExamined: () => false }],
+    // The server puts these before the ids in the path.
+    [false, 'another item in the query', `?itemId=${'b'.repeat(32)}`, all],
+    [false, 'another item, in another case', `?ITEMID=${'b'.repeat(32)}`, all],
+    [false, 'another source in the query', `?mediaSourceId=${'b'.repeat(32)}`, all],
+    [false, 'another format in the query', '?format=sup', all],
+  ])('%s: a subtitle of %s', (ok, _, q, approvals) => expect(get(`/Videos/${ID}/${ID}/Subtitles/2/Stream.vtt${q}`, approvals)).toBe(ok));
   it('blocks unvetted images', () => expect(get(`/Items/${ID}/Images/Primary?tag=x`)).toBe(false));
 });
 

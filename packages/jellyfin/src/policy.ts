@@ -21,6 +21,8 @@ export interface Approvals {
   directPlay(itemId: string, mediaSourceId: string): boolean;
   /** A local file or disc folder the server has examined, and so are the item's other versions. */
   convertible(itemId: string, mediaSourceId: string): boolean;
+  /** Each version of the item is a local file or disc folder the server has examined. */
+  everyVersionExamined(itemId: string): boolean;
   image(itemId: string, imageType: string, tag: string): boolean;
   /** The id is a library, series, season or collection, so scoping a query to it holds. */
   scope(id: string): boolean;
@@ -154,11 +156,19 @@ const directPlay: Check = ({ params, query, approvals }) => {
   return undefined;
 };
 
-/** Reading a subtitle probes, and refreshes, items with no known video stream. */
-const subtitle: Check = ({ params, approvals }) =>
-  approvals?.directPlay(params['routeItemId'] ?? '', params['routeMediaSourceId'] ?? '')
-    ? undefined
-    : 'this media source has not been vetted for direct play';
+/** Left out on purpose: `itemId`, `mediaSourceId`, `index` and `format`, which the server puts before those in the path. */
+const SUBTITLE_QUERY = new Set(['startpositionticks', 'endpositionticks', 'copytimestamps', 'addvtttimemap']);
+/**
+ * Reading a subtitle refreshes the item when its first version is a .strm link or has no known video stream. That is the
+ * item's own version, whichever one is named (SubtitleEncoder.GetSubtitles, BaseItem.GetMediaSources). So all have to be good.
+ */
+const subtitle: Check = ({ params, query, approvals }) => {
+  const unknown = query.keys().find((k) => !SUBTITLE_QUERY.has(k));
+  if (unknown) return `the ${unknown} parameter has not been reviewed`;
+  const item = params['routeItemId'] ?? '';
+  if (!approvals?.directPlay(item, params['routeMediaSourceId'] ?? '')) return 'this media source has not been vetted for direct play';
+  return approvals.everyVersionExamined(item) ? undefined : 'the server has not examined every version of this title';
+};
 
 /** Fetching an image that is still a remote URL downloads it and saves it to the item. */
 const image: Check = ({ params, query, approvals }) => {

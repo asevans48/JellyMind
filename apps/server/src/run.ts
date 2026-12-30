@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { embeddersFor, OpenAiCompatibleProvider, recogniserFor, type Embedder, type Gate, type Recogniser } from '@jellymind/ai';
 import type { AppConfig } from '@jellymind/contracts';
 import { Core } from '@jellymind/core';
-import { JellyfinClient } from '@jellymind/jellyfin';
+import { JellyfinClient, JellyfinError } from '@jellymind/jellyfin';
 import type { SearchStore } from '@jellymind/store';
 import { DuckDbStore, ftsExtensionIn, isInUse } from '@jellymind/store-duckdb';
 import { connect, PostgresStore } from '@jellymind/store-postgres';
@@ -76,7 +76,7 @@ const lookupIn = (config: AppConfig): Lookup => async (token, user) => {
     await client.connect();
     return { userId: who.id, administrator: who.administrator, visible: await visibleIds(client) };
   } catch (e) {
-    const status = (e as { response?: { status?: number } }).response?.status;
+    const status = e instanceof JellyfinError ? e.status : undefined;
     if (status === 400 || status === 401 || status === 403 || status === 404) return undefined;
     throw e;
   }
