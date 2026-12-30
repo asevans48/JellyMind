@@ -55,14 +55,16 @@ let shown: Pretend[];
 let plans: { start: number; choice: Choice; before: string | undefined }[];
 let trouble: { open?: Error; plan?: Error; black?: boolean };
 let player: Player;
+/** What the channel of a test plays after each title. */
+let line: Record<string, string[] | Error>;
 const FILMS: Record<string, Partial<Film>> = {
   film: { subtitle: '', sounds: [{ index: 1, label: 'English' }, { index: 2, label: 'Commentary' }], subtitles: [{ index: 3, label: 'English' }] },
   one: { next: card('two'), intro: { start: 2, end: 30 } }, two: { duration: 20 },
 };
 beforeEach(() => {
   vi.useFakeTimers();
-  [log, shown, plans, trouble] = [[], [], [], {}];
-  player = new Player(async (id, fromStart): Promise<Film> => {
+  [log, shown, plans, trouble, line] = [[], [], [], {}, {}];
+  player = new Player(async (id, fromStart, on): Promise<Film> => {
     if (trouble.open) throw trouble.open;
     const film = { itemId: id, title: id, subtitle: 'S1 E1', duration: 400, startAt: fromStart ? 0 : 100, sounds: [], subtitles: [], ...FILMS[id] };
     return {
@@ -75,6 +77,12 @@ beforeEach(() => {
       done: async (plan) => void log.push(`done ${plan.playSessionId}`),
       record: async (at, moment) => void log.push(`${moment} ${id} ${Math.round(at)}`),
       after: async () => (id === 'film' ? card('two') : undefined),
+      ...(on ? { channel: { title: on.title, follows: async () => {
+        log.push(`asks after ${id} ${on.round}`);
+        const next = line[id] ?? [];
+        if (next instanceof Error) throw next;
+        return next.map((n) => ({ card: card(n), on: { ...on, round: on.round + 1 } }));
+      } } } : {}),
     };
   }, async (plan, happened) => {
     const video = new Pretend(plan, happened, log, FILMS[plan.itemId]?.duration ?? 400);
@@ -328,5 +336,52 @@ describe('what goes wrong', () => {
     press('play');
     await wait(2);
     expect(player.state().phase).toBe('playing');
+  });
+});
+
+describe('a channel', () => {
+  const on = { id: 'c', round: 0, title: 'Cold' };
+  const begin = async (id: string) => {
+    void player.start(id, false, on);
+    await wait(2);
+    expect(player.state()).toMatchObject({ phase: 'playing', channel: 'Cold' });
+  };
+  it('asks what follows once a title has begun, and goes on with that and not with the next episode', async () => {
+    line = { one: ['film', 'two'], film: ['two'] };
+    await begin('one');
+    expect(log.slice(0, 2)).toEqual(['start one 100', 'asks after one 0']);
+    expect(player.state().buttons).toEqual(['next']);
+    for (let i = 0; i < 12; i++) press('ahead');
+    await wait(4);
+    expect(player.state()).toMatchObject({ phase: 'ended', next: { id: 'film' }, alike: false, channel: 'Cold' });
+    await wait(13);
+    expect(player.state()).toMatchObject({ phase: 'playing', title: 'film' });
+    expect(log).toContain('asks after film 1');
+    press('down', 'down', 'right', 'select');
+    await wait(3);
+    expect(player.state()).toMatchObject({ phase: 'playing', title: 'two' });
+    expect(log).toContain('asks after two 2');
+  });
+  it('goes on with what it knew when it cannot ask again, and asks once more at the end', async () => {
+    line = { one: ['two', 'film'], two: new Error('away') };
+    await begin('one');
+    press('down', 'down', 'select');
+    await wait(3);
+    expect(player.state()).toMatchObject({ title: 'two', buttons: ['next'] });
+    // It is short, and the rest of what was known follows.
+    await wait(18);
+    expect(player.state()).toMatchObject({ phase: 'ended', next: { id: 'film' } });
+    line = { film: new Error('away') };
+    await wait(13);
+    expect(player.state()).toMatchObject({ title: 'film', buttons: ['tracks'] });
+    line = { film: ['one'] };
+    for (let i = 0; i < 12; i++) press('ahead');
+    await wait(4);
+    expect(player.state()).toMatchObject({ phase: 'ended', next: { id: 'one' } });
+  });
+  it('is left at its end when nothing more is on it, and suggests nothing of its own', async () => {
+    await begin('two');
+    await wait(20);
+    expect(player.state()).toMatchObject({ phase: 'closed' });
   });
 });

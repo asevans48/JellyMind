@@ -1,20 +1,20 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
-import { ChannelStore, LibraryService, Overlay } from '@jellymind/viewer';
+import { ChannelService, ChannelStore, inMemory, LibraryService, Overlay, type KeptFile, type Meaning } from '@jellymind/viewer';
 import { titleOf, type Card, type Hit } from '@jellymind/app-logic';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { JsonFile } from '../src/main/store-file.ts';
-import { ChannelService, type Meaning } from '../src/main/channels.ts';
 
 let mock: MockJellyfin;
-let folder: string;
+let kept: NonNullable<ConstructorParameters<typeof ChannelStore>[0]>;
+/** Written and read again as text, as a file is. */
+function asFile<T>(): KeptFile<T> {
+  let text: string | undefined;
+  return { read: () => (text === undefined ? undefined : JSON.parse(text) as T), write: (value) => void (text = JSON.stringify(value)) };
+}
 beforeEach(async () => {
   mock = await new MockJellyfin().start();
   await assertMock(mock.url);
-  folder = mkdtempSync(join(tmpdir(), 'jellymind-'));
+  kept = asFile();
 });
 afterEach(async () => {
   expect(mock.writes).toEqual([]);
@@ -28,11 +28,11 @@ async function service(similar: (id: string) => Promise<(string | Hit)[] | undef
     { deviceId: 't', deviceName: 't', version: '0' },
   );
   await client.connect();
-  const library = new LibraryService(client, { marks: new Overlay(new JsonFile(join(folder, 'changes.json'))) });
+  const library = new LibraryService(client, { marks: new Overlay(inMemory()) });
   await library.load();
   // Far above any floor, unless a score is given.
   const near = async (about: string) => (await similar(about))?.map((x) => (typeof x === 'string' ? { id: x, score: 9 } : x));
-  return { library, channels: new ChannelService(library, new ChannelStore(new JsonFile(join(folder, 'channels.json'))), near, meaning) };
+  return { library, channels: new ChannelService(library, new ChannelStore(kept), near, meaning) };
 }
 const settings = { seed: 1 };
 const page = async (channels: ChannelService, channel: string, entries?: number) => {
@@ -64,7 +64,7 @@ it('makes, changes and deletes a channel, and keeps it after a restart', async (
 
 it('opens a file of the first version, whose channels play only what was chosen', async () => {
   const old = { id: 'a'.repeat(32), title: 'Old', order: 'order', seed: 3, items: [id('Low Tide'), id('Night Ferry')] };
-  writeFileSync(join(folder, 'channels.json'), JSON.stringify([old, { ...old, id: 'b'.repeat(32), items: undefined, rules: { runtimes: [-1] } }]));
+  kept.write([old, { ...old, id: 'b'.repeat(32), items: undefined, rules: { runtimes: [-1] } }]);
   const { channels } = await service(async () => [id('Cold Pier')]);
   expect(await members(channels, old.id)).toEqual(['Low Tide', 'Night Ferry']);
   expect((await page(channels, 'b'.repeat(32))).channel.rules).toEqual({ runtimes: [Infinity] });

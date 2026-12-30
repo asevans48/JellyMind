@@ -1,9 +1,13 @@
-import { homeRows, related, tasteOf, type Card, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
+import { entriesAfter, filterCards, homeRows, laterLine, newSeed, plain, related, search, settle, tasteOf, type Card, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
 import type { JellyfinClient } from '@jellymind/jellyfin';
-import { artOf, inMemory, keepAs, LibraryService, onDevice, ServerData, type Ask, type Copy, type Details, type KeptFile } from '@jellymind/viewer';
+import {
+  artOf, ask, askAs, ChannelService, inMemory, keepAs, LibraryService, onDevice, RemoteIndex, ServerData, think, titlesFor,
+  type Ask, type ChannelCard, type ChannelPage, type ChannelSearch, type Copy, type Details, type KeptFile, type Match,
+} from '@jellymind/viewer';
 import type { Connection } from './connect.ts';
-import { openFilm, type Film } from './film.ts';
+import { openFilm, type Film, type Moment, type OnAir } from './film.ts';
 import { Friendly } from './problems.ts';
+import type { Seeker } from './search.ts';
 import { showOf } from './title.ts';
 
 /** How often the JellyMind server is asked what other devices changed. */
@@ -13,10 +17,27 @@ const STALE_MS = 10 * 60_000;
 /** Jellyfin makes pictures in these widths, so that it has few to keep. */
 const WIDTHS = [300, 500, 800, 1920];
 const ALIKE = 14;
+/** Titles of a channel that are asked for with each. One is enough, and the rest is for when the next cannot be read. */
+const AHEAD = 6;
+/** A row on a page. The rest of a longer one is behind "See all": nobody presses Right thirty times. */
+const ALONG = 12;
+/** Fewer than this are on the screen anyway, or nearly. */
+const FEW = 6;
 
 /** Tiles that open a list of titles. */
 export interface ListRow { id: string; title: string; reason?: string; lists: ListCard[] }
-export type HomeRow = Row | ListRow;
+/** Titles, with what else a page on a television needs to know of them. */
+export interface TitleRow extends Row {
+  /** How many there are behind "See all", when that shows more than the row does or in one look. */
+  all?: number;
+  /** Select opens the page of a title even in a landscape row, where it would play it otherwise. */
+  opens?: boolean;
+  /** Under a card, by its id, instead of the usual line. */
+  lines?: Record<string, string>;
+}
+/** Nothing yet, and how to change that. */
+export interface EmptyRow { id: string; title: string; empty: string }
+export type HomeRow = TitleRow | ListRow | EmptyRow;
 export interface HomeView {
   hero: Card | undefined;
   heroWhy: string;
@@ -26,13 +47,47 @@ export interface HomeView {
 /** The rows of Home, with the viewer's lists where the desktop has them too. */
 export function homeOf(library: Library, now: number, parts?: HomeParts): HomeView {
   const { hero, heroWhy, rows } = homeRows(library, now, parts);
-  const lists = (kind: ListCard['kind']) => library.lists.filter((l) => l.kind === kind && l.items.length);
-  const playlists: ListRow = { id: 'playlists', title: 'Your playlists', lists: lists('playlist') };
-  const collections: ListRow = { id: 'collections', title: 'Collections', lists: lists('collection') };
+  const playlists: ListRow = { id: 'playlists', title: 'Your playlists', lists: listsOf(library, 'playlist') };
+  const collections: ListRow = { id: 'collections', title: 'Collections', lists: listsOf(library, 'collection') };
   const all: HomeRow[] = rows.flatMap((r, i) => [
     r, ...(i === Math.min(3, rows.length - 1) && playlists.lists.length ? [playlists] : []), ...(i === Math.min(5, rows.length - 1) && collections.lists.length ? [collections] : []),
   ]);
   return { hero, heroWhy, rows: all };
+}
+
+const listsOf = (library: Library, kind: ListCard['kind']) => library.lists.filter((l) => l.kind === kind && l.items.length);
+/** As much of a row as fits a page, and how many there are of it in all. */
+export const along = (row: TitleRow, all = row.cards.length): TitleRow => (all > FEW ? { ...row, cards: row.cards.slice(0, ALONG), all } : row);
+/** Every title behind "See all" of a row on Home. Those of a genre or a theme are all there are of it, watched ones too. */
+export function wholeOf(library: Library, rows: readonly HomeRow[], id: string, parts?: HomeParts): TitleRow | undefined {
+  const row = rows.find((r): r is TitleRow => r.id === id && 'cards' in r);
+  const titles = library.titles.filter((c) => !c.hidden);
+  if (id.startsWith('genre:')) {
+    const genre = id.slice('genre:'.length);
+    return { id, title: genre, shape: 'poster', cards: filterCards(titles, { genres: [genre], sort: 'rating' }) };
+  }
+  const theme = id.startsWith('theme:') ? parts?.themes.find((t) => t.id === id.slice('theme:'.length)) : undefined;
+  if (theme) {
+    const inside = new Set(theme.items);
+    return { id, title: theme.name, shape: 'poster', cards: titles.filter((c) => inside.has(c.id)), ...(theme.description ? { reason: theme.description } : {}) };
+  }
+  return row;
+}
+
+/** My list: what was saved, the queue in its order, and the viewer's lists. */
+export function mineOf(library: Library): HomeRow[] {
+  const saved = library.titles.filter((c) => c.favourite && !c.hidden);
+  const unseen = saved.filter((c) => !c.played).length;
+  const [playlists, collections] = [listsOf(library, 'playlist'), listsOf(library, 'collection')];
+  return [
+    saved.length ? { id: 'mine', title: 'My list', reason: `${saved.length} saved, ${unseen ? `${unseen} not watched yet` : 'all watched'}`, shape: 'poster', cards: saved }
+      : { id: 'mine', title: 'My list', empty: 'Nothing saved yet. “My list” on the page of a movie or show keeps it here.' },
+    library.later.length
+      ? { id: 'queue', title: 'Watch later', reason: 'Your queue, in order. Titles leave once you finish them', shape: 'wide', opens: true, cards: library.later.map((l) => l.card), lines: Object.fromEntries(library.later.map((l) => [l.card.id, laterLine(l)])) }
+      : { id: 'queue', title: 'Watch later', empty: 'Nothing to watch later yet. “Watch later” on any title puts it in this queue.' },
+    playlists.length ? { id: 'playlists', title: 'Your playlists', lists: playlists } : { id: 'playlists', title: 'Your playlists', empty: library.playlistsAvailable ? 'You have no playlists with movies or shows yet.' : 'Jellyfin does not let this app list its playlists. Those made in JellyMind are shown here.' },
+    ...(collections.length ? [{ id: 'collections', title: 'Collections', lists: collections }] : []),
+  ];
 }
 
 /** Someone who is signed in: their library, and what is kept for them on the JellyMind server. */
@@ -44,28 +99,44 @@ export class Viewer {
   readonly #library: LibraryService;
   readonly #data: ServerData;
   readonly #ask: Ask;
+  readonly #index: RemoteIndex;
+  readonly #channels: ChannelService;
+  /** Who plays in or made a title whose page was opened. The library itself is read without that. */
+  readonly #people = new Map<string, string[]>();
   readonly #listeners = new Set<() => void>();
   #view: Library | undefined;
   #parts: HomeParts | undefined;
+  /** Whole rows, before they are cut to what fits. */
+  #rows: readonly HomeRow[] = [];
   #home: HomeView = { hero: undefined, heroWhy: '', rows: [] };
+  #mine: HomeRow[] = [];
   /** The suggestion of a day stays when it is saved from Home. Otherwise the next one would slip under the viewer's button. */
   #today: { day: string; id: string; why: string } | undefined;
   #read = 0;
   #closed = false;
+  readonly #ended = new AbortController();
   #refreshing: Promise<void> | undefined;
   #again = false;
   /** What JellyMind's own rows could not be had for. */
   problem: string | undefined;
+  /** Hears of something that went wrong in the background, in words. */
+  tell: (text: string) => void = () => {};
 
   private constructor(client: JellyfinClient, c: Connection, copy: KeptFile<Copy>) {
     this.#client = client;
     this.name = c.username;
     this.server = c.server;
     this.readOnly = c.readOnly;
-    this.#ask = keepAs(c.server.url, { token: c.token, userId: c.userId });
+    const who = { token: c.token, userId: c.userId };
+    this.#ask = keepAs(c.server.url, who);
+    this.#index = new RemoteIndex(askAs(c.server.url, who, this.#ended.signal));
     // Nothing is kept on a television by itself, so there is nothing for the server to take over.
     this.#data = new ServerData({ ask: this.#ask, local: onDevice(), file: copy });
     this.#library = new LibraryService(client, this.#data);
+    const usable = () => this.#index.state?.usable ?? false;
+    this.#channels = new ChannelService(
+      this.#library, this.#data.channels, async (id, atLeast) => (usable() ? this.#index.standouts(id, atLeast) : undefined), async (text) => (usable() ? titlesFor(this.#index, text) : undefined),
+    );
   }
   /** Reads the library. Fails when Jellyfin does not answer or does not accept the sign-in. */
   static async open(client: JellyfinClient, c: Connection, copy: KeptFile<Copy> = inMemory()): Promise<Viewer> {
@@ -82,7 +153,7 @@ export class Viewer {
   }
   async #load(): Promise<void> {
     await this.#library.load();
-    this.#library.setMatched(await this.#ask<Record<string, string[]>>('GET', 'genres').catch(() => ({})));
+    this.#library.setMatched(await this.#index.genres().catch(() => ({})));
     this.#read = Date.now();
     await this.#show();
   }
@@ -90,6 +161,8 @@ export class Viewer {
   async #show(): Promise<void> {
     const view = await this.#library.view();
     this.#view = view;
+    // Channels and searches depend on what the index can do by now.
+    await this.#index.check().catch(() => {});
     // The first time there is nothing to show until the server has said what it knows.
     if (this.#today) this.#compose();
     try {
@@ -108,7 +181,15 @@ export class Viewer {
     const kept = this.#today?.day === new Date().toDateString() ? this.#today : undefined;
     const hero = kept && this.card(kept.id);
     if (kept && hero && !hero.played) this.#home = { ...this.#home, hero, heroWhy: kept.why };
+    this.#rows = this.#home.rows;
+    this.#home = { ...this.#home, rows: this.#rows.map((r) => ('cards' in r ? along(r, this.#whole(r.id)?.cards.length) : r)) };
+    this.#mine = mineOf(this.#view).map((r) => ('cards' in r ? along(r) : r));
     for (const f of this.#listeners) f();
+  }
+  #whole(id: string): TitleRow | undefined {
+    if (!this.#view) return undefined;
+    const mine = id === 'mine' || id === 'queue';
+    return wholeOf(this.#view, mine ? mineOf(this.#view) : this.#rows, id, this.#parts);
   }
   /** Everything as it is now. Asked for while that is being done, it is done once more after. */
   refresh(): Promise<void> {
@@ -132,6 +213,10 @@ export class Viewer {
   }
 
   home = (): HomeView => this.#home;
+  mine = (): readonly HomeRow[] => this.#mine;
+  /** Everything in a row of Home or of My list. */
+  row = (id: string): TitleRow | undefined => this.#whole(id);
+  titles = (): Card[] => this.#library.titles().filter((c) => !c.hidden);
   subscribe = (changed: () => void): (() => void) => {
     this.#listeners.add(changed);
     return () => this.#listeners.delete(changed);
@@ -141,12 +226,16 @@ export class Viewer {
   listItems = (id: string): Promise<Card[]> => this.#library.listItems(id);
   /** What Continue watching has for a show. */
   nextOf = (seriesId: string): Card | undefined => this.#view?.next.find((c) => c.seriesId === seriesId);
-  details = (id: string): Promise<Details> => this.#library.details(id);
+  details = async (id: string): Promise<Details> => {
+    const details = await this.#library.details(id);
+    this.#people.set(id, details.people.map((p) => p.name));
+    return details;
+  };
 
   /** More like this from the JellyMind server, or else from the genres. */
   async alike(card: Card): Promise<Row> {
     try {
-      const found = await this.#ask<{ id: string }[]>('GET', `similar?${new URLSearchParams({ id: card.id, limit: String(ALIKE) })}`);
+      const found = await this.#index.similar(card.id, ALIKE);
       const cards = [...(await this.#library.cards(found.map((f) => f.id))).values()];
       if (cards.length) return { id: 'related', title: 'More like this', shape: 'poster', cards };
     } catch {
@@ -155,9 +244,61 @@ export class Viewer {
     return { id: 'related', title: 'In the same genres', shape: 'poster', cards: related(this.#library.titles(), card, 6) };
   }
 
-  /** A title to be played. For a show, the episode that is next. */
-  async film(id: string, fromStart: boolean): Promise<Film> {
-    const similar = async (about: string) => (await this.#ask<{ id: string }[]>('GET', `similar?${new URLSearchParams({ id: about, limit: '40' })}`)).map((f) => f.id);
+  /** What a search asks, and where. */
+  readonly seeker: Seeker = {
+    here: (text) => this.#here(text),
+    able: () => this.#index.check(),
+    ask: (text, signal) => ask(this.#index.during(signal), this.#library, text),
+    think: (text, signal) => think(this.#index.during(signal), this.#library, text),
+  };
+  /** By name, genre and description, and by the people of what was looked at. Asks nobody. */
+  #here(text: string): Match[] {
+    const titles = this.titles();
+    const found = search(titles, text).map((card): Match => ({ card }));
+    const name = plain(text).trim();
+    if (name.length < 3) return found;
+    const already = new Set(found.map((m) => m.card.id));
+    return [...found, ...titles.flatMap((card): Match[] => {
+      const person = already.has(card.id) ? undefined : this.#people.get(card.id)?.find((p) => plain(p).includes(name));
+      return person ? [{ card, why: `With ${person}` }] : [];
+    })];
+  }
+
+  channels = (): Promise<ChannelCard[]> => this.#channels.list();
+  channel = (id: string, entries: number): Promise<ChannelPage | undefined> => this.#channels.page(id, entries);
+  findChannels = (text: string): Promise<ChannelSearch> => this.#channels.search(text);
+  /** A channel that starts from one title and fills itself with what is like it. Answers its id. The one there is already is not made twice. */
+  async startChannel({ id, title }: Card): Promise<string> {
+    const same = this.#data.channels.all().find((c) => c.alike && c.items?.length === 1 && c.items[0] === id && !c.unwatched);
+    return same?.id ?? this.#channels.save({ title: title.slice(0, 100), seed: newSeed(), items: [id], alike: true });
+  }
+  /** What a film on a channel does besides: the channel moves on with it. A place that is lost is no reason to stop a film. */
+  #onAir(on: OnAir, itemId: string, duration: number): { channel: NonNullable<Film['channel']>; note(position: number, moment: Moment): void; over(): void } {
+    const told = new Set<Moment>();
+    let lost: unknown;
+    const noted = (work: Promise<void>) => void work.catch((e: unknown) => (lost = e));
+    return {
+      note: (position, moment) => {
+        // Telling Jellyfin may take a second try. The channel is told once.
+        if (moment === 'tick' || told.has(moment)) return;
+        told.add(moment);
+        if (moment === 'start') noted(this.#channels.started(on, itemId));
+        else if (settle(position, duration).played) noted(this.#channels.finished(on.id, itemId));
+      },
+      over: () => {
+        if (lost) this.tell('The place on this channel could not be kept');
+        lost = undefined;
+      },
+      channel: {
+        title: on.title,
+        follows: async () => entriesAfter((await this.#channels.page(on.id, AHEAD))?.lineup ?? [], { id: itemId, round: on.round }).map((card) => ({ card, on: { ...on, round: card.round } })),
+      },
+    };
+  }
+
+  /** A title to be played. For a show, the episode that is next. With `on` it is what a channel plays. */
+  async film(id: string, fromStart: boolean, on?: OnAir): Promise<Film> {
+    const similar = async (about: string) => (await this.#index.similar(about, 40)).map((f) => f.id);
     let playing = id;
     if (this.card(id)?.type === 'Series') {
       const { next } = showOf((await this.details(id)).episodes, this.nextOf(id));
@@ -165,11 +306,16 @@ export class Viewer {
       playing = next.id;
     }
     const film = await openFilm(this.#client, this.#library, playing, { similar, fromStart });
+    const air = on && this.#onAir(on, playing, film.duration);
     return {
       ...film,
+      ...(air ? { channel: air.channel } : {}),
       record: async (position, moment, plan) => {
+        air?.note(position, moment);
         await film.record(position, moment, plan);
-        if (moment === 'stop') this.#later();
+        if (moment !== 'stop') return;
+        air?.over();
+        this.#later();
       },
     };
   }
@@ -196,6 +342,7 @@ export class Viewer {
 
   close(): void {
     this.#closed = true;
+    this.#ended.abort();
     this.#listeners.clear();
     this.#data.close();
   }

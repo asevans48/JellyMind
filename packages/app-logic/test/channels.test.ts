@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALIKE, boundaryOf, channelTitles, closest, episodesFrom, finishedAt, fitting, FLOORS, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
+import { ALIKE, boundaryOf, channelTitles, closest, entriesAfter, episodesFrom, finishedAt, fitting, FLOORS, guideCells, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
 
 interface Turn { card: Card; episodes: Card[] }
 
@@ -318,6 +318,19 @@ describe('the times in the guide', () => {
   });
   it('began earlier for one that is half-watched, and count only what is left of a later one', () => {
     expect(minutes([card('a', { duration: 3600, position: 1200 }), card('b', { duration: 3600, position: 600 }), card('c', { duration: 60 })])).toEqual([[-20, 40], [40, 90], [90, 91]]);
+  });
+  it('stand with the name of what is on, and with how far the viewer is in the first', () => {
+    const [a, b] = guideCells([
+      card('e', { type: 'Episode', seriesTitle: 'The Show', season: 1, episode: 2, duration: 3600, position: 1200 }), card('m', { year: 1999, genres: ['Drama', 'War'], duration: 3600, position: 600 }),
+    ], NOW);
+    expect(a).toMatchObject({ name: 'The Show', more: 'S1 E2 · e', part: { seen: '20 min', left: '40 min' }, when: expect.stringContaining(' – ') });
+    expect(b).toMatchObject({ name: 'm', more: '1999 · Drama' });
+    expect(b).not.toHaveProperty('part');
+  });
+  it('go on after an entry, by its time round, and from the start once that is behind', () => {
+    const line = [{ id: 'a', round: 0 }, { id: 'b', round: 0 }, { id: 'a', round: 1 }, { id: 'b', round: 1 }];
+    expect(entriesAfter(line, { id: 'a', round: 1 })).toEqual([{ id: 'b', round: 1 }]);
+    expect(entriesAfter(line.slice(1), { id: 'a', round: 0 })).toEqual(line.slice(1));
   });
 });
 

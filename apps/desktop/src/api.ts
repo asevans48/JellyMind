@@ -1,7 +1,7 @@
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Agent, Desk } from '@jellymind/agents/types';
-import type { Card, Channel, ChannelDraft, Cue, Entry, HomeParts, Library } from '@jellymind/app-logic';
-import type { Details, Person } from '@jellymind/viewer';
+import type { Card, ChannelDraft, Cue, HomeParts, Library } from '@jellymind/app-logic';
+import type { Answer, ChannelCard, ChannelPage, ChannelSearch, Details, OnChannel, Person } from '@jellymind/viewer';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
@@ -48,21 +48,6 @@ export interface Playback {
 }
 
 /** `why` is a short line for the viewer. */
-export interface Match { card: Card; why?: string }
-export interface SearchResult {
-  titles: Match[];
-  episodes: Match[];
-  /** False when only words were matched, because no embeddings model is ready. */
-  meaning: boolean;
-}
-/** What came of a prompt. */
-export interface Answer extends SearchResult {
-  plan: QueryPlan;
-  /** Nothing is left for the language model to work out, or there is none. */
-  sure: boolean;
-  /** Something to start, once the viewer presses Enter. */
-  start?: { card: Card; certain: boolean } | { list: string; title: string };
-}
 export interface IndexView {
   state: 'starting' | 'reading' | 'learning' | 'ready' | 'failed';
   items: number;
@@ -99,36 +84,6 @@ export interface AiServer {
 }
 /** Without a key, one already saved for the same address is used. */
 export type AiChoice = Pick<AiServer, 'url' | 'llm' | 'embeddings' | 'stt'> & { key?: string };
-
-export interface ChannelCard {
-  channel: Channel;
-  /** Movies and shows on it. */
-  count: number;
-  art: string[];
-  /** Made from what the viewer is watching, and not kept. */
-  automatic?: boolean;
-  reason?: string;
-  /** The one watched last. */
-  current?: boolean;
-  /** For everyone on the JellyMind server. */
-  shared?: boolean;
-  /** Made by another viewer, who alone may change it, or an administrator. */
-  locked?: boolean;
-}
-/** Where an entry stands: which channel, and which time round. */
-export interface OnChannel { id: string; round: number }
-export interface ChannelPage extends ChannelCard {
-  /** What plays, one after another, from where the viewer is on it. */
-  lineup: Entry[];
-  /** Every movie and show on it. */
-  titles: { id: string; title: string }[];
-}
-export interface ChannelSearch {
-  /** Channels that fit, best first, with the titles on them that fit best, and the genres of their rules that were asked for. */
-  fits: { id: string; titles: string[]; genres: string[] }[];
-  /** The best titles of the library for the same words, to make a channel from. */
-  seeds: string[];
-}
 
 export interface Api {
   status(): Promise<Status>;

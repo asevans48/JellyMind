@@ -1,4 +1,4 @@
-import type { Card } from './types.ts';
+import type { Card, LaterItem } from './types.ts';
 
 export function runtime(seconds: number | undefined): string {
   if (!seconds) return '';
@@ -30,3 +30,12 @@ export const episodeCode = (c: Card): string =>
 export const left = (c: Card): number => Math.max(0, (c.duration ?? 0) - c.position);
 export const progress = (c: Card): number => (c.duration && c.position ? Math.min(1, c.position / c.duration) : 0);
 export const facts = (...parts: (string | number | undefined | false)[]): string => parts.filter(Boolean).join(' · ');
+
+/** The time of day, as this device writes it. */
+export const timeOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+/** From when to when something is on. */
+export const span = (start: number, end: number): string => `${timeOf(start)} – ${timeOf(end)}`;
+/** What is said of a title in the Watch later queue. */
+export const laterLine = ({ card, next, ids }: LaterItem): string =>
+  card.type === 'Series' ? facts(next && `Next: ${episodeCode(next)}`, next?.title, `${ids.length} ${ids.length === 1 ? 'episode' : 'episodes'} left`)
+    : card.type === 'Episode' ? facts(card.seriesTitle, episodeCode(card), runtime(card.duration)) : facts(card.year, runtime(card.duration), card.genres[0]);

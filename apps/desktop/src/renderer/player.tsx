@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { clock, episodeCode, facts, readControl, related, runtime, type Card, type Cue } from '@jellymind/app-logic';
+import { clock, entriesAfter, episodeCode, facts, readControl, related, runtime, type Card, type Cue } from '@jellymind/app-logic';
 import type { Playback, Track } from '../api.ts';
 import { api, message } from './bridge.ts';
 import { Art, IconButton, Spark, TitleCard } from './cards.tsx';
@@ -127,9 +127,7 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
     const { channel } = asked.current;
     if (!channel) return;
     api.channel(channel.id, { entries: AHEAD }).then((c) => {
-      const all = c?.lineup ?? [];
-      const next = all.slice(all.findIndex((e) => e.id === p.itemId && e.round === channel.round) + 1).map(({ id, round }) => ({ id, round }));
-      more(asked.current, next);
+      more(asked.current, entriesAfter(c?.lineup ?? [], { id: p.itemId, round: channel.round }).map(({ id, round }) => ({ id, round })));
     }, () => {});
   }, [p.key, p.itemId, more]);
 

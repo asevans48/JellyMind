@@ -5,7 +5,8 @@ import { addressesOf } from '../src/logic/address.ts';
 import { Keep, type DeviceStorage } from '../src/logic/keep.ts';
 import { explain, Friendly } from '../src/logic/problems.ts';
 import { about, caption, lineOf, pageOf, playLabel, showOf } from '../src/logic/title.ts';
-import { homeOf } from '../src/logic/viewer.ts';
+import { alsoIn, whereTo, type Stood } from '../src/logic/places.ts';
+import { along, homeOf, mineOf, wholeOf, type TitleRow } from '../src/logic/viewer.ts';
 
 const card = (id: string, more: Partial<Card> = {}): Card => ({ id, type: 'Movie', title: id, genres: [], overview: '', favourite: false, played: false, position: 0, ...more });
 const episode = (season: number, number: number, more: Partial<Card> = {}) =>
@@ -119,5 +120,72 @@ describe('Home', () => {
     expect(homeOf(library(), Date.now(), parts).rows.find((r) => r.id === 'picks')).toMatchObject({ title: 'Top picks for you', reason: 'Based on what you watch and save', ai: true });
     expect(homeOf(library(), Date.now(), parts).heroWhy).toBe('Top pick for you');
     expect(homeOf(library({ titles: [] }), Date.now())).toMatchObject({ rows: [], hero: undefined });
+  });
+});
+
+describe('where the focus goes when the rows were read again', () => {
+  const first = { id: 'e1', seriesId: 'show' };
+  const stood: Stood = { row: 'next', at: 0, card: first, place: 0, also: [] };
+  const other = { id: 'x1', seriesId: 'other' };
+  it('is the same card, wherever it is by now', () => {
+    expect(whereTo([{ id: 'next', items: [other, first] }], stood)).toEqual({ row: 'next', card: 'e1' });
+    expect(whereTo([{ id: 'next', items: [other] }, { id: 'later', items: [first] }], stood)).toEqual({ row: 'later', card: 'e1' });
+  });
+  it('is the next episode of the show once this one is finished, and not the card beside it', () => {
+    expect(whereTo([{ id: 'next', items: [other, { id: 'e2', seriesId: 'show' }] }], stood)).toEqual({ row: 'next', card: 'e2' });
+    expect(whereTo([{ id: 'next', items: [other] }, { id: 'again', items: [{ id: 'show' }] }], stood)).toEqual({ row: 'again', card: 'show' });
+  });
+  it('stays in a row that it was taken off, though another has it as before', () => {
+    const rows = [{ id: 'mine', items: [first, other] }, { id: 'queue', items: [first, other] }];
+    expect(alsoIn(rows, 'queue', first)).toEqual(['mine']);
+    const queued: Stood = { ...stood, row: 'queue', at: 1, also: ['mine'] };
+    expect(whereTo([{ id: 'mine', items: [first, other] }, { id: 'queue', items: [other] }], queued)).toEqual({ row: 'queue', card: 'x1' });
+  });
+  it('is what stands in its place when it is gone, or else the nearest row', () => {
+    const film: Stood = { row: 'finish', at: 1, card: { id: 'film' }, place: 3, also: [] };
+    expect(whereTo([{ id: 'next', items: [other] }, { id: 'finish', items: [{ id: 'a' }, { id: 'b' }] }], film)).toEqual({ row: 'finish', card: 'b' });
+    expect(whereTo([{ id: 'next', items: [other] }, { id: 'new', items: [{ id: 'a' }, { id: 'b' }] }, { id: 'mine', items: [] }], film)).toEqual({ row: 'new', card: 'a' });
+    expect(whereTo([{ id: 'mine', items: [] }], film)).toBeUndefined();
+  });
+});
+
+describe('My list', () => {
+  const nothing: Library = { titles: [card('a')], finish: [], next: [], lists: [], later: [], playlistsAvailable: true, kept: 'server' };
+  const list = (kind: 'playlist' | 'collection', items: string[]) => ({ id: `${kind}${items.length}`, kind, title: kind, smart: false, items, art: [] });
+  it('says how to fill it while it is empty', () => {
+    const rows = mineOf(nothing);
+    expect(rows.map((r) => r.id)).toEqual(['mine', 'queue', 'playlists']);
+    for (const r of rows) expect(r).toHaveProperty('empty');
+  });
+  it('has what was saved, the queue in its order with what plays next, and the lists that hold something', () => {
+    const show = card('show', { type: 'Series', title: 'The Show' });
+    const rows = mineOf({
+      ...nothing, titles: [card('a', { favourite: true, played: true }), card('b', { favourite: true }), card('c'), card('d', { favourite: true, hidden: true })],
+      later: [{ card: show, next: episode(1, 2), ids: ['s1e2', 's1e3'] }, { card: card('a', { year: 1999 }), ids: ['a'] }],
+      lists: [list('playlist', ['a']), list('playlist', []), list('collection', ['a', 'b'])],
+    });
+    expect(rows).toMatchObject([
+      { id: 'mine', reason: '2 saved, 1 not watched yet', cards: [{ id: 'a' }, { id: 'b' }] },
+      { id: 'queue', opens: true, cards: [{ id: 'show' }, { id: 'a' }], lines: { show: 'Next: S1 E2 · s1e2 · 2 episodes left', a: '1999' } },
+      { id: 'playlists', lists: [{ id: 'playlist1' }] }, { id: 'collections', lists: [{ id: 'collection2' }] },
+    ]);
+  });
+});
+
+describe('See all', () => {
+  const many = Array.from({ length: 20 }, (_, i) => card(`t${i}`, { genres: ['Drama'], rating: i / 2, played: i === 19 }));
+  const row: TitleRow = { id: 'genre:Drama', title: 'Drama', shape: 'poster', cards: many.slice(0, 15) };
+  it('is there when a row has more than fits, and the row is cut', () => {
+    expect(along(row)).toMatchObject({ all: 15, cards: { length: 12 } });
+    expect(along({ ...row, cards: many.slice(0, 4) })).not.toHaveProperty('all');
+    expect(along({ ...row, cards: many.slice(0, 4) }, 20)).toMatchObject({ all: 20, cards: { length: 4 } });
+  });
+  it('shows all of a genre or a theme, and of others what the row has', () => {
+    const library = { titles: many } as Library;
+    expect(wholeOf(library, [row], 'genre:Drama')?.cards.map((c) => c.id).slice(0, 2)).toEqual(['t19', 't18']);
+    const parts: HomeParts = { picks: [], because: [], fit: {}, themes: [{ id: 'x', name: 'At sea', items: ['t3', 't4', 'gone'] }] };
+    expect(wholeOf(library, [], 'theme:x', parts)).toMatchObject({ title: 'At sea', cards: [{ id: 't3' }, { id: 't4' }] });
+    expect(wholeOf(library, [{ ...row, id: 'gems' }], 'gems')?.cards).toHaveLength(15);
+    expect(wholeOf(library, [row], 'gone')).toBeUndefined();
   });
 });

@@ -7,11 +7,9 @@ import type { QueryPlan } from '@jellymind/contracts';
 import { readPrompt, TitleIndex, type IndexItem, type PlanAnswer } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_USER, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
-import { ChannelStore, LibraryService, LocalLists } from '@jellymind/viewer';
+import { ChannelService, ChannelStore, LibraryService, LocalLists, type Mind } from '@jellymind/viewer';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { Mind } from '../src/main/ask.ts';
 import { namedIn } from '../src/main/channel-job.ts';
-import { ChannelService } from '../src/main/channels.ts';
 import { openDesk } from '../src/main/desk.ts';
 import { JsonFile } from '../src/main/store-file.ts';
 

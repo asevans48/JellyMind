@@ -4,18 +4,23 @@ import AsyncStorage from '@amazon-devices/react-native-async-storage__async-stor
 import { version } from '../package.json';
 import { Keep } from './logic/keep.ts';
 import { explain } from './logic/problems.ts';
+import type { OnAir } from './logic/film.ts';
 import type { Player } from './logic/player.ts';
 import { Session } from './logic/session.ts';
 import { pageOf } from './logic/title.ts';
 import type { Viewer } from './logic/viewer.ts';
 import { Account } from './views/account.tsx';
 import { Away, Connect, SignIn } from './views/connect.tsx';
-import { Home, type HomeHandle } from './views/home.tsx';
-import { ListPage } from './views/list.tsx';
-import { Menu } from './views/menu.tsx';
+import { Guide } from './views/channels.tsx';
+import { Home } from './views/home.tsx';
+import { ListPage, RowPage } from './views/list.tsx';
+import { Menu, type Place } from './views/menu.tsx';
+import { Mine } from './views/mine.tsx';
 import { PlayerScreen } from './views/player.tsx';
 import { DeskContext, Message, type Desk, type Page } from './views/parts.tsx';
 import { Screen } from './views/remote.tsx';
+import type { RowsHandle } from './views/rows.tsx';
+import { SearchPage } from './views/search.tsx';
 import { color, safe, type } from './views/theme.ts';
 import { Title } from './views/title.tsx';
 
@@ -48,13 +53,17 @@ function BackTo({ go }: { go(): void }) {
   return null;
 }
 
+const PLACES: readonly string[] = ['search', 'channels', 'mine', 'account'] satisfies Place[];
+/** The place in the menu that a page belongs to: the last one on the way to it. */
+const placeOf = (pages: readonly Page[]) => (pages.toReversed().find((p) => PLACES.includes(p.name))?.name ?? 'home') as Place;
+
 /** The pages of someone who is signed in. Those behind the one that is shown stay as they are, for the way back. */
 function Pages({ viewer }: { viewer: Viewer }) {
   const [pages, setPages] = useState<Page[]>([]);
-  const [playing, setPlaying] = useState<{ id: string; fromStart: boolean }>();
+  const [playing, setPlaying] = useState<{ id: string; fromStart: boolean; on?: OnAir | undefined }>();
   const player = useRef<Player>(undefined);
   const [toast, setToast] = useState('');
-  const home = useRef<HomeHandle>(null);
+  const home = useRef<RowsHandle>(null);
   useEffect(() => {
     if (!toast) return undefined;
     const timer = setTimeout(() => setToast(''), TOAST_MS);
@@ -79,27 +88,41 @@ function Pages({ viewer }: { viewer: Viewer }) {
     });
     return () => shown.remove();
   }, [viewer]);
+  useEffect(() => {
+    viewer.tell = setToast;
+  }, [viewer]);
   const go = useCallback((page: Page) => setPages((all) => [...all, page]), []);
   const desk = useMemo((): Desk => ({
-    viewer, go, play: (id, fromStart = false) => setPlaying({ id, fromStart }), open: (card) => go({ name: 'title', id: pageOf(card) }), say: setToast,
+    viewer, go, play: (id, fromStart = false, on = undefined) => setPlaying({ id, fromStart, on }), open: (card) => go({ name: 'title', id: pageOf(card) }), say: setToast,
     attempt: (work, done) => void work().then(() => setToast(done), (e: unknown) => setToast(explain(e))),
   }), [viewer, go]);
   const top = pages.at(-1);
-  const at = top?.name === 'account' ? 'account' : 'home';
+  const at = placeOf(pages);
+  const draw = (p: Page, shown: boolean) => {
+    switch (p.name) {
+      case 'title': return <Title id={p.id} />;
+      case 'list': return <ListPage id={p.id} />;
+      case 'row': return <RowPage id={p.id} />;
+      case 'channels': return <Guide at={p.id} shown={shown} />;
+      case 'search': return <SearchPage />;
+      case 'mine': return <Mine shown={shown} />;
+      case 'account': return <Account signOut={() => session.signOut()} />;
+    }
+  };
   return (
     <DeskContext.Provider value={desk}>
       <Screen shown={!top && !playing}><Home handle={home} shown={!top && !playing} /></Screen>
       {pages.map((p, i) => (
         <Screen key={`${i} ${p.name} ${'id' in p ? p.id : ''}`} shown={p === top && !playing}>
-          {p.name === 'title' ? <Title id={p.id} /> : p.name === 'list' ? <ListPage id={p.id} /> : <Account signOut={() => session.signOut()} />}
+          {draw(p, p === top && !playing)}
         </Screen>
       ))}
       {/* A new one for each place, or Left would lead to where the viewer was in it last. */}
       {!playing && <Menu key={at} at={at} go={(place) => {
         if (place === 'home' && !top) home.current?.start();
-        setPages(place === 'home' ? [] : [{ name: 'account' }]);
+        setPages(place === 'home' ? [] : [{ name: place }]);
       }} />}
-      {playing && <PlayerScreen id={playing.id} fromStart={playing.fromStart} handle={player} closed={() => setPlaying(undefined)} />}
+      {playing && <PlayerScreen {...playing} handle={player} closed={() => setPlaying(undefined)} />}
       {toast !== '' && <View pointerEvents="none" style={styles.toast}><Text accessibilityRole="alert" style={type.title}>{toast}</Text></View>}
     </DeskContext.Provider>
   );

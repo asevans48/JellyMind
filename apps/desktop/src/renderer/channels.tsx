@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { channelTitles, episodeCode, facetsOf, facts, filterCards, left, newSeed, progress, runtime, scheduleOf, search, sortCards, titleOf, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
-import type { ChannelCard, ChannelPage as Page, ChannelSearch } from '../api.ts';
+import { channelTitles, episodeCode, facetsOf, facts, filterCards, guideCells, newSeed, nothingOn, progress, runtime, scheduleOf, search, sortCards, span, timeOf, titleOf, whyFits, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
+import type { ChannelCard, ChannelPage as Page, ChannelSearch } from '@jellymind/viewer';
 import { api, message } from './bridge.ts';
 import { Bar, Collage, Grid, IconButton, Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
@@ -8,8 +8,6 @@ import { decadeLabel, EpisodeRow, FilterGroup, Heading, KINDS, Option, RangeGrou
 import { keptIn, useStore } from './store.tsx';
 
 const kindOf = (c: ChannelCard) => (c.automatic ? 'Made for you' : c.channel.rules ? 'From rules' : c.channel.alike ? 'Fills itself' : 'Only chosen titles');
-const at = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const span = (start: number, end: number) => `${at(start)} – ${at(end)}`;
 /** Plays a channel from one of its entries on. */
 function usePlay() {
   const { play } = useStore();
@@ -58,9 +56,6 @@ function useRoom() {
   return { ref, room };
 }
 
-const why = ({ titles, genres }: ChannelSearch['fits'][number]) =>
-  titles.length ? `Has ${titles.join(', ').replace(/, ([^,]*)$/, ' and $1')}` : genres.length ? `Plays ${genres.join(' and ')}` : 'Fits by its name';
-
 function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Page | undefined; now: number; room: number; fit: ChannelSearch['fits'][number] | undefined }) {
   const { go } = useStore();
   const start = usePlay();
@@ -74,25 +69,20 @@ function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Pag
         </button>
       </div>
       <div role="presentation" className="guide-line">
-        {fit && <p className="meta why" role="gridcell" aria-colspan={room}>{why(fit)}</p>}
+        {fit && <p className="meta why" role="gridcell" aria-colspan={room}>{whyFits(fit)}</p>}
         {!page && <p className="meta" role="gridcell">Loading…</p>}
         {page && !page.lineup.length && <p className="meta" role="gridcell">{nothingOn(page)}</p>}
-        {page && scheduleOf(page.lineup, now).slice(0, room).map(({ entry: e, start: from, end }, i) => {
-          const name = e.seriesTitle ?? e.title;
-          const more = e.type === 'Episode' ? facts(episodeCode(e), e.title) : facts(e.year, e.genres[0]);
-          const partly = i === 0 && e.position > 0;
-          return (
-            <div role="gridcell" key={`${e.round}-${e.id}`} className="guide-cell">
-              <button type="button" className={i ? 'block' : 'block on'} title={facts(name, more)} aria-label={`${i ? '' : 'On now: '}${facts(name, more)}, ${span(from, end)}${partly ? `, ${runtime(left(e))} left` : ''}`} onClick={() => start(page, i)}>
-                <span className="when">{span(from, end)}</span>
-                <strong>{name}</strong>
-                <span className="meta">{more}</span>
-                {i === 0 && <span className="meta foot"><span className="on-now">On now</span>{partly && `${runtime(e.position)} in · ${runtime(left(e))} left`}</span>}
-                {i === 0 && <Bar value={progress(e)} />}
-              </button>
-            </div>
-          );
-        })}
+        {page && guideCells(page.lineup, now).slice(0, room).map(({ entry: e, when, name, more, part }, i) => (
+          <div role="gridcell" key={`${e.round}-${e.id}`} className="guide-cell">
+            <button type="button" className={i ? 'block' : 'block on'} title={facts(name, more)} aria-label={`${i ? '' : 'On now: '}${facts(name, more)}, ${when}${part ? `, ${part.left} left` : ''}`} onClick={() => start(page, i)}>
+              <span className="when">{when}</span>
+              <strong>{name}</strong>
+              <span className="meta">{more}</span>
+              {i === 0 && <span className="meta foot"><span className="on-now">On now</span>{part && `${part.seen} in · ${part.left} left`}</span>}
+              {i === 0 && <Bar value={progress(e)} />}
+            </button>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -157,7 +147,7 @@ function Guide({ all }: { all: ChannelCard[] }) {
         <div role="row" className="guide-row times">
           <div role="columnheader" className="guide-name meta">Channel</div>
           <div role="presentation" className="guide-line" ref={ref}>
-            <span role="columnheader" className="guide-cell now">Now<span className="meta">{at(now)}</span></span>
+            <span role="columnheader" className="guide-cell now">Now<span className="meta">{timeOf(now)}</span></span>
             {room > 1 && <span role="columnheader" className="guide-cell">Next</span>}
             {room > 2 && <span role="columnheader" className="guide-cell rest" aria-colspan={room - 2}>Later</span>}
           </div>
@@ -231,14 +221,6 @@ export function wordsFor({ type, genres = [], anyGenre, decades = [], ratings = 
     ratings.length > 0 && `Rating ${ratings.map(ratingLabel).join(' or ')}`, runtimes.map(runtimeLabel).join(' or '),
   );
 }
-function nothingOn({ count, channel }: Page): string {
-  if (count && channel.unwatched) return 'You have watched everything on this channel.';
-  if (!count && channel.without?.length && !channel.unwatched) return 'Nothing is left on this channel. Titles you took off can be put back under Edit.';
-  if (count) return 'There are no regular episodes to play on this channel yet.';
-  if (!channel.rules) return 'The titles on this channel are not in your library any more.';
-  return channel.unwatched ? 'No titles you have not watched match these rules.' : 'No titles match these rules.';
-}
-
 /** The first few by name. */
 function startsFrom(items: readonly string[], titles: readonly Card[]): string {
   const names = titles.flatMap((c) => (items.includes(c.id) ? [c.title] : []));

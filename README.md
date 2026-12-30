@@ -124,6 +124,17 @@ stick were not, as none was at hand: they are from [Amazon's](https://developer.
 5. **In the app**, type the address of the JellyMind server, not Jellyfin's: that of the PC it runs on, with port 8765 unless you changed it, such as
    `192.168.1.10:8765`. Then sign in with the code, or with your Jellyfin name and password. It starts in read-only mode, like the other apps.
 
+**In the menu on the left**, besides Home:
+
+- **Search.** Select opens the keyboard, whose microphone button also takes speech. The page says which kind of search it was: while the JellyMind
+  server is away, only titles, genres and descriptions are searched.
+- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, choose "Start a channel
+  from this" on the page of a movie or show. Changing and deleting channels is done on the computer.
+- **My list.** What you saved, your Watch later queue in its order, and your playlists and collections. To take something off, open it and press the same
+  button again. Jellyfin does not let a signed-in app list its playlists, so of those only the ones made in JellyMind are here.
+
+A longer row on Home ends in "See all". On a wide card there, Select plays it and the menu button opens its page.
+
 **If something fails**, run this, do it again on the stick, and stop with Ctrl+C:
 
 ```sh
@@ -167,7 +178,7 @@ The Fire TV app has its own dependencies and lock file, and needs [Amazon's Vega
 ```sh
 npx -y pnpm@12.31.0 install --frozen-lockfile --dir apps/vega
 node apps/vega/typecheck.ts     # its types; `pnpm check` covers its lint and unit tests
-node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega. Needs ffmpeg; about 6 minutes
+node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega. Needs ffmpeg; about 10 minutes. With "--only pages": just search, channels and My list
 ```
 
 How many viewers the server can take:

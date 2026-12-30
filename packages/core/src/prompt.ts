@@ -1,5 +1,5 @@
 import { isBusy, type Asks } from '@jellymind/ai';
-import { GENRE_WORDS, readControl } from '@jellymind/app-logic';
+import { GENRE_WORDS, readControl, type Reading } from '@jellymind/app-logic';
 import { EMPTY_PLAN, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
 import type { TitleIndex } from './text.ts';
 import { plain } from './text.ts';
@@ -12,11 +12,6 @@ export interface Vocabulary {
   /** The viewer's collections and playlists. */
   lists: readonly string[];
   titles: TitleIndex;
-}
-export interface Reading {
-  plan: QueryPlan;
-  /** Nothing is left for a language model to work out. */
-  sure: boolean;
 }
 
 const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an': 1, 'a': 1, thirty: 30, forty: 40, 'forty five': 45, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, 'a hundred': 100, 'one hundred': 100 };
@@ -138,25 +133,6 @@ function readCommand(said: string, { titles, lists }: Vocabulary): Reading | und
     if (known(m[1])) return intent('play', m[1]);
   }
   return readControl(said) ? intent('control', null) : undefined;
-}
-
-/** A follow-up such as "only the ones under two hours" adds to what was asked before. */
-export function refine(before: QueryPlan, more: QueryPlan): QueryPlan {
-  const [a, b] = [before.filters, more.filters];
-  return {
-    ...before,
-    intent: before.intent === 'similar_to' ? 'similar_to' : 'search',
-    semanticQuery: [before.semanticQuery, more.semanticQuery].filter(Boolean).join(', ') || null,
-    lexicalQuery: before.lexicalQuery ?? more.lexicalQuery,
-    sort: more.sort === 'relevance' ? before.sort : more.sort,
-    filters: {
-      types: b.types.length ? b.types : a.types,
-      genres: [...new Set([...a.genres, ...b.genres])], people: [...new Set([...a.people, ...b.people])],
-      yearFrom: b.yearFrom ?? (b.yearTo ? null : a.yearFrom), yearTo: b.yearTo ?? (b.yearFrom ? null : a.yearTo),
-      maxRuntimeMinutes: b.maxRuntimeMinutes ?? a.maxRuntimeMinutes, minRating: b.minRating ?? a.minRating,
-      unwatchedOnly: a.unwatchedOnly || b.unwatchedOnly, savedOnly: a.savedOnly || b.savedOnly, list: b.list ?? a.list,
-    },
-  };
 }
 
 const system = (v: Vocabulary, now: Date) => `Turn a request to a home movie and TV app into a query plan.

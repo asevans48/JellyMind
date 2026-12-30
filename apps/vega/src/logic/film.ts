@@ -1,6 +1,6 @@
 import type { Card } from '@jellymind/app-logic';
 import { FIRE_TV, type JellyfinClient, type PlaybackPlan } from '@jellymind/jellyfin';
-import { afterTitle, toPlay, trackLabel, type LibraryService, type ToPlay } from '@jellymind/viewer';
+import { afterTitle, toPlay, trackLabel, type LibraryService, type OnChannel, type ToPlay } from '@jellymind/viewer';
 
 /** One that can be chosen. `index` is what Jellyfin calls it. */
 export interface Track { index: number; label: string }
@@ -8,6 +8,10 @@ export interface Track { index: number; label: string }
 export interface Choice { sound?: number | undefined; subtitle: number | null }
 export type Moment = 'start' | 'tick' | 'stop';
 
+/** What a channel plays, by its place on it, and the name of the channel. */
+export interface OnAir extends OnChannel { title: string }
+/** What comes after a title on a channel. */
+export interface Following { card: Card; on: OnAir }
 /** Everything the player needs to know and do about one title. Whoever draws the video sees only the plan. */
 export interface Film extends Pick<ToPlay, 'itemId' | 'title' | 'subtitle' | 'duration' | 'startAt' | 'intro' | 'creditsAt' | 'next'> {
   sounds: Track[];
@@ -20,6 +24,12 @@ export interface Film extends Pick<ToPlay, 'itemId' | 'title' | 'subtitle' | 'du
   record(position: number, moment: Moment, plan: PlaybackPlan): Promise<void>;
   /** What to suggest when no episode follows. */
   after(): Promise<Card | undefined>;
+  /** Only while a channel plays. */
+  channel?: {
+    title: string;
+    /** What it plays next. True once this title has begun, and again once it is over. */
+    follows(): Promise<Following[]>;
+  };
 }
 
 export interface FilmOptions {

@@ -11,3 +11,4 @@ export * from './listening.ts';
 export * from './audience.ts';
 export * from './channels.ts';
 export * from './wish.ts';
+export * from './reading.ts';

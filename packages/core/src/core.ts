@@ -1,9 +1,10 @@
 import { AiError, BUILT_IN_MODELS, embedQuery, Gate, isBusy, refused, type AiProvider, type Asks, type Embedder, type Hearing, type Kind, type QueueStatus, type Resource } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
+import type { Found, PlanAnswer, Reading, SearchAnswer, Why } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import { keyOf, matchGenres, withMatched, type Matched } from './genres.ts';
 import { correct } from './hearing.ts';
-import { planPrompt, readPrompt, type Reading, type Vocabulary } from './prompt.ts';
+import { planPrompt, readPrompt, type Vocabulary } from './prompt.ts';
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
 import { TitleIndex, toStored } from './text.ts';
 import { findThemes, nameTheme, type Theme, type ThemeState } from './themes.ts';
@@ -42,21 +43,6 @@ export interface IndexStatus {
   sorted?: { done: number; total: number } | undefined;
   /** The queue in front of each model in use. */
   queues?: QueueStatus[];
-}
-
-/** Why a title was found, strongest first. */
-export type Why = 'title' | 'person' | 'words' | 'meaning';
-export interface Found { id: string; score: number; why: Why[]; person?: string }
-export interface SearchAnswer {
-  titles: Found[];
-  episodes: Found[];
-  /** False while no embedder has covered the library, or none answered. */
-  meaning: boolean;
-}
-
-export interface PlanAnswer extends SearchAnswer {
-  /** The title the plan names, and how sure the match is. */
-  reference?: { id: string; score: number } | undefined;
 }
 
 /**

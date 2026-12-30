@@ -1,8 +1,10 @@
 import type { Card } from '@jellymind/app-logic';
 import type { PlaybackPlan } from '@jellymind/jellyfin';
-import type { Choice, Film, Track } from './film.ts';
+import type { Choice, Film, Following, OnAir, Track } from './film.ts';
 import { explain, hopeless } from './problems.ts';
 
+/** Opens a title: from where it was left or from its start, and on a channel or by itself. */
+export type Open = (id: string, fromStart: boolean, on?: OnAir) => Promise<Film>;
 /** The video on the screen. */
 export interface Showing {
   play(): void;
@@ -47,6 +49,8 @@ export interface PlayerState {
   next?: Card | undefined;
   /** It was chosen because it is like this one, and does not simply follow it. */
   alike: boolean;
+  /** The channel that plays, by its name. */
+  channel?: string | undefined;
   /** Until the next one starts. Undefined when the viewer said not to. */
   seconds?: number | undefined;
 }
@@ -79,13 +83,15 @@ const within = (work: Promise<unknown>, ms: number) => new Promise<void>((done) 
  * order of leaving is always the same: the player stops, then Jellyfin is told to stop converting, then the place is kept.
  */
 export class Player {
-  readonly #open: (id: string, fromStart: boolean) => Promise<Film>;
+  readonly #open: Open;
   readonly #show: Show;
   readonly #listeners = new Set<() => void>();
   #state: PlayerState = {
     phase: 'opening', title: '', subtitle: '', duration: 0, at: 0, paused: false, waiting: true, controls: false, spot: 'bar', buttons: [], problem: '', mayRetry: false, alike: false,
   };
   #film: Film | undefined;
+  /** What the channel plays after this. More than one, for when it cannot be asked again. */
+  #ahead: Following[] = [];
   #choice: Choice = { subtitle: null };
   #plan: PlaybackPlan | undefined;
   /** The last one there was, for telling where the viewer stopped while another is on its way. */
@@ -116,7 +122,7 @@ export class Player {
   #telling = new Set<Promise<void>>();
   #retry: () => void = () => {};
 
-  constructor(open: (id: string, fromStart: boolean) => Promise<Film>, show: Show) {
+  constructor(open: Open, show: Show) {
     this.#open = open;
     this.#show = show;
   }
@@ -133,22 +139,38 @@ export class Player {
     return this.#state.phase === 'closed';
   }
 
-  /** Opens a title and plays it. */
-  async start(id: string, fromStart = false): Promise<void> {
+  /** What comes after this, as far as that is known. */
+  get #following(): Card | undefined {
+    return this.#film?.channel ? this.#ahead[0]?.card : this.#film?.next;
+  }
+  #buttons(film: Film): PlayerState['buttons'] {
+    return [...(film.sounds.length > 1 || film.subtitles.length ? ['tracks' as const] : []), ...(this.#following ? ['next' as const] : [])];
+  }
+  /** Asked for with every title of a channel, once that has begun: what was passed over changes what follows. */
+  async #lookAhead(film: Film): Promise<void> {
+    // Without an answer, what was known before still holds.
+    const found = await film.channel?.follows().catch(() => undefined);
+    // One that is counting down to its start stays the one that starts.
+    if (!found || film !== this.#film || this.#closed || (this.#state.phase === 'ended' && this.#state.next)) return;
+    this.#ahead = found;
+    if (this.#state.phase !== 'ended') this.#set({ buttons: this.#buttons(film) });
+  }
+
+  /** Opens a title and plays it. With `on` it is what a channel plays now, and the channel goes on from there. */
+  async start(id: string, fromStart = false, on?: OnAir): Promise<void> {
     if (this.#closed) return;
     const turn = ++this.#turn;
     this.#choice = { subtitle: null };
     this.#film = undefined;
     this.#set({ phase: 'opening', waiting: true, paused: false, controls: false, spot: 'bar', menu: undefined, offer: undefined, next: undefined, seconds: undefined, problem: '' });
     try {
-      const film = await this.#open(id, fromStart);
+      const film = await this.#open(id, fromStart, on);
       if (turn !== this.#turn) return;
       this.#film = film;
-      const buttons: PlayerState['buttons'] = [...(film.sounds.length > 1 || film.subtitles.length ? ['tracks' as const] : []), ...(film.next ? ['next' as const] : [])];
-      this.#set({ title: film.title, subtitle: film.subtitle, duration: film.duration, at: film.startAt, buttons });
+      this.#set({ title: film.title, subtitle: film.subtitle, duration: film.duration, at: film.startAt, buttons: this.#buttons(film), channel: film.channel?.title });
       await this.#load(film.startAt);
     } catch (e) {
-      if (turn === this.#turn) this.#fail(explain(e), !hopeless(e), () => void this.start(id, fromStart));
+      if (turn === this.#turn) this.#fail(explain(e), !hopeless(e), () => void this.start(id, fromStart, on));
     }
   }
 
@@ -226,6 +248,7 @@ export class Player {
         this.#begun = true;
         this.#reported = now;
         this.#record('start');
+        if (this.#film) void this.#lookAhead(this.#film);
       } else if (now - this.#reported >= REPORT_MS) {
         this.#reported = now;
         this.#record('tick');
@@ -245,7 +268,7 @@ export class Player {
   #offer(): void {
     const [film, { at, spot, duration, offer }] = [this.#film, this.#state];
     if (!film) return;
-    const now = film.intro && at >= film.intro.start && at < film.intro.end - 1 ? 'intro' : film.next && at >= (film.creditsAt ?? duration - 30) ? 'next' : undefined;
+    const now = film.intro && at >= film.intro.start && at < film.intro.end - 1 ? 'intro' : this.#following && at >= (film.creditsAt ?? duration - 30) ? 'next' : undefined;
     if (now === offer) return;
     this.#set({ offer: now, spot: now && spot === 'bar' ? 'skip' : !now && spot === 'skip' ? 'bar' : spot });
   }
@@ -312,10 +335,12 @@ export class Player {
     const film = this.#film;
     if (!film || this.#state.phase === 'ended') return;
     clearTimeout(this.#hide);
-    this.#set({ phase: 'ended', at: film.duration, controls: false, menu: undefined, offer: undefined, waiting: false, spot: 'yes', next: film.next, alike: !film.next, seconds: undefined });
+    this.#set({ phase: 'ended', at: film.duration, controls: false, menu: undefined, offer: undefined, waiting: false, spot: 'yes', next: this.#following, alike: !film.channel && !film.next, seconds: undefined });
     await this.#leave();
     const turn = this.#turn;
-    const next = film.next ?? (await film.after().catch(() => undefined));
+    // A channel that could not say what follows may be able to now.
+    if (film.channel && !this.#following) await this.#lookAhead(film);
+    const next = this.#following ?? (film.channel ? undefined : await film.after().catch(() => undefined));
     if (turn !== this.#turn || this.#closed) return;
     if (!next) return this.close();
     this.#set({ next, seconds: COUNTDOWN });
@@ -332,9 +357,11 @@ export class Player {
   }
   #goOn(): void {
     clearTimeout(this.#count);
-    const next = this.#state.next ?? this.#film?.next;
+    const next = this.#state.next ?? this.#following;
     if (!next) return;
-    void this.#leave().then(() => this.start(next.id));
+    const on = this.#film?.channel && this.#ahead[0]?.on;
+    if (on) this.#ahead = this.#ahead.slice(1);
+    void this.#leave().then(() => this.start(next.id, false, on));
   }
 
   #wake(): void {

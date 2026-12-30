@@ -1,6 +1,5 @@
-import type { QueryPlan } from '@jellymind/contracts';
-import type { Found, Home, IndexStatus, PlanAnswer, Reading } from '@jellymind/core';
-import { askAs, type Ask } from '@jellymind/viewer';
+import type { Home, IndexStatus } from '@jellymind/core';
+import { askAs, RemoteIndex, type Ask } from '@jellymind/viewer';
 import type { IndexView } from '../api.ts';
 import { viewOf, type Index, type Phase } from './core-host.ts';
 
@@ -13,23 +12,23 @@ export class RemoteCore implements Index {
   readonly #changed: ((view: IndexView) => void) | undefined;
   readonly #closed = new AbortController();
   readonly #ask: Ask;
-  #status: IndexStatus | undefined;
+  readonly #index: RemoteIndex<IndexStatus>;
   #phase: Phase = 'starting';
   #problem: string | undefined;
   #timer: NodeJS.Timeout | undefined;
-  #thinking = new AbortController();
 
   /** Without `changed` it only answers `check`, and says nothing by itself. */
   constructor(url: string, who: { token: string; userId: string }, changed?: (view: IndexView) => void) {
     this.#url = url;
     this.#ask = askAs(url, who, this.#closed.signal);
+    this.#index = new RemoteIndex(this.#ask);
     this.#changed = changed;
     if (changed) void this.#watch();
   }
 
   /** Tries once. Tells whether the server can be used. */
   async check(): Promise<void> {
-    this.#status = await this.#ask<IndexStatus>('GET', 'status');
+    await this.#index.check();
   }
   async #watch(): Promise<void> {
     try {
@@ -47,25 +46,21 @@ export class RemoteCore implements Index {
   }
 
   view(): IndexView {
-    return { ...viewOf(this.#phase, this.#status), server: new URL(this.#url).host, ...(this.#problem ? { problem: this.#problem } : {}) };
+    return { ...viewOf(this.#phase, this.#index.state), server: new URL(this.#url).host, ...(this.#problem ? { problem: this.#problem } : {}) };
   }
   get thinks(): boolean {
-    return this.#status?.llm ?? false;
+    return this.#index.thinks;
   }
   /** The server follows Jellyfin by itself. */
   async sync(): Promise<void> {}
-  read = (text: string, lists: string[]): Promise<Reading> => this.#ask('POST', 'read', { text, lists });
+  read: Index['read'] = (text, lists) => this.#index.read(text, lists);
   hear = (pcm: Uint8Array): Promise<string> => this.#ask('POST', 'hear', pcm, undefined, 60_000);
-  plan = (text: string, lists: string[]): Promise<QueryPlan | undefined> => {
-    this.#thinking.abort();
-    this.#thinking = new AbortController();
-    return this.#ask('POST', 'plan', { text, lists }, this.#thinking.signal, 60_000);
-  };
-  find = (plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer> => this.#ask('POST', 'find', { plan, ...options });
+  plan: Index['plan'] = (text, lists) => this.#index.plan(text, lists);
+  find: Index['find'] = (plan, options) => this.#index.find(plan, options);
   home: Index['home'] = (taste): Promise<Home | undefined> => this.#ask('POST', 'home', taste);
-  similar = (id: string, limit: number): Promise<Found[]> => this.#ask('GET', `similar?${new URLSearchParams({ id, limit: String(limit) })}`);
-  standouts: Index['standouts'] = (id, atLeast) => this.#ask('GET', `standouts?${new URLSearchParams({ id, atLeast: String(atLeast) })}`);
-  genres = (): Promise<Record<string, string[]>> => this.#ask('GET', 'genres');
+  similar: Index['similar'] = (id, limit) => this.#index.similar(id, limit);
+  standouts: Index['standouts'] = (id, atLeast) => this.#index.standouts(id, atLeast);
+  genres: Index['genres'] = () => this.#index.genres();
   async close(): Promise<void> {
     clearTimeout(this.#timer);
     this.#closed.abort();

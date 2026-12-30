@@ -10,15 +10,13 @@ import { channelSchema, ChannelIdSchema, loadConfig, QueryPlanSchema, type AppCo
 import { JellyfinClient, JellyfinError } from '@jellymind/jellyfin';
 import { z } from 'zod';
 import { OpenAiCompatibleProvider } from '@jellymind/ai';
-import type { AiChoice, AiServer, Api, IndexView, OnChannel, Status } from '../api.ts';
-import { ask, think, titlesFor } from './ask.ts';
-import { ChannelService } from './channels.ts';
+import type { AiChoice, AiServer, Api, IndexView, Status } from '../api.ts';
 import { openDesk } from './desk.ts';
 import { JsonFile } from './store-file.ts';
 import { CoreHost, type Index } from './core-host.ts';
 import { Follower } from './follow.ts';
 import { fingerprint, indexPages } from '@jellymind/sync';
-import { afterTitle, jellyfinBehind, keepAs, LibraryService, onDevice, ServerData, type Copy } from '@jellymind/viewer';
+import { afterTitle, ask, ChannelService, jellyfinBehind, keepAs, LibraryService, onDevice, ServerData, think, titlesFor, type Copy, type OnChannel } from '@jellymind/viewer';
 import { MediaServer } from './media.ts';
 import { openPlayback } from './playback.ts';
 import { RemoteCore } from './remote-core.ts';

@@ -1,9 +1,39 @@
 import {
   channelTitles, closest, finishedAt, fitting, FLOORS, hashOf, historyOf, hitsByWord, likeness, LINEUP, lineupOf, startedAt, tasteOf, titleOf,
-  type Card, type Channel, type ChannelDraft, type Hit, type Library, type Lineup,
+  type Card, type Channel, type ChannelDraft, type Entry, type Hit, type Library, type Lineup,
 } from '@jellymind/app-logic';
-import type { ChannelCard, ChannelPage, ChannelSearch, OnChannel } from '../api.ts';
-import { watchedLast, type Channels, type LibraryService } from '@jellymind/viewer';
+import type { LibraryService } from './library.ts';
+import { watchedLast, type Channels } from './viewer-data.ts';
+
+export interface ChannelCard {
+  channel: Channel;
+  /** Movies and shows on it. */
+  count: number;
+  art: string[];
+  /** Made from what the viewer is watching, and not kept. */
+  automatic?: boolean;
+  reason?: string;
+  /** The one watched last. */
+  current?: boolean;
+  /** For everyone on the JellyMind server. */
+  shared?: boolean;
+  /** Made by another viewer, who alone may change it, or an administrator. */
+  locked?: boolean;
+}
+/** Where an entry stands: which channel, and which time round. */
+export interface OnChannel { id: string; round: number }
+export interface ChannelPage extends ChannelCard {
+  /** What plays, one after another, from where the viewer is on it. */
+  lineup: Entry[];
+  /** Every movie and show on it. */
+  titles: { id: string; title: string }[];
+}
+export interface ChannelSearch {
+  /** Channels that fit, best first, with the titles on them that fit best, and the genres of their rules that were asked for. */
+  fits: { id: string; titles: string[]; genres: string[] }[];
+  /** The best titles of the library for the same words, to make a channel from. */
+  seeds: string[];
+}
 
 const NOW = 'now';
 const LIKE = 'like:';

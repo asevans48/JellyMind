@@ -1,5 +1,6 @@
 import { audienceOf } from './audience.ts';
 import { filterCards, search, sortCards, type Filters } from './library.ts';
+import { episodeCode, facts, left, runtime, span } from './format.ts';
 import type { Card } from './types.ts';
 
 /** What a rule channel plays. Without a type it is movies and shows. */
@@ -100,9 +101,9 @@ export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<C
       const card = byId.get(id);
       return card !== undefined && !card.hidden && !off.has(id) && inside(card);
     };
-    let left = [...on].map((id) => (alike.get(id) ?? []).filter(may));
-    while (left.length && on.size < size) {
-      left = left.flatMap((list) => {
+    let waiting = [...on].map((id) => (alike.get(id) ?? []).filter(may));
+    while (waiting.length && on.size < size) {
+      waiting = waiting.flatMap((list) => {
         const at = list.findIndex((id) => !on.has(id));
         if (at < 0) return [];
         if (on.size < size) on.add(list[at] as string);
@@ -361,3 +362,37 @@ export function fitting(channels: readonly { channel: Channel; on: readonly stri
     return score >= FITS ? [{ id: channel.id, score, titles: (sound ? mine : []).slice(0, 3).map((h) => h.id), genres: ruled }] : [];
   }).toSorted((a, b) => b.score - a.score);
 }
+
+/** Why a channel was found: the titles on it that fit, or the genres it plays. */
+export const whyFits = ({ titles, genres }: { titles: readonly string[]; genres: readonly string[] }): string =>
+  titles.length ? `Has ${titles.join(', ').replace(/, ([^,]*)$/, ' and $1')}` : genres.length ? `Plays ${genres.join(' and ')}` : 'Fits by its name';
+/** Why nothing plays on a channel. `count` is of the movies and shows on it. */
+export function nothingOn({ count, channel }: { count: number; channel: Channel }): string {
+  if (count && channel.unwatched) return 'You have watched everything on this channel.';
+  if (!count && channel.without?.length && !channel.unwatched) return 'Nothing is left on this channel. Titles you took off can be put back under Edit.';
+  if (count) return 'There are no regular episodes to play on this channel yet.';
+  if (!channel.rules) return 'The titles on this channel are not in your library any more.';
+  return channel.unwatched ? 'No titles you have not watched match these rules.' : 'No titles match these rules.';
+}
+
+/** What comes after an entry of a lineup. The same title may come round again on a small channel. All of it once that entry is behind. */
+export const entriesAfter = <T extends { id: string; round: number }>(lineup: readonly T[], { id, round }: { id: string; round: number }): T[] =>
+  lineup.slice(lineup.findIndex((e) => e.id === id && e.round === round) + 1);
+
+/** One title in the guide, in words. */
+export interface GuideCell<T extends Card> {
+  entry: T;
+  /** From when to when. */
+  when: string;
+  name: string;
+  /** Which episode, or what kind of movie. */
+  more: string;
+  /** How far the viewer is in it. Only for what is on, and only once it was begun. */
+  part?: { seen: string; left: string };
+}
+/** A channel's row in the guide: what is on, and what follows. The times count from `now`, and are not kept to. */
+export const guideCells = <T extends Card>(lineup: readonly T[], now: number): GuideCell<T>[] => scheduleOf(lineup, now).map(({ entry: e, start, end }, i) => ({
+  entry: e, when: span(start, end), name: e.seriesTitle ?? e.title,
+  more: e.type === 'Episode' ? facts(episodeCode(e), e.title) : facts(e.year, e.genres[0]),
+  ...(i === 0 && e.position > 0 ? { part: { seen: runtime(e.position), left: runtime(left(e)) } } : {}),
+}));

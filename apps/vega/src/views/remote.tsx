@@ -59,7 +59,7 @@ export interface FocusableProps {
   /** Not worth coming back to, such as the menu. */
   passing?: boolean;
   /** For taking the focus back. */
-  handle?: Ref<{ focus(): void }>;
+  handle?: Ref<{ focus(): void }> | undefined;
   children: ReactNode | ((focused: boolean) => ReactNode);
 }
 /** Anything the remote can stand on: a ring that is seen from across the room, and Select. */

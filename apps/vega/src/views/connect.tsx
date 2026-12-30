@@ -1,46 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import type { Session, State } from '../logic/session.ts';
+import { Field } from './field.tsx';
 import { Button } from './parts.tsx';
 import { Focusable } from './remote.tsx';
 import { color, safe, type } from './theme.ts';
 
-/**
- * Text that Select opens the television's keyboard for. The keyboard covers most of the screen and opens as soon as a
- * text field has the focus, so there is one only while someone types: the screen can be read first, and passed over.
- */
-function Field({ label, value, secret = false, first = false, example, change, done }: { label: string; value: string; secret?: boolean; first?: boolean; example?: string; change(text: string): void; done?(): void }) {
-  const [typing, setTyping] = useState(false);
-  const box = useRef<{ focus(): void }>(null);
-  const close = () => {
-    setTyping(false);
-    box.current?.focus();
-  };
-  useEffect(() => {
-    if (!typing) return undefined;
-    // Back closes the keyboard and leaves the focus in the text field, which nobody can see.
-    const hidden = Keyboard.addListener('keyboardDidHide', close);
-    return () => hidden.remove();
-  }, [typing]);
-  return (
-    <View style={styles.field}>
-      <Text style={type.small}>{label}</Text>
-      <Focusable first={first} label={`${label}, ${value && !secret ? value : value ? 'filled in' : 'empty'}`} handle={box} onPress={() => setTyping(true)} style={styles.input}>
-        <Text style={[styles.typed, !value && { color: color.muted }]} numberOfLines={1}>{(secret ? '•'.repeat(value.length) : value) || example || ''}</Text>
-      </Focusable>
-      {typing && (
-        <TextInput
-          autoFocus defaultValue={value} onChangeText={change} secureTextEntry={secret} accessibilityLabel={label} placeholder={example} autoCapitalize="none" autoCorrect={false}
-          returnKeyType={done ? 'go' : 'done'} onBlur={() => setTyping(false)} style={styles.hidden}
-          onSubmitEditing={() => {
-            close();
-            done?.();
-          }}
-        />
-      )}
-    </View>
-  );
-}
 const Problem = ({ children }: { children: string | undefined }) => (children ? <Text accessibilityRole="alert" style={[type.body, { color: color.warning }]}>{children}</Text> : null);
 const Brand = () => <Text style={[type.medium, { color: color.primary }]}>JellyMind</Text>;
 
@@ -138,10 +103,6 @@ const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: safe.x + 16, paddingVertical: safe.y + 6, backgroundColor: color.background },
   narrow: { flex: 1, width: 560, justifyContent: 'center', alignSelf: 'center', gap: 14 },
   title: { marginTop: 14, gap: 4 },
-  field: { gap: 6 },
-  input: { height: 38, borderRadius: 8, borderWidth: 1, borderColor: color.outline, backgroundColor: color.raised, paddingHorizontal: 12, justifyContent: 'center' },
-  typed: { fontSize: 15, lineHeight: 20, color: color.text },
-  hidden: { position: 'absolute', left: 12, bottom: 0, width: 200, height: 38, opacity: 0 },
   row: { flexDirection: 'row', gap: 14, marginTop: 2 },
   columns: { flex: 1, flexDirection: 'row', gap: 32, marginTop: 18, marginBottom: 20 },
   column: { flex: 1, gap: 10 },

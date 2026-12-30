@@ -7,12 +7,11 @@ import { START } from '@jellymind/app-logic';
 import { loadConfig } from '@jellymind/contracts';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { LIBRARY, MOCK_API_KEY, MOCK_CHILD, MOCK_USER, MockJellyfin } from '@jellymind/jellyfin-mock';
-import { keepAs, LibraryService, onDevice, ServerData, type ViewerData } from '@jellymind/viewer';
+import { ChannelService, keepAs, LibraryService, onDevice, ServerData, type ViewerData } from '@jellymind/viewer';
 import { PostgresStore } from '@jellymind/store-postgres';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { pglite } from '../../../packages/store-postgres/test/pglite.ts';
 import { run, type Running } from '../../server/src/run.ts';
-import { ChannelService } from '../src/main/channels.ts';
 import { openDesk } from '../src/main/desk.ts';
 import { JsonFile } from '../src/main/store-file.ts';
 

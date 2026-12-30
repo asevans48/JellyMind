@@ -2,6 +2,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FakeEmbedder } from '@jellymind/ai';
+import type { Card } from '@jellymind/app-logic';
 import { loadConfig } from '@jellymind/contracts';
 import { CLIPS, MOCK_API_KEY, MOCK_USER, MockJellyfin, USER_ID } from '@jellymind/jellyfin-mock';
 import type { FilePlan } from '@jellymind/jellyfin';
@@ -298,4 +299,72 @@ it('plays the next episode of a show, and suggests what follows', async () => {
   const last = await viewer.film(idOf('Frost Line'), false);
   expect(last.next).toBeUndefined();
   expect((await (await viewer.film(idOf('Low Tide'), false)).after())?.type).toBe('Movie');
+});
+
+it('plays a channel made from a title, and the channel moves on once that is over', async () => {
+  const { viewer } = await signedIn(true);
+  const before = mock.writes.length;
+  const seed = viewer.titles().find((c) => c.title === 'Low Tide') as Card;
+  const id = await viewer.startChannel(seed);
+  // Pressed twice it is still one channel.
+  expect(await viewer.startChannel(seed)).toBe(id);
+  const own = (await viewer.channels()).filter((c) => !c.automatic);
+  expect(own).toMatchObject([{ channel: { id, title: 'Low Tide', items: [seed.id], alike: true } }]);
+  expect(own[0]?.count).toBeGreaterThan(1);
+  expect((await viewer.findChannels('low tide')).fits[0]?.id).toBe(id);
+
+  const lineup = async () => (await viewer.channel(id, 4))?.lineup ?? [];
+  const [now, next, third] = await lineup();
+  give(viewer.card(now?.id ?? '')?.title ?? '', 'MP4, H.264 + AAC');
+  const film = await viewer.film(now?.id ?? '', false, { id, round: now?.round ?? 0, title: 'Low Tide' });
+  const plan = await film.plan(0, { subtitle: null });
+  expect(film.channel?.title).toBe('Low Tide');
+  void film.record(0, 'start', plan);
+  const [follows] = (await film.channel?.follows()) ?? [];
+  expect(follows).toMatchObject({ card: { id: next?.id }, on: { id, round: next?.round } });
+  // Left in the middle, it waits there.
+  await film.record(10, 'stop', plan);
+  expect((await lineup())[0]?.id).toBe(now?.id);
+  expect((await viewer.channels()).find((c) => c.channel.id === id)?.current).toBe(true);
+  const again = await viewer.film(now?.id ?? '', false, { id, round: now?.round ?? 0, title: 'Low Tide' });
+  await again.record(0, 'start', plan);
+  await again.record(again.duration, 'stop', plan);
+  expect((await lineup()).slice(0, 2)).toMatchObject([{ id: next?.id }, { id: third?.id }]);
+  expect(changesSince(before)).toEqual(['POST /Items/{itemId}/PlaybackInfo']);
+});
+it('finds titles by what they are about, and by themselves when the server is away', async () => {
+  const { viewer } = await signedIn(true);
+  const { signal } = new AbortController();
+  expect(await viewer.seeker.able()).toMatchObject({ items: expect.any(Number), llm: false });
+  const found = await viewer.seeker.ask('low tide', signal);
+  expect(found.titles[0]?.card.title).toBe('Low Tide');
+  const given = new AbortController();
+  const late = viewer.seeker.ask('low tide', given.signal);
+  given.abort();
+  await expect(late).rejects.toThrow();
+  const asked = mock.requests.length;
+  expect(viewer.seeker.here('low tide').map((m) => m.card.title)).toContain('Low Tide');
+  const details = await viewer.details(viewer.titles().find((c) => c.title === 'Low Tide')?.id ?? '');
+  const person = details.people[0]?.name ?? '';
+  expect(viewer.seeker.here(person)).toEqual([{ card: expect.objectContaining({ title: 'Low Tide' }), why: `With ${person}` }]);
+  expect(mock.requests.slice(asked).map((r) => r.method)).toEqual(['GET']);
+});
+it('keeps My list as it is changed', async () => {
+  const { viewer } = await signedIn(true);
+  const [a, b] = viewer.titles().filter((c) => !c.favourite && c.type === 'Movie');
+  const row = (id: string) => viewer.mine().find((r) => r.id === id) as { cards?: Card[] } | undefined;
+  await viewer.setFavourite(a?.id ?? '', true);
+  await viewer.setLater(b?.id ?? '', true);
+  await viewer.setLater(a?.id ?? '', true);
+  await vi.waitFor(() => {
+    expect(row('mine')?.cards?.map((c) => c.id)).toContain(a?.id);
+    expect(row('queue')?.cards?.map((c) => c.id).slice(-2)).toEqual([b?.id, a?.id]);
+  });
+  await viewer.setFavourite(a?.id ?? '', false);
+  await viewer.setLater(b?.id ?? '', false);
+  await viewer.setLater(a?.id ?? '', false);
+  await vi.waitFor(() => {
+    expect(row('mine')?.cards?.map((c) => c.id) ?? []).not.toContain(a?.id);
+    expect(row('queue')?.cards?.map((c) => c.id) ?? []).not.toContain(b?.id);
+  });
 });

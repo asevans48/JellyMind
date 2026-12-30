@@ -1,10 +1,24 @@
-import { differs, type Hit } from '@jellymind/app-logic';
+import { differs, refine, type Card, type Found, type Hit, type PlanAnswer, type Reading } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
-import { refine, type Found, type PlanAnswer, type Reading } from '@jellymind/core';
-import type { Answer, Match } from '../api.ts';
-import type { LibraryService } from '@jellymind/viewer';
+import type { LibraryService } from './library.ts';
 
-/** The part of the index process a prompt needs. */
+export interface Match { card: Card; why?: string }
+export interface SearchResult {
+  titles: Match[];
+  episodes: Match[];
+  /** False when only words were matched, because no embeddings model is ready. */
+  meaning: boolean;
+}
+/** What came of a prompt. */
+export interface Answer extends SearchResult {
+  plan: QueryPlan;
+  /** Nothing is left for the language model to work out, or there is none. */
+  sure: boolean;
+  /** Something to start, once the viewer presses Enter. */
+  start?: { card: Card; certain: boolean } | { list: string; title: string };
+}
+
+/** The part of an index a prompt needs, wherever that is. */
 export interface Mind {
   readonly thinks: boolean;
   read(text: string, lists: string[]): Promise<Reading>;

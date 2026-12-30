@@ -1178,8 +1178,8 @@ model's choice of channel is checked against the real ones.
 Channels are kept on this device, one file per server and viewer, or on the JellyMind server when there is
 one (section 4.11, item 3). Nothing is written to Jellyfin.
 
-Left out: programmes that start at fixed times whether or not anyone watches, channels on the Fire TV
-app, and taking single titles off a channel from the console.
+Left out: programmes that start at fixed times whether or not anyone watches, the rule editor, renaming and deleting on the
+Fire TV app (it shows, plays and starts channels), and taking single titles off a channel from the console.
 
 ### Fire TV: what the Vega test app showed
 
@@ -1222,8 +1222,8 @@ code, shown at once, or by name and password, with read-only on unless turned of
 rows from the same code, with their reasons. A film's page and a show's page have what the desktop's have:
 seasons, episodes, progress, My list, Watch later, More like this. A playlist or collection opens as a grid.
 Back goes back, and leaves the app only from the top of Home. When Jellyfin is away at the start the viewer
-stays signed in and the app tries again. Search, Channels and My list are in the menu, marked "Later". Rating, hiding, marking watched and See all are not on
-the TV yet.
+stays signed in and the app tries again. Search, Channels, My list and See all came after (see "Fire TV: search, channels and My list"). Rating,
+hiding and marking watched are not on the TV yet.
 
 How it is built:
 
@@ -1324,6 +1324,40 @@ Open, and to settle before the app is used daily:
 - `node scripts/pick-tests.ts` picks the tests a change can have broken, from the packages and their
   imports and a table of rules. Work is done in batches and followed by what it picks; `--all --run`
   is the full round, at the end. The run on the real library and the installer start only when asked.
+
+### Fire TV: search, channels and My list
+
+Built 2026-12-30, on the virtual device against the mock and a JellyMind server on the same machine.
+
+- *Search.* One text field and a grid. The words are read as on the desktop, by the JellyMind server's
+  `read`, `plan` and `find`, and the page says which kind of search it was. What the television has read
+  already is shown at once, the server's answer replaces it, and a longer request goes to the language
+  model after a longer pause. A new text gives up the search still running. While the server is away, has
+  not read the library, or has no index, titles, genres and descriptions are searched on the device, and
+  people only for titles whose page was opened: finding more would be a new kind of Jellyfin request.
+- *Channels.* The guide has a row per channel with what is on and the next three titles with their start
+  and end times. Select plays the channel from its place and goes on by itself with the player's
+  countdown; the place is kept as on the desktop. Channel search is the desktop's. "Start a channel from
+  this" on a film's or show's page saves a seed channel, once. The rule editor, renaming and deleting stay
+  on the desktop.
+- *My list.* What was saved, Watch later in its order, the playlists made in JellyMind and the
+  collections. Jellyfin's own playlists cannot be listed with a viewer's sign-in, on any app.
+- *See all* ends a Home row of more than six titles and opens it as a grid.
+- *Focus* goes back to the card that was played or changed, or to where it went.
+
+One copy of the logic: `ChannelService`, the reading of a prompt, and the questions to the JellyMind
+server (`RemoteIndex`) moved from the desktop app into `packages/viewer`, with their tests. The desktop
+keeps its status watching and Home on top.
+
+Nothing new is asked of Jellyfin. New from the television are questions to the JellyMind server on routes
+the desktop already uses, so search text goes only there. A channel's place that cannot be saved is
+logged by the error's name only. The viewer's token was in none of the device's log lines after a walk
+that played films and channels.
+
+Not verified: a real stick, the keyboard's microphone, a search through a language model on the
+television (unit tests only, the test stand has none), and channels shared by other viewers. Not on the
+television: the desktop's narrowing chips, "make a channel from this search", rating, hiding and marking
+watched. An automatic "More like" channel can leave the guide between visits, as on the desktop.
 
 ### 6.1 Phase 0 results
 

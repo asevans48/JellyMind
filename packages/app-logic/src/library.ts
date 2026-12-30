@@ -105,7 +105,7 @@ export function genreList(cards: readonly Card[]): { name: string; count: number
     .toSorted((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
-const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’]/g, '');
+export const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’]/g, '');
 
 /** Every word must appear somewhere. Titles outrank genres, which outrank plots. */
 export function search(cards: readonly Card[], text: string, limit = 60): Card[] {
@@ -130,6 +130,27 @@ export function search(cards: readonly Card[], text: string, limit = 60): Card[]
     .toSorted((a, b) => b.score - a.score || (b.card.rating ?? 0) - (a.card.rating ?? 0))
     .slice(0, limit)
     .map((s) => s.card);
+}
+
+/** What to try in an empty search. The examples come from this library, so they all find something. */
+export function searchIdeas(titles: readonly Card[]): { genres: string[]; examples: string[] } {
+  const genres = [...new Set([...topGenres(titles), ...genreList(titles).map((g) => g.name)])].slice(0, 8);
+  const [top = ''] = genres;
+  const liked = titles.filter((c) => c.favourite || c.played).toSorted((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? ''))[0];
+  const decades = new Map<number, number>();
+  for (const c of titles) {
+    if (c.type !== 'Movie' || !c.year || c.played || !c.genres.includes(top)) continue;
+    const decade = Math.floor(c.year / 10) * 10;
+    decades.set(decade, (decades.get(decade) ?? 0) + 1);
+  }
+  const decade = [...decades].toSorted((a, b) => b[1] - a[1])[0]?.[0];
+  return {
+    genres,
+    examples: [
+      ...(liked ? [`Something like ${liked.title}`] : []), ...(top && decade ? [`Unwatched ${top.toLowerCase()} movies from the ${decade}s`] : []),
+      'Friends on a trip that goes wrong, under 2 hours',
+    ],
+  };
 }
 
 /** Until embeddings arrive (Phase 2): shared genres, then rating. */

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, left, progress, related, runtime,
+  episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, laterLine, left, progress, related, runtime,
   DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Library, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
@@ -289,11 +289,9 @@ function Later() {
       <p className="buttons"><button type="button" className="primary" disabled={!later.some((l) => l.ids.length)} onClick={() => playLater()}><Icon name="play" fill size={18} />Play all</button></p>
       <p className="meta count">Titles leave by themselves once you finish them. The queue is kept {keptIn(library)}.</p>
       <ol className="episodes">
-        {later.map(({ card, next, ids }, i) => (
-          <EpisodeRow key={card.id} card={card} number={i + 1} next={false} onPlay={() => (ids[0] ? playLater(ids[0]) : open(card))}
-            line={card.type === 'Series' ? facts(next && `Next: ${episodeCode(next)}`, next?.title, `${ids.length} ${ids.length === 1 ? 'episode' : 'episodes'} left`)
-              : card.type === 'Episode' ? facts(card.seriesTitle, episodeCode(card), runtime(card.duration)) : facts(card.year, runtime(card.duration), card.genres[0])}>
-            {i > 0 && <IconButton icon="top" label="Move to the top" onClick={() => first(card)} />}
+        {later.map((l, i) => (
+          <EpisodeRow key={l.card.id} card={l.card} number={i + 1} next={false} onPlay={() => (l.ids[0] ? playLater(l.ids[0]) : open(l.card))} line={laterLine(l)}>
+            {i > 0 && <IconButton icon="top" label="Move to the top" onClick={() => first(l.card)} />}
           </EpisodeRow>
         ))}
       </ol>

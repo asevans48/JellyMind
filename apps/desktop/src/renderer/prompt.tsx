@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { chipsOf, genreList, search, topGenres } from '@jellymind/app-logic';
+import { chipsOf, genreList, search, searchIdeas } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
-import type { Answer, Match } from '../api.ts';
+import type { Answer, Match } from '@jellymind/viewer';
 import { api } from './bridge.ts';
 import { Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
@@ -17,25 +17,10 @@ export function recentPrompts(): string[] {
 }
 const remember = (text: string) => localStorage.setItem(KEY, JSON.stringify([text, ...recentPrompts().filter((r) => r !== text)].slice(0, 5)));
 
-/** Shown under the empty prompt. The examples come from this library, so they all find something. */
+/** Shown under the empty prompt. */
 export function PromptPanel({ use }: { use(text: string): void }) {
   const { library, go } = useStore();
-  const { genres, examples } = useMemo(() => {
-    const list = genreList(library.titles).map((g) => g.name);
-    const mine = topGenres(library.titles);
-    const top = [...new Set([...mine, ...list])].slice(0, 8);
-    const liked = library.titles.filter((c) => c.favourite || c.played).toSorted((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? ''))[0];
-    const decades = new Map<number, number>();
-    for (const c of library.titles) if (c.type === 'Movie' && c.year && !c.played && c.genres.includes(top[0] ?? '')) decades.set(Math.floor(c.year / 10) * 10, (decades.get(Math.floor(c.year / 10) * 10) ?? 0) + 1);
-    const decade = [...decades].toSorted((a, b) => b[1] - a[1])[0]?.[0];
-    return {
-      genres: top,
-      examples: [
-        ...(liked ? [`Something like ${liked.title}`] : []), ...(top[0] && decade ? [`Unwatched ${top[0].toLowerCase()} movies from the ${decade}s`] : []),
-        'Friends on a trip that goes wrong, under 2 hours',
-      ],
-    };
-  }, [library]);
+  const { genres, examples } = useMemo(() => searchIdeas(library.titles), [library]);
   const recent = recentPrompts();
   const list = (title: string, all: string[]) => all.length > 0 && (
     <section><h3>{title}</h3>{all.map((t) => <button type="button" key={t} className="prompt-line" onClick={() => use(t)}>{t}</button>)}</section>

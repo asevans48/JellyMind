@@ -3,6 +3,7 @@
  * JellyMind server on this machine. A picture of each screen goes to out/vega/, to be looked at: whether a screen looks
  * right is not something this script can tell. What it can, it checks on the other side, by what reaches the mock.
  *   node apps/vega/test/device.ts [--titles 2000] [--no-build]
+ *   node apps/vega/test/device.ts --only pages    signs in, and then only search, channels and My list
  *   node apps/vega/test/device.ts --stay     starts everything and leaves it to you, until Ctrl+C
  * Needs macOS with the Vega SDK, ffmpeg with libx264 for the videos it plays, and "pnpm install" in apps/vega.
  */
@@ -14,7 +15,7 @@ import { MOCK_USER, USER_ID, type MockJellyfin } from '@jellymind/jellyfin-mock'
 import { openStand, SECONDS, type Stand } from './stand.ts';
 import { vega, VirtualDevice, wait } from './virtual.ts';
 
-const { values: o } = parseArgs({ options: { titles: { type: 'string' }, stay: { type: 'boolean' }, 'no-build': { type: 'boolean' } } });
+const { values: o } = parseArgs({ options: { titles: { type: 'string' }, stay: { type: 'boolean' }, only: { type: 'string' }, 'no-build': { type: 'boolean' } } });
 const app = join(import.meta.dirname, '..');
 const pictures = join(app, '../../out/vega');
 const APP = 'com.jellymind.tv.main';
@@ -40,7 +41,8 @@ const show = async (name: string, moving = false) => {
   say(file);
 };
 
-async function walk({ mock, port }: Stand, tv: VirtualDevice): Promise<void> {
+async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
+  const { mock, port } = at;
   const asked = (route: string, since: number) => mock.requests.slice(since).some((r) => `${r.method} ${r.path} ${JSON.stringify(r.query)}`.includes(route));
   const given = mock.writes.length;
   /** What the app sent that can change something, apart from signing in. */
@@ -67,6 +69,7 @@ async function walk({ mock, port }: Stand, tv: VirtualDevice): Promise<void> {
   await until('pictures are asked for', () => asked('/Images/', signedIn));
   await wait(1500);
   await show('home');
+  if (o.only === 'pages') return pages(at, tv, press, idOf);
   await press('DOWN');
   await show('home-first-row');
   // With the usual library, Second Sun was left half way, and so was the first episode of Signal North.
@@ -116,7 +119,7 @@ async function walk({ mock, port }: Stand, tv: VirtualDevice): Promise<void> {
   await press('BACK');
   await press('LEFT');
   await show('menu');
-  await press('DOWN SELECT');
+  await press('DOWN DOWN DOWN DOWN SELECT');
   await show('account');
   await press('SELECT RIGHT');
   await show('sign-out');
@@ -150,7 +153,13 @@ async function walk({ mock, port }: Stand, tv: VirtualDevice): Promise<void> {
   await press('RIGHT RIGHT SELECT');
   await until('it is a favourite on Jellyfin', () => mock.writes.slice(second).some((w) => w.route === 'POST /UserFavoriteItems/{itemId}'));
   await show('on-my-list');
-  if (small) await play(mock, tv, press, idOf);
+  if (small) {
+    await play(mock, tv, press, idOf);
+    await press('BACK');
+    await wait(500);
+    await pages(at, tv, press, idOf);
+    tokenStaysOut(mock);
+  }
 
   const before = mock.requests.length;
   await tv.again(APP);
@@ -158,7 +167,7 @@ async function walk({ mock, port }: Stand, tv: VirtualDevice): Promise<void> {
   assert(!asked('POST /Users/', before), 'started again, the app is still signed in');
   await wait(1500);
   await show('started-again');
-  await press('LEFT DOWN SELECT');
+  await press('LEFT DOWN DOWN DOWN DOWN SELECT');
   await wait(500);
   await press('SELECT RIGHT SELECT');
   await wait(500);
@@ -169,8 +178,180 @@ async function walk({ mock, port }: Stand, tv: VirtualDevice): Promise<void> {
   assert.equal(mock.requests.length, out, 'signed out, the app has nothing to ask Jellyfin with');
 }
 
+type Press = (keys: string, route?: string) => Promise<void>;
+/** After everything that played. */
+function tokenStaysOut(mock: MockJellyfin): void {
+  // The token was in the address of each stream. Vega's log must not have it.
+  const token = mock.requests.find((r) => r.query['ApiKey'])?.query['ApiKey'] ?? '';
+  assert(/^[0-9a-f]{32}$/.test(token));
+  const lines = log.split('\n');
+  const withIt = lines.filter((l) => l.includes(token)).length;
+  say(`the device's log has ${lines.length} lines, and the token in ${withIt} of them`);
+  assert(lines.some((l) => l.includes('com.jellymind.tv')), 'the log could not be read');
+  assert.equal(withIt, 0, 'the log of the device holds the token');
+}
+
+/** Search, the guide, My list and what leads there. Starts on Home, with the suggestion in focus, and ends there. */
+async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: string) => string): Promise<void> {
+  const { mock } = at;
+  /** The titles whose video was asked for, one after the other. */
+  const played = (since: number) => {
+    const ids = mock.requests.slice(since).flatMap((r) => /^\/Videos\/([^/]+)\/stream$/.exec(r.path)?.[1] ?? []);
+    return ids.filter((id, i) => id !== ids[i - 1]).map((id) => mock.titles.find((t) => t.Id === id)?.Name ?? id);
+  };
+  const find = async (text: string) => {
+    await press('SELECT');
+    await wait(1000);
+    await tv.type(text);
+    await tv.press(DONE);
+    await wait(2500);
+  };
+  // Names below are of the usual library. In a big one it is how long things take that matters.
+  if (o.titles !== undefined) {
+    await press('LEFT DOWN DOWN SELECT');
+    for (const seconds of [1, 2, 4]) {
+      await wait(1000 * seconds);
+      await show('guide-of-many', true);
+    }
+    await press('BACK LEFT DOWN SELECT');
+    await find('winter');
+    await show('search-of-many');
+    return press('BACK');
+  }
+  await press('LEFT DOWN SELECT');
+  await wait(800);
+  await show('search');
+  await find('winter');
+  await show('search-results');
+  await press('DOWN');
+  await show('search-result');
+  await press('SELECT');
+  await wait(1200);
+  await press('RIGHT SELECT RIGHT SELECT');
+  await wait(1200);
+  await show('saved-from-search');
+  await press('BACK');
+  await show('back-in-search');
+  // Without the JellyMind server the app looks through what it has read.
+  await at.away();
+  await press('UP');
+  await find('zzz');
+  await show('search-without-server-nothing');
+  await press('DOWN SELECT');
+  await wait(1500);
+  await show('search-without-server');
+  await at.back();
+  await press('BACK');
+  await wait(500);
+
+  // A channel from a title, played into its second title.
+  await press('LEFT DOWN SELECT');
+  await wait(800);
+  await find('winter');
+  await press('DOWN SELECT');
+  await wait(1200);
+  await press('RIGHT RIGHT RIGHT SELECT');
+  await wait(3500);
+  await show('channel-from-a-title');
+  let since = mock.requests.length;
+  await press('SELECT', '/stream');
+  await wait(4000);
+  await press('UP');
+  await show('channel-plays', true);
+  const forward = Array(14).fill('FASTFORWARD').join(' ');
+  await press(forward);
+  await wait(4500);
+  await show('channel-countdown', true);
+  await until('the channel goes on', () => played(since).length === 2, 25);
+  say(`played ${played(since).join(', then ')}`);
+  await wait(4000);
+  await press('UP');
+  await show('channel-second-title', true);
+  await press('BACK');
+  await wait(3500);
+  await show('guide-after-playing');
+  // To the top of the guide, and on to its search.
+  await press('UP UP UP UP UP UP');
+  await show('guide-search');
+  // The channel made above. The automatic ones change with what was watched.
+  await find('winter');
+  await show('guide-found');
+  await press('DOWN');
+  await show('guide-found-row');
+  await press('BACK BACK BACK');
+  await wait(800);
+
+  await press('LEFT DOWN DOWN SELECT');
+  await wait(2500);
+  await show('guide');
+  await press('RIGHT RIGHT DOWN');
+  await show('guide-second-row');
+  await press('BACK');
+  await wait(500);
+
+  // An episode by itself, and a playlist of JellyMind's own, from another device while this app was away.
+  await at.keep(
+    { kind: 'later', id: idOf('Frost Line'), value: { rank: Date.now() } },
+    { kind: 'list', id: 'f'.repeat(32), value: { kind: 'playlist', title: 'For a rainy day', items: [idOf('Night Ferry'), idOf('Kite Season')] } },
+  );
+  await press('HOMEPAGE');
+  await wait(1500);
+  await tv.return(APP);
+  await wait(4000);
+  await press('LEFT DOWN DOWN DOWN SELECT');
+  await wait(1000);
+  await show('my-list');
+  await press('DOWN');
+  await show('watch-later');
+  await press('SELECT');
+  await wait(1200);
+  await press('RIGHT RIGHT SELECT');
+  await wait(1500);
+  await press('BACK');
+  await wait(1000);
+  await show('watch-later-without-it');
+  await press('SELECT');
+  await wait(1200);
+  await show('one-episode');
+  await press('BACK');
+  await press('DOWN');
+  await show('my-playlists');
+  await press('BACK');
+  await wait(800);
+
+  // The card of a show moves when its episode is over. The focus goes with it.
+  await show('home-before-an-episode');
+  since = mock.requests.length;
+  await press('DOWN DOWN');
+  await press('RIGHT SELECT', '/stream');
+  await wait(4000);
+  await press(forward);
+  // The last second can take a while to come. In read-only nobody is told of the end.
+  if (o.only) await wait(7500);
+  else await until('it is over', () => mock.requests.slice(since).some((q) => q.route === 'POST /Sessions/Playing/Stopped'));
+  await wait(500);
+  await show('episode-countdown', true);
+  await press('RIGHT SELECT SELECT');
+  await wait(4000);
+  assert.equal(played(since).length, 1, 'the next episode started, though it was declined');
+  await show('home-after-an-episode');
+  // Below the queue are the recommended titles, which are more than fit.
+  await press('DOWN DOWN');
+  await press(Array(12).fill('RIGHT').join(' '));
+  await show('end-of-a-row');
+  await press('SELECT');
+  await wait(1000);
+  await show('see-all');
+  await press('DOWN RIGHT');
+  await show('see-all-further-down');
+  await press('BACK');
+  await wait(800);
+  await show('back-at-the-end-of-the-row');
+  await press('BACK');
+}
+
 /** Everything about playing that Jellyfin can see, with read-only off. Starts on Home, with Cold Pier as the suggestion. */
-async function play(mock: MockJellyfin, tv: VirtualDevice, press: (keys: string, route?: string) => Promise<void>, idOf: (name: string) => string): Promise<void> {
+async function play(mock: MockJellyfin, tv: VirtualDevice, press: Press, idOf: (name: string) => string): Promise<void> {
   type Told = { ItemId?: string; PositionTicks?: number; AudioStreamIndex?: number; SubtitleStreamIndex?: number };
   const told = (what: string, name: string, since = 0) => mock.requests.slice(since).filter((r) => r.method === 'POST' && r.route.endsWith(what)).map((r) => r.body as Told).filter((b) => b.ItemId === idOf(name)).map((b) => (b.PositionTicks ?? 0) / 1e7);
   const last = (list: number[]) => list.at(-1) ?? Number.NaN;
@@ -294,15 +475,6 @@ async function play(mock: MockJellyfin, tv: VirtualDevice, press: (keys: string,
   await wait(1500);
   assert(!mock.requests.slice(since).some((r) => r.path === '/System/Info/Public'), 'the app started afresh');
   await show('back-from-elsewhere');
-
-  // The token was in the address of each stream. Vega's log must not have it.
-  const token = mock.requests.find((r) => r.query['ApiKey'])?.query['ApiKey'] ?? '';
-  assert(/^[0-9a-f]{32}$/.test(token));
-  const lines = log.split('\n');
-  const withIt = lines.filter((l) => l.includes(token)).length;
-  say(`the device's log has ${lines.length} lines, and the token in ${withIt} of them`);
-  assert(lines.some((l) => l.includes('com.jellymind.tv')), 'the log could not be read');
-  assert.equal(withIt, 0, 'the log of the device holds the token');
 }
 
 const stop = async () => {

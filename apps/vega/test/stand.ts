@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { MineRow } from '@jellymind/contracts';
 import { CLIPS, largeLibrary, MOCK_API_KEY, MOCK_USER, MockJellyfin, type MockMedia } from '@jellymind/jellyfin-mock';
 import { settingsFor } from '../../server/test/load/loopback.ts';
 import { freePort, ServerProcess } from '../../server/test/load/process.ts';
@@ -12,6 +13,11 @@ export interface Stand {
   mock: MockJellyfin;
   /** Port of the JellyMind server on this machine. */
   port: number;
+  /** Keeps something for the viewer, as their computer would. */
+  keep(...rows: MineRow[]): Promise<void>;
+  /** The JellyMind server goes away, and comes back as it was. */
+  away(): Promise<void>;
+  back(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -36,13 +42,27 @@ export async function openStand({ titles }: { titles?: number | undefined } = {}
     const { settings, secrets } = settingsFor({ jellyfin: mock.url, ai: 'http://127.0.0.1:1', port, apiKey: MOCK_API_KEY, username: MOCK_USER.username, copyEveryHours: 0 });
     writeFileSync(join(folder, 'settings.env'), settings);
     writeFileSync(join(folder, 'secrets.env'), secrets, { mode: 0o600 });
-    const now = (server = new ServerProcess(folder, undefined));
-    await now.until('the server answers', () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false), 120);
-    return { mock, port, stop };
+    const back = async () => {
+      const now = (server = new ServerProcess(folder, undefined));
+      await now.until('the server answers', () => fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false), 120);
+    };
+    await back();
+    return { mock, port, stop, back, away: async () => void (await server?.stop()), keep: (...rows) => keep(mock, port, rows) };
   } catch (e) {
     await stop();
     throw e;
   }
+}
+
+async function keep(mock: MockJellyfin, port: number, rows: MineRow[]): Promise<void> {
+  const json = { 'Content-Type': 'application/json' };
+  const signed = await fetch(`${mock.url}/Users/AuthenticateByName`, {
+    method: 'POST', headers: { ...json, Authorization: 'MediaBrowser Client="test", Device="test", DeviceId="another", Version="0"' }, body: JSON.stringify({ Username: MOCK_USER.username, Pw: MOCK_USER.password }),
+  }).then((r) => r.json()) as { AccessToken: string };
+  const put = await fetch(`http://127.0.0.1:${port}/v1/mine/put`, {
+    method: 'POST', headers: { ...json, Authorization: `Bearer ${signed.AccessToken}` }, body: JSON.stringify({ rows }),
+  });
+  if (!put.ok) throw new Error(`The JellyMind server answered ${put.status}: ${await put.text()}`);
 }
 
 /** Jellyfin keeps no place in anything shorter than five minutes. */

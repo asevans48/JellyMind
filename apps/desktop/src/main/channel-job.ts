@@ -1,6 +1,6 @@
 import { Refusal, type ChannelPlan, type ChannelStep, type Entry } from '@jellymind/agents';
 import { channelTitles, hasRules, KNOWN_GENRES, newSeed, readWish, type Card, type ChannelDraft, type ChannelRules } from '@jellymind/app-logic';
-import type { ChannelService } from './channels.ts';
+import type { ChannelService } from '@jellymind/viewer';
 
 /** Near enough for a name with a slip in it: of any stretch, and of one name by itself, as for "play …". */
 const SLIPS = [[0.75, 4], [0.55, 1]] as const;

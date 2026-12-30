@@ -3,6 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useTVEventHandler } from '@amazon-devices/react-native-kepler';
 import { KeplerVideoSurfaceView } from '@amazon-devices/react-native-w3cmedia';
 import { clock, episodeCode, facts, runtime } from '@jellymind/app-logic';
+import type { OnAir } from '../logic/film.ts';
 import { Player, type Key, type Menu, type PlayerState } from '../logic/player.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Art, Backdrop, useDesk } from './parts.tsx';
@@ -18,25 +19,25 @@ const KEYS: Record<string, Key> = {
  * The whole screen. Nothing on it takes Vega's own focus: Left and Right move through the film most of the time, so the
  * player's logic says what the viewer stands on, and this only draws it.
  */
-export function PlayerScreen({ id, fromStart, handle, closed }: { id: string; fromStart: boolean; handle: RefObject<Player | undefined>; closed(): void }) {
+export function PlayerScreen({ id, fromStart, on, handle, closed }: { id: string; fromStart: boolean; on?: OnAir | undefined; handle: RefObject<Player | undefined>; closed(): void }) {
   const { viewer } = useDesk();
   const surface = useMemo(() => {
     let resolve: (made: string) => void = () => {};
     const promise = new Promise<string>((r) => (resolve = r));
     return { promise, resolve: (made: string) => resolve(made) };
   }, []);
-  const player = useMemo(() => new Player((title, over) => viewer.film(title, over), showOn(surface.promise)), [viewer, surface]);
+  const player = useMemo(() => new Player((title, over, channel) => viewer.film(title, over, channel), showOn(surface.promise)), [viewer, surface]);
   const s = useSyncExternalStore(player.subscribe, player.state);
   const leave = useRef(closed);
   leave.current = closed;
   useEffect(() => {
     handle.current = player;
-    void player.start(id, fromStart);
+    void player.start(id, fromStart, on);
     return () => {
       handle.current = undefined;
       void player.close();
     };
-  }, [player, id, fromStart, handle]);
+  }, [player, id, fromStart, on, handle]);
   useEffect(() => {
     if (s.phase === 'closed') leave.current();
   }, [s.phase]);
@@ -52,7 +53,7 @@ export function PlayerScreen({ id, fromStart, handle, closed }: { id: string; fr
       {s.phase === 'failed' ? <Failed s={s} /> : s.phase === 'ended' ? <Ended s={s} /> : (
         <>
           {(s.phase === 'opening' || s.waiting) && <Waiting s={s} />}
-          {s.offer && !s.menu && <View style={[styles.offer, !s.controls && styles.low]}><Choice on={s.spot === 'skip'} primary icon="next" label={s.offer === 'intro' ? 'Skip intro' : 'Next episode'} /></View>}
+          {s.offer && !s.menu && <View style={[styles.offer, !s.controls && styles.low]}><Choice on={s.spot === 'skip'} primary icon="next" label={s.offer === 'intro' ? 'Skip intro' : nextLabel(s)} /></View>}
           {s.controls && !s.menu && <Controls s={s} />}
           {s.menu && <Tracks menu={s.menu} />}
         </>
@@ -61,6 +62,7 @@ export function PlayerScreen({ id, fromStart, handle, closed }: { id: string; fr
   );
 }
 
+const nextLabel = (s: PlayerState) => (s.channel ? 'Next on this channel' : 'Next episode');
 /** Looks like a button of the pages, and has the ring when the viewer stands on it. */
 const Choice = ({ on, icon, label, primary = false }: { on: boolean; icon?: IconName; label: string; primary?: boolean }) => {
   const ink = primary ? color.onPrimary : color.text;
@@ -86,7 +88,7 @@ function Controls({ s }: { s: PlayerState }) {
     <>
       <View style={styles.top}>
         <Text style={type.large} numberOfLines={1}>{s.title}</Text>
-        {s.subtitle !== '' && <Text style={[type.body, { color: color.text }]} numberOfLines={1}>{s.subtitle}</Text>}
+        {(s.subtitle !== '' || s.channel) && <Text style={[type.body, { color: color.text }]} numberOfLines={1}>{facts(s.subtitle, s.channel && `On ${s.channel}`)}</Text>}
       </View>
       <View style={styles.bottom}>
         <View style={styles.line}>
@@ -100,7 +102,7 @@ function Controls({ s }: { s: PlayerState }) {
         </View>
         {s.buttons.length > 0 && (
           <View style={styles.buttons}>
-            {s.buttons.map((b) => (b === 'tracks' ? <Choice key={b} on={s.spot === b} icon="captions" label="Sound and subtitles" /> : <Choice key={b} on={s.spot === b} icon="next" label="Next episode" />))}
+            {s.buttons.map((b) => (b === 'tracks' ? <Choice key={b} on={s.spot === b} icon="captions" label="Sound and subtitles" /> : <Choice key={b} on={s.spot === b} icon="next" label={nextLabel(s)} />))}
           </View>
         )}
       </View>
@@ -156,7 +158,7 @@ function Ended({ s }: { s: PlayerState }) {
         <View style={styles.upNext}>
           <Art art={next.wide ?? next.poster} width={256} label={next.title} style={styles.still} />
           <View style={styles.about}>
-            <Text accessibilityRole="timer" style={[type.title, { color: color.primary }]}>{seconds === undefined ? 'Up next' : `Starts in ${seconds} s`}</Text>
+            <Text accessibilityRole="timer" style={[type.title, { color: color.primary }]}>{facts(s.channel ? `Next on ${s.channel}` : seconds === undefined && 'Up next', seconds !== undefined && `Starts in ${seconds} s`)}</Text>
             <Text style={type.large} numberOfLines={2}>{show ? next.seriesTitle : next.title}</Text>
             <Text style={type.body} numberOfLines={1}>{line}</Text>
             {alike && <View style={styles.why}><Icon name="spark" size={14} color={color.secondary} fill /><Text style={[type.small, { color: color.secondary }]} numberOfLines={2}>{s.subtitle ? `No episodes left. This show is like ${s.title}` : `Like ${s.title}`}</Text></View>}

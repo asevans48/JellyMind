@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import type { Card, ChannelDraft, HomeParts, Library, ListCard, ThemeCard } from '@jellymind/app-logic';
-import type { OnChannel, Status } from '../api.ts';
+import type { OnChannel } from '@jellymind/viewer';
+import type { Status } from '../api.ts';
 
 export type View =
   | { name: 'home' } | { name: 'movies' } | { name: 'shows' } | { name: 'genres' } | { name: 'mylist'; tab?: 'later' | 'history' } | { name: 'settings' }

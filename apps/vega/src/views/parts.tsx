@@ -1,20 +1,28 @@
-import { createContext, memo, useContext, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useState, type ReactNode, type Ref } from 'react';
 import { Image, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from '@amazon-devices/react-native-svg';
 import { progress, type Card, type ListCard } from '@jellymind/app-logic';
 import { caption } from '../logic/title.ts';
+import type { OnAir } from '../logic/film.ts';
 import type { Viewer } from '../logic/viewer.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Focusable } from './remote.tsx';
 import { color, ROOM, type } from './theme.ts';
 
-export type Page = { name: 'title'; id: string } | { name: 'list'; id: string } | { name: 'account' };
+export type Page =
+  /** `id` can be an episode, which then has a page of its own. */
+  | { name: 'title'; id: string } | { name: 'list'; id: string }
+  /** Everything in a row of Home or of My list. */
+  | { name: 'row'; id: string }
+  /** The guide, with the focus on that channel. */
+  | { name: 'channels'; id?: string }
+  | { name: 'search' } | { name: 'mine' } | { name: 'account' };
 export interface Desk {
   viewer: Viewer;
   go(view: Page): void;
   open(card: Card): void;
   /** Plays a title. For a show, the episode that is next. */
-  play(id: string, fromStart?: boolean): void;
+  play(id: string, fromStart?: boolean, on?: OnAir): void;
   say(text: string): void;
   /** Saves something, and says what came of it. */
   attempt(work: () => Promise<void>, done: string): void;
@@ -48,20 +56,20 @@ export const Progress = ({ value, style }: { value: number; style?: StyleProp<Vi
 export const POSTER = { width: 104, height: 156 };
 export const WIDE = { width: 208, height: 117 };
 
-export interface CardProps { card: Card; onPress(): void; onFocus?: (() => void) | undefined; first?: boolean | undefined }
-export const PosterCard = memo(function PosterCard({ card, onPress, onFocus, first }: CardProps) {
+export interface CardProps { card: Card; onPress(): void; onFocus?: (() => void) | undefined; first?: boolean | undefined; handle?: Ref<{ focus(): void }> | undefined }
+export const PosterCard = memo(function PosterCard({ card, onPress, onFocus, first, handle }: CardProps) {
   return (
-    <Focusable grows label={card.title} onPress={onPress} onFocus={onFocus} first={first}>
+    <Focusable grows label={card.title} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
       <Art art={card.poster ?? card.wide} width={POSTER.width} label={card.title} style={POSTER} />
       {card.played && <View style={styles.seen}><Icon name="check" size={12} color={color.text} /></View>}
       <Bar value={progress(card)} />
     </Focusable>
   );
 });
-export const WideCard = memo(function WideCard({ card, onPress, onFocus, first, title, line }: CardProps & { title?: string; line?: string }) {
+export const WideCard = memo(function WideCard({ card, onPress, onFocus, first, handle, title, line }: CardProps & { title?: string; line?: string | undefined }) {
   return (
     <View style={{ width: WIDE.width }}>
-      <Focusable grows label={card.seriesTitle ? `${card.seriesTitle}, ${card.title}` : card.title} onPress={onPress} onFocus={onFocus} first={first}>
+      <Focusable grows label={card.seriesTitle ? `${card.seriesTitle}, ${card.title}` : card.title} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
         <Art art={card.wide ?? card.poster} width={WIDE.width} label={card.title} style={WIDE} />
         {card.played && <View style={styles.seen}><Icon name="check" size={12} color={color.text} /></View>}
         <Bar value={progress(card)} />
@@ -71,12 +79,13 @@ export const WideCard = memo(function WideCard({ card, onPress, onFocus, first, 
     </View>
   );
 });
-export const titles = (list: ListCard) => `${list.items.length} ${list.items.length === 1 ? 'title' : 'titles'}`;
-export const ListTile = memo(function ListTile({ list, onPress, onFocus }: { list: ListCard; onPress(): void; onFocus?: (() => void) | undefined }) {
+export const titlesOf = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'title' : 'titles'}`;
+export const titles = (list: ListCard) => titlesOf(list.items.length);
+export const ListTile = memo(function ListTile({ list, onPress, onFocus, first, handle }: { list: ListCard } & Omit<CardProps, 'card'>) {
   const art = list.art.slice(0, 4);
   return (
     <View style={{ width: WIDE.width }}>
-      <Focusable grows label={list.title} onPress={onPress} onFocus={onFocus}>
+      <Focusable grows label={list.title} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
         <View style={[styles.art, WIDE, styles.collage]}>{art.map((a) => <Art key={a} art={a} width={WIDE.width / art.length} label="" style={styles.piece} />)}</View>
       </Focusable>
       <Text style={[type.title, styles.under]} numberOfLines={1}>{list.title}</Text>
@@ -84,6 +93,14 @@ export const ListTile = memo(function ListTile({ list, onPress, onFocus }: { lis
     </View>
   );
 });
+
+/** The last of a row that goes on elsewhere. */
+export const AllTile = ({ size, count, ...rest }: { size: { width: number; height: number }; count: number } & Omit<CardProps, 'card'>) => (
+  <Focusable grows label={`See all ${count}`} {...rest} style={[styles.all, size]}>
+    <Text style={[type.title, styles.centred]}>See all</Text>
+    <Text style={[type.small, styles.centred]}>{count.toLocaleString()}</Text>
+  </Focusable>
+);
 
 export interface ButtonProps { icon?: IconName; label: string; primary?: boolean; on?: boolean; first?: boolean | undefined; onPress(): void; onFocus?: (() => void) | undefined }
 export const Button = ({ icon, label, primary = false, on = false, first, onPress, onFocus }: ButtonProps) => {
@@ -157,6 +174,7 @@ export const Message = ({ children }: { children: ReactNode }) => <View style={s
 const styles = StyleSheet.create({
   art: { backgroundColor: color.surface, borderRadius: 8, overflow: 'hidden', justifyContent: 'center' },
   noArt: { textAlign: 'center', padding: 6, color: color.soft },
+  all: { borderRadius: 8, backgroundColor: color.raised, justifyContent: 'center', gap: 3 },
   bar: { position: 'absolute', left: 6, right: 6, bottom: 6, height: 4, borderRadius: 2, backgroundColor: '#000A', overflow: 'hidden' },
   track: { height: 4, borderRadius: 2, backgroundColor: color.outline, overflow: 'hidden' },
   done: { height: 4, backgroundColor: color.primary },

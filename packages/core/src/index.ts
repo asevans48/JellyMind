@@ -1,4 +1,5 @@
 export * from './core.ts';
+export { refine, type Found, type PlanAnswer, type Reading, type SearchAnswer, type Why } from '@jellymind/app-logic';
 export * from './text.ts';
 export type { Recommendations, Recommended, Taste } from './recommend.ts';
 export type { Theme } from './themes.ts';
