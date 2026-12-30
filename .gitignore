@@ -29,3 +29,6 @@ coverage/
 
 # Design tool exports and prompts, kept on this machine only
 docs/design/stitch*
+
+# Working folders of coding agents
+.claude/worktrees/
