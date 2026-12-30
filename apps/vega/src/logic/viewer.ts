@@ -2,6 +2,9 @@ import { homeRows, related, tasteOf, type Card, type HomeParts, type Library, ty
 import type { JellyfinClient } from '@jellymind/jellyfin';
 import { artOf, inMemory, keepAs, LibraryService, onDevice, ServerData, type Ask, type Copy, type Details, type KeptFile } from '@jellymind/viewer';
 import type { Connection } from './connect.ts';
+import { openFilm, type Film } from './film.ts';
+import { Friendly } from './problems.ts';
+import { showOf } from './title.ts';
 
 /** How often the JellyMind server is asked what other devices changed. */
 const KEPT_EVERY_MS = 60_000;
@@ -150,6 +153,25 @@ export class Viewer {
       // The genres do without it.
     }
     return { id: 'related', title: 'In the same genres', shape: 'poster', cards: related(this.#library.titles(), card, 6) };
+  }
+
+  /** A title to be played. For a show, the episode that is next. */
+  async film(id: string, fromStart: boolean): Promise<Film> {
+    const similar = async (about: string) => (await this.#ask<{ id: string }[]>('GET', `similar?${new URLSearchParams({ id: about, limit: '40' })}`)).map((f) => f.id);
+    let playing = id;
+    if (this.card(id)?.type === 'Series') {
+      const { next } = showOf((await this.details(id)).episodes, this.nextOf(id));
+      if (!next) throw new Friendly('This show has no episodes yet');
+      playing = next.id;
+    }
+    const film = await openFilm(this.#client, this.#library, playing, { similar, fromStart });
+    return {
+      ...film,
+      record: async (position, moment, plan) => {
+        await film.record(position, moment, plan);
+        if (moment === 'stop') this.#later();
+      },
+    };
   }
 
   /** On Jellyfin, or on the JellyMind server while Jellyfin may not be changed. */

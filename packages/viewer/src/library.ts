@@ -12,6 +12,8 @@ const SMART = /\s*\[smart\]\s*$/i;
 
 const CODECS: Record<string, string> = { mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', h264: 'H.264', hevc: 'HEVC', vc1: 'VC-1' };
 
+/** For Jellyfin, where it is the one that plays: with these it knows that a conversion is still wanted. */
+export interface HowPlayed { session?: string; method?: 'DirectPlay' | 'DirectStream' | 'Transcode' }
 export interface Person { name: string; role: string; photo?: string }
 export interface Details {
   card: Card;
@@ -503,19 +505,19 @@ export class LibraryService {
   }
 
   /** True when something in the Watch later queue was finished. */
-  async record(id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<boolean> {
+  async record(id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop', how: HowPlayed = {}): Promise<boolean> {
     const item = await this.item(id);
-    await this.#report(item, id, position, duration, event);
+    await this.#report(item, id, position, duration, event, how);
     return event === 'stop' && !!settle(position, duration).played && finishedIn(this.#data.later, id, item.SeriesId);
   }
-  async #report(item: BaseItemDto, id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop'): Promise<void> {
+  async #report(item: BaseItemDto, id: string, position: number, duration: number, event: 'start' | 'tick' | 'stop', { session, method = 'DirectStream' }: HowPlayed): Promise<void> {
     if (this.#local) {
       if (event !== 'start') await this.#store(item, settle(position, duration));
       return;
     }
-    const info = { ItemId: id, MediaSourceId: item.MediaSources?.[0]?.Id ?? id, PositionTicks: Math.round(position * TICKS) };
-    if (event === 'start') await this.#client.reportStart({ ...info, CanSeek: true, PlayMethod: 'DirectStream' });
-    else if (event === 'tick') await this.#client.reportProgress({ ...info, CanSeek: true, PlayMethod: 'DirectStream' });
+    const info = { ItemId: id, MediaSourceId: item.MediaSources?.[0]?.Id ?? id, PositionTicks: Math.round(position * TICKS), ...(session ? { PlaySessionId: session } : {}) };
+    if (event === 'start') await this.#client.reportStart({ ...info, CanSeek: true, PlayMethod: method });
+    else if (event === 'tick') await this.#client.reportProgress({ ...info, CanSeek: true, PlayMethod: method });
     else {
       await this.#client.reportStopped(info);
       this.#keep(await this.#client.itemsById([id]));

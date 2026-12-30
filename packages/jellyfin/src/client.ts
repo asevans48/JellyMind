@@ -5,10 +5,10 @@ import type {
 } from '@jellyfin/sdk/lib/generated-client/models/index.js';
 import { getAuthenticationApi } from '@jellyfin/sdk/lib/utils/api/authentication-api.js';
 import type { JellyfinConfig } from '@jellymind/contracts';
-import axios, { type AxiosInstance } from 'axios';
+import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
 import { ApprovalRegistry } from './approvals.ts';
 import { deviceProfile, type Device } from './device.ts';
-import { PlaybackRefused, workIn, type PlaybackOptions, type PlaybackPlan } from './playback.ts';
+import { PlaybackRefused, workIn, type FilePlan, type PlaybackOptions, type PlaybackPlan } from './playback.ts';
 import { decide, REVIEWED_VERSION, type PolicyMode } from './policy.ts';
 
 export class ReadOnlyViolation extends Error {
@@ -96,6 +96,15 @@ const withoutRequest = (e: unknown): never => {
   const { code } = (e ?? {}) as { code?: unknown };
   throw new JellyfinError(typeof code === 'string' ? { code } : {});
 };
+/**
+ * Where the platform follows redirects whatever it is told, as on Vega, an answer from anywhere else than the address that
+ * was checked is no answer. Node follows none, and says nothing here.
+ */
+const fromWhereItWasAsked = (response: AxiosResponse): AxiosResponse => {
+  const { responseURL } = (response.request ?? {}) as { responseURL?: string };
+  if (responseURL && new URL(responseURL).href !== new URL(axios.getUri(response.config)).href) throw new JellyfinError({ code: 'ERR_REDIRECTED' });
+  return response;
+};
 const statusOf = (e: unknown) => (e instanceof JellyfinError ? e.status : undefined);
 const path = (template: string, id: string) => template.replace('{id}', encodeURIComponent(id));
 
@@ -136,7 +145,7 @@ export class JellyfinClient {
       return request;
     });
     // The SDK sends with this instance too, so no request has another way out.
-    this.#http.interceptors.response.use(undefined, withoutRequest);
+    this.#http.interceptors.response.use(fromWhereItWasAsked, withoutRequest);
     this.#jellyfin = new Jellyfin({
       clientInfo: { name: 'JellyMind', version: identity.version },
       deviceInfo: { name: identity.deviceName, id: identity.deviceId },
@@ -460,6 +469,19 @@ export class JellyfinClient {
     const url = `${this.#config.url}${at}`;
     this.assertAllowed('GET', url);
     return { ...plan, kind: 'stream', work, reasons, url };
+  }
+
+  /**
+   * Asks for the first bytes of a planned file, before a player does. A player that sends the sign-in to wherever it is
+   * redirected must not be given an address that redirects, and a file that is gone is a plain error here.
+   */
+  async checkFile(plan: FilePlan): Promise<void> {
+    const enough = new AbortController();
+    await this.#http.get(plan.url, {
+      headers: { Authorization: plan.authorization, Range: 'bytes=0-1' }, responseType: 'arraybuffer', signal: enough.signal,
+      // Should the range be passed over, that is no reason to read a whole film.
+      onDownloadProgress: ({ loaded }) => loaded > 1_000_000 && enough.abort(),
+    });
   }
 
   async #mayConvert(): Promise<{ video: boolean; sound: boolean; repackage: boolean }> {

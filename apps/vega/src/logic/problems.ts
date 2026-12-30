@@ -1,4 +1,4 @@
-import { JellyfinError } from '@jellymind/jellyfin';
+import { JellyfinError, PlaybackRefused, type Refusal } from '@jellymind/jellyfin';
 
 /** Shown to the viewer as it is. */
 export class Friendly extends Error {}
@@ -8,10 +8,20 @@ export const refused = (e: unknown): boolean => e instanceof JellyfinError && (e
 /** Nobody answered, so trying again later may help. */
 export const unanswered = (e: unknown): boolean => e instanceof JellyfinError && e.status === undefined;
 
+const REFUSED: Record<Refusal, string> = {
+  'not-allowed': 'This has to be converted for your television, and your Jellyfin account may not do that. Whoever runs your Jellyfin server can allow it',
+  'no-way': 'Jellyfin has no way to play this on a television',
+  'not-examined': 'Jellyfin has not looked into the file of this title yet, so it cannot be played',
+};
+/** Trying again would end the same way. */
+export const hopeless = (e: unknown): boolean => e instanceof PlaybackRefused;
+
 /** What went wrong, for the viewer. Never holds what was sent. */
 export function explain(e: unknown): string {
   if (e instanceof Friendly) return e.message;
+  if (e instanceof PlaybackRefused) return REFUSED[e.reason];
   if (e instanceof JellyfinError) {
+    if (e.code === 'ERR_REDIRECTED') return 'Jellyfin sent this somewhere else, so JellyMind stopped. Use the address where Jellyfin itself answers';
     if (refused(e)) return 'Jellyfin did not accept that';
     return e.status === undefined ? 'Jellyfin could not be reached' : `Jellyfin answered with an error (${e.status})`;
   }

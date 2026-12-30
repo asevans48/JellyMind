@@ -44,8 +44,9 @@ export const SHELF = 24 + POSTER.height + 2 * ROOM + 16;
 
 export interface ShelfProps { row: HomeRow; onFocus?: ((at: Card | ListCard) => void) | undefined; first?: boolean }
 export const isLists = (row: HomeRow): row is ListRow => 'lists' in row;
+/** As on the desktop, a wide card plays and a poster opens the title's page. */
 export const Shelf = memo(function Shelf({ row, onFocus, first = false }: ShelfProps) {
-  const { open, go } = useDesk();
+  const { open, go, play } = useDesk();
   const lists = isLists(row);
   return (
     <View style={{ height: SHELF }}>
@@ -55,7 +56,7 @@ export const Shelf = memo(function Shelf({ row, onFocus, first = false }: ShelfP
           draw={(l, _, focused) => <ListTile list={l} onPress={() => go({ name: 'list', id: l.id })} onFocus={focused} />} />
       ) : row.shape === 'wide' ? (
         <Track items={row.cards} width={WIDE.width} height={POSTER.height} keyOf={(c) => c.id} onFocus={(c) => onFocus?.(c)}
-          draw={(c, i, focused) => <WideCard card={c} first={first && i === 0} onPress={() => open(c)} onFocus={focused} />} />
+          draw={(c, i, focused) => <WideCard card={c} first={first && i === 0} onPress={() => (c.type === 'Series' ? open(c) : play(c.id))} onFocus={focused} />} />
       ) : (
         <Track items={row.cards} width={POSTER.width} height={POSTER.height} keyOf={(c) => c.id} onFocus={(c) => onFocus?.(c)}
           draw={(c, i, focused) => <PosterCard card={c} first={first && i === 0} onPress={() => open(c)} onFocus={focused} />} />

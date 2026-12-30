@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { useTVEventHandler } from '@amazon-devices/react-native-kepler';
 import type { Card, ListCard } from '@jellymind/app-logic';
-import { about } from '../logic/title.ts';
+import { about, playLabel } from '../logic/title.ts';
 import type { HomeRow } from '../logic/viewer.ts';
 import { Icon } from './icons.tsx';
 import { Backdrop, Button, Keep, Message, titles, useDesk } from './parts.tsx';
@@ -46,7 +47,7 @@ function Billboard({ at, why }: { at: Card | ListCard; why: string | undefined }
 const cardsOf = (r: HomeRow | undefined): readonly (Card | ListCard)[] => (!r ? [] : 'cards' in r ? r.cards : r.lists);
 
 export function Home({ handle, shown }: { handle: Ref<HomeHandle>; shown: boolean }) {
-  const { viewer, open } = useDesk();
+  const { viewer, open, play } = useDesk();
   const { hero, heroWhy, rows } = useSyncExternalStore(viewer.subscribe, viewer.home);
   /** The card or list that has the focus. Undefined for the suggestion. */
   const [focused, setFocused] = useState<string>();
@@ -97,6 +98,12 @@ export function Home({ handle, shown }: { handle: Ref<HomeHandle>; shown: boolea
   }), [hero, focused, start]);
   // Cards are made anew after every change, so what is shown is looked up by its id.
   const at = useMemo(() => (focused === undefined ? undefined : rows.flatMap(cardsOf).find((c) => c.id === focused) ?? viewer.card(focused)), [focused, rows, viewer]) ?? hero;
+  // Select plays what is in a landscape row, so its page needs another way in.
+  const standing = rows[place];
+  const plays = !!standing && 'shape' in standing && standing.shape === 'wide';
+  useTVEventHandler(({ eventType, eventKeyAction }: { eventType: string; eventKeyAction?: number }) => {
+    if (shown && eventType === 'menu' && eventKeyAction !== 1 && focused !== undefined && at && !('items' in at)) open(at);
+  });
   const atHero = () => {
     setFocused(undefined);
     setWithin(undefined);
@@ -105,13 +112,14 @@ export function Home({ handle, shown }: { handle: Ref<HomeHandle>; shown: boolea
   if (!rows.length && !hero) return <Message>There are no movies or shows in this library yet.</Message>;
   return (
     <View style={StyleSheet.absoluteFill}>
-      {at && <Billboard at={at} why={focused === undefined ? heroWhy : undefined} />}
+      {at && <Billboard at={at} why={focused === undefined ? heroWhy : plays ? 'Select plays it. The menu button opens its page' : undefined} />}
       <FlatList
         ref={list} data={rows} keyExtractor={(r) => r.id} style={styles.rows} contentContainerStyle={styles.end} showsVerticalScrollIndicator={false} scrollEnabled={false}
         initialNumToRender={3} maxToRenderPerBatch={2} windowSize={5} getItemLayout={(_, index) => ({ length: SHELF, offset: head + SHELF * index, index })}
         ListHeaderComponent={hero ? (
           <View key={visits} style={styles.actions}>
-            <Button first primary icon="info" label="Details" onPress={() => open(hero)} onFocus={atHero} />
+            <Button first primary icon="play" label={playLabel(hero)} onPress={() => play(hero.id)} onFocus={atHero} />
+            <Button icon="info" label="Details" onPress={() => open(hero)} onFocus={atHero} />
             <Keep card={hero} onFocus={atHero} />
           </View>
         ) : null}

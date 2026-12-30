@@ -13,6 +13,8 @@ export interface Desk {
   viewer: Viewer;
   go(view: Page): void;
   open(card: Card): void;
+  /** Plays a title. For a show, the episode that is next. */
+  play(id: string, fromStart?: boolean): void;
   say(text: string): void;
   /** Saves something, and says what came of it. */
   attempt(work: () => Promise<void>, done: string): void;

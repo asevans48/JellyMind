@@ -99,12 +99,23 @@ export class VirtualDevice {
       }
     }
   }
+  /** Everything the device logs from now on, as it comes. It ends with the device. */
+  log(hear: (text: string) => void): void {
+    // Without following it, the log says nothing at all on this device.
+    const child = spawn('/bin/bash', ['-c', 'source "$0" && exec vega exec vda -s "$1" shell loggingctl log -f', join(VEGA, 'env'), NAME], { stdio: ['ignore', 'pipe', 'ignore'] });
+    child.once('error', () => {});
+    child.stdout.setEncoding('utf8').on('data', hear);
+  }
   async run(vpkg: string, app: string): Promise<void> {
     await vega(['vega', 'run-app', vpkg, app, '-d', 'VirtualDevice']);
   }
   async again(app: string): Promise<void> {
     await vega(['vega', 'device', 'terminate-app', '-d', 'VirtualDevice', '-a', app]);
     await vega(['vega', 'device', 'launch-app', '-d', 'VirtualDevice', '-a', app]);
+  }
+  /** Back to an app that is running, as from Vega's own Home. The SDK's "launch-app" would end it first. */
+  async return(app: string): Promise<void> {
+    await this.shell(`vlcm launch-app pkg://${app}`);
   }
   /** Keys of the remote, such as "DOWN DOWN SELECT", at the pace of a person. */
   async press(keys: string): Promise<void> {

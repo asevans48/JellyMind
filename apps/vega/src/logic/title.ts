@@ -41,10 +41,10 @@ export function caption(card: Card, now: number): string {
   if (card.position) return facts(`${runtime(left(card))} left`, ago(card.lastPlayed, now));
   return facts(card.year, runtime(card.duration));
 }
-/** What the main button will do once there is a player. */
+/** What the main button does. */
 export function playLabel(card: Card, next?: Card): string {
   if (card.type !== 'Series') return card.position ? 'Resume' : 'Play';
   return next ? `${next.position ? 'Resume' : 'Play'} ${episodeCode(next)}`.trim() : 'Play';
 }
-/** Selecting an episode on Home opens its show, as there is no page for one episode. */
+/** An episode has no page of its own, so its show is opened. */
 export const pageOf = (card: Card): string => (card.type === 'Episode' && card.seriesId ? card.seriesId : card.id);

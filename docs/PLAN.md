@@ -908,7 +908,7 @@ a second, and accepted the stop. So the question, the playlists, the pieces and 
 the real server as on the mock. One run says nothing about a whole episode, a film, a jump, two
 viewers at once, or how busy the PC gets.
 
-Not checked: anything on a real stick.
+Not checked: anything on a real stick. The app's player is described under "Fire TV: the player".
 
 **6. A load test.** Built, for one process. `pnpm load` starts the mock Jellyfin with an invented library,
 a stand-in AI server that takes four at a time and lines the rest up, and the real server in a process of
@@ -1222,8 +1222,7 @@ code, shown at once, or by name and password, with read-only on unless turned of
 rows from the same code, with their reasons. A film's page and a show's page have what the desktop's have:
 seasons, episodes, progress, My list, Watch later, More like this. A playlist or collection opens as a grid.
 Back goes back, and leaves the app only from the top of Home. When Jellyfin is away at the start the viewer
-stays signed in and the app tries again. Play and Resume are there and say that playing comes next. Search,
-Channels and My list are in the menu, marked "Later". Rating, hiding, marking watched and See all are not on
+stays signed in and the app tries again. Search, Channels and My list are in the menu, marked "Later". Rating, hiding, marking watched and See all are not on
 the TV yet.
 
 How it is built:
@@ -1248,6 +1247,57 @@ How it is built:
   the virtual device without a window, walks from connecting to signing out with the remote's keys, and saves
   a picture of each screen. Vega's own tools take no pictures of the virtual device, so the emulator
   underneath is started with its picture service, on this machine's own address and for that request alone.
+
+### Fire TV: the player
+
+Built 2026-12-30, on the virtual device against the mock. Play and Resume play: from a film's page, an
+episode, and the wide cards on Home (a poster opens its page; the remote's menu button opens a wide card's
+page). The app asks Jellyfin how to play a title and gets the file as it is or Jellyfin's stream, jumps to
+the place itself, and tells Jellyfin to stop converting after the player has stopped: on Back, at the end,
+on an error, on signing out, and when the viewer leaves for Vega's Home. Arrows move 10 seconds and the
+skip keys 30, quick presses are gathered into one jump, and the controls hide after 4 seconds. A title with
+more than one sound track or subtitle offers the choice, which starts the stream again at the same place.
+At the end the next episode, or after a film a similar one, starts after a countdown of 10 seconds that can
+be skipped or called off, from the same code as on the desktop. An account that may not convert, and a
+video that never starts within 30 seconds, get a plain message and a way back. "Start over" is on a film's
+page when there is a saved place.
+
+Progress: with read-only off, start, progress every 10 seconds and stop are reported to Jellyfin, the start
+only once the picture really moves. With read-only on, Jellyfin gets only the question how to play, and the
+place is kept as the desktop keeps it. A stream that ends long before the title does counts as a failure,
+not as watched.
+
+What Vega's player does, found while building:
+
+- *It sends request headers, but puts a backslash before every quote,* and Jellyfin then cannot read the
+  sign-in. The app gives the player the same header without quotes, which Jellyfin's parser reads. Checked on
+  the owner's Jellyfin with two reads on 2026-12-30: both forms are accepted. So a file plays as it is with
+  no token in its address.
+- *It writes the address of a stream piece that fails into the device's log,* and that address holds the
+  viewer's token. Seen when a conversion was broken on purpose (40 lines); none in a normal run. The app
+  cannot stop that short of building stream addresses itself, which it must not. The README's command for
+  reading the log takes the token out before it reaches a file. Whoever can read the stick's log can read a
+  token after a failed stream.
+- *It follows a redirect and takes the sign-in header along* to another host. The client's own requests do
+  not carry the header along, but used to accept the stranger's answer, and a redirect of the sign-in passes
+  the password on. Now an answer from another address than the one asked is refused, and the app asks for
+  the first bytes of a file itself before the player gets its address. Not prevented: a server that
+  redirects only the sign-in itself, or a file only after that check. Both need a Jellyfin server that
+  misbehaves on purpose.
+- A jump before the player knows the title's length is lost, so the app waits for that.
+- Some failures give no event at all, hence the time limit.
+- Letting go of Select also presses the button on the page behind, which reopened the player after Back
+  until that was caught.
+- The SDK's command to start an app ends a running one first. The device test comes back to the app with
+  `vlcm launch-app`, and the app keeps its place.
+
+Not verified: anything on a real stick (speed, 4K, HDR, surround sound, the remote). Subtitles drawn into
+the picture: the right track is asked for, but the mock draws none, so none were seen. The screen reader
+probably does not read the player's controls. When an episode is finished from Home, the focus lands on the
+neighbouring card.
+
+To check on the stick first: a file that plays as it is, a converted film with a subtitle, and leaving in
+the middle of one. The README has the steps, under "Try it on your Fire TV stick".
 
 Open, and to settle before the app is used daily:
 

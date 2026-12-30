@@ -82,6 +82,57 @@ beside it, with `before-restore` in its name.
 
 **To update**, run `stop`, replace the folder's contents with the new version, run the first three commands of step 3 again, and then `start`.
 
+## Try it on your Fire TV stick
+
+For a stick with Vega OS, Amazon's newer system. Older ones run Fire OS and cannot start this app. You need a Mac with
+[Amazon's Vega tools](https://developer.amazon.com/docs/vega/latest/) and an Amazon developer account (free), with the stick on the same home network,
+and the JellyMind server running beside Jellyfin. `<stick>` is the stick's address: Settings, My Fire TV, About, Network.
+
+The build and the log command were tried, the log on Amazon's virtual Fire TV. The menus, `devmode`, `connect` and installing on a real
+stick were not, as none was at hand: they are from [Amazon's](https://developer.amazon.com/docs/vega/2.0/developer-mode)
+[pages](https://developer.amazon.com/docs/vega/2.0/vda-over-tcpip) and the tools' own help.
+
+1. **Build it**, in this folder:
+
+   ```sh
+   source ~/vega/env
+   pnpm install
+   npx -y pnpm@12.31.0 install --frozen-lockfile --dir apps/vega
+   npx -y pnpm@12.31.0 --dir apps/vega run build
+   ```
+
+2. **Turn on developer mode, once.** On the stick: Settings, My Fire TV, About, then press the middle button seven times on the stick's name.
+   Go back, open Developer options, then Developer Mode, then Continue. It shows a code that is good for five minutes. On the Mac:
+
+   ```sh
+   vega devmode login                       # opens the browser
+   vega devmode enable-device --code <code>
+   ```
+
+   The stick restarts.
+3. **Let it be reached over the network, once.** On the stick: Settings, My Fire TV, Developer options, Connection Mode, "Use standard port 5555",
+   Continue. It restarts again. While this is on, use the stick only in a network you trust; choose USB there to turn it off.
+4. **Connect, install and start:**
+
+   ```sh
+   vega exec vda connect <stick>:5555
+   vega device list                         # the stick should be in it
+   vega run-app apps/vega/build/armv7-release/vega_armv7.vpkg com.jellymind.tv.main -d <stick>:5555
+   ```
+
+   For a newer version, build again and repeat the last line.
+5. **In the app**, type the address of the JellyMind server, not Jellyfin's: that of the PC it runs on, with port 8765 unless you changed it, such as
+   `192.168.1.10:8765`. Then sign in with the code, or with your Jellyfin name and password. It starts in read-only mode, like the other apps.
+
+**If something fails**, run this, do it again on the stick, and stop with Ctrl+C:
+
+```sh
+vega exec vda -s <stick>:5555 shell loggingctl log -f | sed -lE 's/((ApiKey|api_key|Token)=)[^&, ]*/\1removed/g' > jellymind-tv.log
+```
+
+The `sed` part takes out the key to your Jellyfin account, which Vega's own player writes down with the address of a video that fails. The log still
+names your servers' addresses, so look through it before you give it to anyone.
+
 ## Package it
 
 ```sh
@@ -116,7 +167,7 @@ The Fire TV app has its own dependencies and lock file, and needs [Amazon's Vega
 ```sh
 npx -y pnpm@12.31.0 install --frozen-lockfile --dir apps/vega
 node apps/vega/typecheck.ts     # its types; `pnpm check` covers its lint and unit tests
-node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega
+node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega. Needs ffmpeg; about 6 minutes
 ```
 
 How many viewers the server can take:

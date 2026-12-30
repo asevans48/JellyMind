@@ -3,12 +3,15 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FakeEmbedder } from '@jellymind/ai';
 import { loadConfig } from '@jellymind/contracts';
-import { MOCK_API_KEY, MOCK_USER, MockJellyfin } from '@jellymind/jellyfin-mock';
+import { CLIPS, MOCK_API_KEY, MOCK_USER, MockJellyfin, USER_ID } from '@jellymind/jellyfin-mock';
+import type { FilePlan } from '@jellymind/jellyfin';
 import { PostgresStore } from '@jellymind/store-postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { pglite } from '../../../packages/store-postgres/test/pglite.ts';
 import { run, type Running } from '../../server/src/run.ts';
 import { Keep } from '../src/logic/keep.ts';
+import { withoutQuotes } from '../src/logic/film.ts';
+import { explain } from '../src/logic/problems.ts';
 import { Session, type State } from '../src/logic/session.ts';
 import type { Viewer } from '../src/logic/viewer.ts';
 
@@ -225,4 +228,74 @@ it('asks for pictures in few widths, without the sign-in in the address', async 
   expect((await fetch(url)).status).toBe(200);
   expect(viewer.picture('http://elsewhere/picture.png', 100)).toBeUndefined();
   expect(viewer.picture(undefined, 100)).toBeUndefined();
+});
+
+/** A file for a title, long enough for a place to be kept. */
+const give = (name: string, clip: keyof typeof CLIPS): string => {
+  const id = mock.titles.find((t) => t.Name === name)?.Id ?? '';
+  mock.files.set(id, { ...CLIPS[clip], seconds: 400 });
+  return id;
+};
+it('plays a file as it is, and keeps the place away from Jellyfin in read-only', async () => {
+  const before = mock.writes.length;
+  const id = give('Paper Lanterns', 'MP4, H.264 + AAC');
+  const { viewer } = await signedIn(true);
+  const film = await viewer.film(id, false);
+  expect(film).toMatchObject({ title: 'Paper Lanterns', subtitle: '', duration: 400, startAt: 0, sounds: [{ index: 1 }], subtitles: [{ index: 2 }] });
+  const plan = await film.plan(0, { subtitle: null });
+  expect(plan).toMatchObject({ kind: 'file', start: 0 });
+  // Looked at once before the player gets it.
+  expect(mock.requests.at(-1)).toMatchObject({ method: 'GET', path: expect.stringContaining('/stream') });
+  // As Vega's player sends it, and as it would arrive with the quotes left in.
+  const answer = async (authorization: string) => (plan.kind === 'file' ? (await fetch(plan.url, { headers: { authorization, range: 'bytes=0-1' } })).status : 0);
+  const { authorization } = plan as FilePlan;
+  expect(await answer(withoutQuotes(authorization))).toBe(200);
+  expect(await answer(authorization.replaceAll('"', '\\"'))).toBe(401);
+  await film.record(0, 'start', plan);
+  await film.record(150, 'stop', plan);
+  await film.done(plan);
+  expect(changesSince(before)).toEqual(['POST /Items/{itemId}/PlaybackInfo']);
+  await vi.waitFor(() => expect(viewer.home().rows.find((r) => r.id === 'finish')).toMatchObject({ cards: expect.arrayContaining([expect.objectContaining({ id, position: 150 })]) }));
+  expect((await viewer.film(id, false)).startAt).toBe(150);
+  expect((await viewer.film(id, true)).startAt).toBe(0);
+});
+it('has a file converted, says so to Jellyfin otherwise, and ends the conversion', async () => {
+  const id = give('Spare Keys', 'MKV, MPEG-2 + AC-3');
+  const { viewer } = await signedIn(false);
+  const before = mock.writes.length;
+  const film = await viewer.film(id, false);
+  const plan = await film.plan(100, { subtitle: null });
+  expect(plan).toMatchObject({ kind: 'stream', work: 'converted', start: 100 });
+  // The first piece is what starts it.
+  if (plan.kind === 'stream') await fetch(`${mock.url}/Videos/${id}/hls1/main/0.ts?${new URL(plan.url).searchParams}&runtimeTicks=0&actualSegmentLengthTicks=1`);
+  expect(mock.conversions).toHaveLength(1);
+  await film.record(100, 'start', plan);
+  expect(mock.writes.at(-1)?.body).toMatchObject({ PlayMethod: 'Transcode', PlaySessionId: plan.playSessionId, PositionTicks: 1e9 });
+  const other = await film.plan(120, { sound: 1, subtitle: 2 }, plan);
+  expect(mock.conversions).toHaveLength(0);
+  expect(mock.writes.at(-1)?.body).toMatchObject({ AudioStreamIndex: 1, SubtitleStreamIndex: 2, StartTimeTicks: 1.2e9 });
+  await film.record(120, 'stop', other);
+  await film.done(other);
+  expect(changesSince(before)).toEqual([
+    'POST /Items/{itemId}/PlaybackInfo', 'POST /Sessions/Playing', 'DELETE /Videos/ActiveEncodings', 'POST /Items/{itemId}/PlaybackInfo', 'POST /Sessions/Playing/Stopped', 'DELETE /Videos/ActiveEncodings',
+  ]);
+  expect(viewer.card(id)?.position).toBe(120);
+});
+it('says in words that an account may not have a film converted', async () => {
+  const id = give('Spare Keys', 'MKV, MPEG-2 + AC-3');
+  const { viewer } = await signedIn(true);
+  mock.rights.set(USER_ID, { video: false, sound: false, repackage: true });
+  const film = await viewer.film(id, false);
+  const said = await film.plan(0, { subtitle: null }).catch(explain);
+  mock.rights.delete(USER_ID);
+  expect(said).toContain('your Jellyfin account may not do that');
+});
+it('plays the next episode of a show, and suggests what follows', async () => {
+  const { viewer } = await signedIn(true);
+  const idOf = (name: string) => mock.titles.find((t) => t.Name === name)?.Id ?? '';
+  const film = await viewer.film(idOf('Hollow Pines'), false);
+  expect(film).toMatchObject({ title: 'Hollow Pines', subtitle: 'S1 E1 · Arrival', next: { title: 'The Quarry' } });
+  const last = await viewer.film(idOf('Frost Line'), false);
+  expect(last.next).toBeUndefined();
+  expect((await (await viewer.film(idOf('Low Tide'), false)).after())?.type).toBe('Movie');
 });

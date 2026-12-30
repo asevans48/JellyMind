@@ -4,9 +4,8 @@ import { join } from 'node:path';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
 import { fingerprint, indexPages } from '@jellymind/sync';
-import { LibraryService, Overlay, WatchLater } from '@jellymind/viewer';
+import { afterTitle, LibraryService, Overlay, WatchLater } from '@jellymind/viewer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { afterTitle } from '../src/main/after.ts';
 import { JsonFile } from '../src/main/store-file.ts';
 
 let mock: MockJellyfin;

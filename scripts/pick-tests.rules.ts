@@ -86,7 +86,6 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
   ['apps/desktop/src/main/channel-job.ts', ['channels'], 'works out a channel asked for in the console'],
   ['apps/desktop/src/main/desk.ts', ['signed-in', 'read-only', 'channels'], 'carries out what the console is asked'],
   ['apps/desktop/src/main/ask.ts', ['signed-in', 'read-only', 'channels', 'remote', 'voice'], 'answers searches, tasks, "find a channel" and spoken requests'],
-  ['apps/desktop/src/main/after.ts', ['endings'], 'what starts after a title is over, when nothing is queued'],
   ['apps/desktop/src/main/follow.ts', ['updates'], 'notices changes on the server'],
   ['apps/desktop/src/main/media.ts', PLAYS, 'the parts that play something'],
   ['apps/desktop/src/main/playback.ts', PLAYS, 'the parts that play something'],
@@ -126,6 +125,8 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
   ['packages/viewer/src/local-lists.ts', ['read-only'], 'lists kept on this device'],
   ['packages/viewer/src/overlay.ts', ['read-only', 'endings', 'channels', 'remote'], 'marks kept on this device: every part that watches or saves in read-only mode'],
   ['packages/viewer/src/server-data.ts', ['remote'], 'only used with a JellyMind server'],
+  ['packages/viewer/src/after.ts', ['endings'], 'what starts after a title is over, when nothing is queued'],
+  ['packages/viewer/src/playing.ts', PLAYS, 'the parts that play something'],
   ['packages/viewer/src/ask.ts', ['remote'], 'only used with a JellyMind server'],
   ['packages/viewer/', ALL, 'the titles on every screen, and marks, lists, the queue and channels together'],
   ['packages/jellyfin-mock/', ALL, 'the Jellyfin that every part talks to'],
@@ -151,6 +152,7 @@ export const LIVE: readonly (readonly [pattern: string, why: string])[] = [
   ['packages/viewer/src/library.ts', 'reads titles from Jellyfin, and sends marks and lists'],
   ['apps/desktop/src/main/media.ts', 'reads the video from Jellyfin'],
   ['apps/desktop/src/main/playback.ts', 'asks Jellyfin how to play a title, and reports progress'],
+  ['packages/viewer/src/playing.ts', 'asks Jellyfin about a title that is to be played'],
   ['apps/desktop/src/main/follow.ts', 'decides how often Jellyfin is asked'],
 ];
 /** Changes to what `survey.ts` counts. */

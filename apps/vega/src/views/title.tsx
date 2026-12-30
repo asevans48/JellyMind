@@ -9,13 +9,12 @@ import { Focusable } from './remote.tsx';
 import { Shelf, SHELF, Track } from './shelf.tsx';
 import { color, PAGE, ROOM, safe, screen, type } from './theme.ts';
 
-const NOT_YET = 'Playing comes in the next version of this app';
 /** How far down the page each part is moved when the focus is in it. */
 const SEASONS = 24 + 44;
 const EPISODES = SEASONS + POSTER.height + 2 * ROOM + 52;
 
 function Episodes({ card, episodes, onFocus }: { card: Card; episodes: readonly Card[]; onFocus(): void }) {
-  const { viewer, say } = useDesk();
+  const { viewer, play } = useDesk();
   const show = useMemo(() => showOf(episodes, viewer.nextOf(card.id)), [episodes, viewer, card.id]);
   const [chosen, setChosen] = useState<number>();
   const [focused, setFocused] = useState<Card>();
@@ -39,7 +38,7 @@ function Episodes({ card, episodes, onFocus }: { card: Card; episodes: readonly 
         }}
         draw={(e, _, focus) => (
           <WideCard card={e} title={`${e.episode ?? ''}  ${e.title}`.trim()} line={e.position ? `${runtime(left(e))} left` : e.id === show.next?.id && !e.played ? `Up next · ${runtime(e.duration)}` : runtime(e.duration)}
-            onPress={() => say(NOT_YET)} onFocus={focus} />
+            onPress={() => play(e.id)} onFocus={focus} />
         )} />
       <Text style={[type.body, styles.aboutEpisode]} numberOfLines={2}>{about?.overview}</Text>
     </View>
@@ -47,7 +46,7 @@ function Episodes({ card, episodes, onFocus }: { card: Card; episodes: readonly 
 }
 
 export function Title({ id }: { id: string }) {
-  const { viewer, say } = useDesk();
+  const { viewer, play } = useDesk();
   const home = useSyncExternalStore(viewer.subscribe, viewer.home);
   const [details, setDetails] = useState<Details>();
   const [alike, setAlike] = useState<Row>();
@@ -85,9 +84,9 @@ export function Title({ id }: { id: string }) {
         {problem !== '' && <Text style={[type.small, { color: color.warning }]}>{problem}</Text>}
       </View>
       <View style={styles.actions}>
-        <Button first primary icon="play" label={playLabel(card, next)} onPress={() => say(NOT_YET)} onFocus={() => to(0)} />
+        <Button first primary icon="play" label={playLabel(card, next)} onPress={() => play(next?.id ?? id)} onFocus={() => to(0)} />
+        {card.type === 'Movie' && card.position > 0 && <Button icon="restart" label="Start over" onPress={() => play(id, true)} onFocus={() => to(0)} />}
         <Keep card={card} onFocus={() => to(0)} />
-        <Text style={[type.small, styles.notYet]}>{NOT_YET}</Text>
       </View>
       {episodes.length > 0 && <Episodes card={card} episodes={episodes} onFocus={() => to(HEAD - 22)} />}
       {alike && alike.cards.length > 0 && <Shelf row={alike} onFocus={() => to(episodes.length ? HEAD + SEASONS : HEAD - (screen.height - SHELF - safe.y))} />}
@@ -103,7 +102,6 @@ const styles = StyleSheet.create({
   resume: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 2 },
   progress: { width: 220 },
   actions: { height: 84, flexDirection: 'row', alignItems: 'center', gap: 14, paddingLeft: ROOM },
-  notYet: { color: color.muted },
   seasons: { height: 44, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: ROOM },
   season: { height: 30, borderRadius: 15, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: color.raised },
   chosen: { backgroundColor: color.text },

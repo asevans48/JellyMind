@@ -50,9 +50,9 @@ const signingIn = (server: FoundServer, device: Device) => new JellyfinClient(
   { url: server.jellyfin.address, readOnly: true, allowTranscode: false, allowSignIn: true },
   { deviceId: device.id, deviceName: 'JellyMind on Fire TV', version: device.version },
 );
-/** For everything after that. */
+/** For everything after that. A television cannot convert video itself, so it may ask Jellyfin to. */
 export const clientFor = (c: Connection, device: Device): JellyfinClient => new JellyfinClient(
-  { url: c.server.jellyfin.address, userId: c.userId, username: c.username, apiKey: c.token, readOnly: c.readOnly, allowTranscode: false, allowSignIn: false },
+  { url: c.server.jellyfin.address, userId: c.userId, username: c.username, apiKey: c.token, readOnly: c.readOnly, allowTranscode: true, allowSignIn: false },
   { deviceId: device.id, deviceName: 'JellyMind on Fire TV', version: device.version },
 );
 

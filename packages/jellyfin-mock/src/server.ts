@@ -70,6 +70,28 @@ type Handler = (ctx: Context) => Reply;
 
 const split = (ids: string | null) => (ids ?? '').split(',').filter(Boolean).map(plain);
 const plain = (id: unknown) => String(id ?? '').replaceAll('-', '').toLowerCase();
+/**
+ * What stands in an Authorization header, read letter by letter as the real server does it (`GetParts` in its
+ * AuthorizationContext.cs). Values need no quotes there, and a backslash before a quote spoils the value.
+ */
+function credentials(header = ''): Record<string, string> {
+  const [, name = '', all = ''] = /^(\S+) (.*)$/.exec(header) ?? [];
+  const parts: Record<string, string> = {};
+  if (name.toLowerCase() !== 'mediabrowser') return parts;
+  let [quoted, from, key] = [false, 0, ''];
+  const keep = (to: number) => {
+    if (from < to) parts[key] = decodeURIComponent(all.slice(from, to).replace(/^"+|"+$/g, ''));
+  };
+  for (const [i, c] of [...all].entries()) {
+    if (c === '"') quoted = !quoted;
+    else if (c === ',' && !quoted) {
+      keep(i);
+      [from, key] = [i + 1, ''];
+    } else if (c === '=' && !quoted) [key, from] = [all.slice(from, i).trim(), i + 1];
+  }
+  keep(all.length);
+  return parts;
+}
 const PUBLIC = new Set([
   'GET /System/Info/Public', 'GET /QuickConnect/Enabled', 'POST /Users/AuthenticateByName',
   'POST /QuickConnect/Initiate', 'GET /QuickConnect/Connect', 'GET /Items/{itemId}/Images/{imageType}', 'POST /Users/AuthenticateWithQuickConnect',
@@ -208,7 +230,7 @@ export class MockJellyfin {
         const found = route.startsWith(`${method} `) ? pattern.exec(url.pathname) : null;
         if (!found) continue;
         this.requests.push({ method, route, path: url.pathname, query: Object.fromEntries(url.searchParams), body: undefined });
-        return await this.#stream(url, found[1], found[2], /Token="([^"]*)"/.exec(req.headers.authorization ?? '')?.[1]);
+        return await this.#stream(url, found[1], found[2], credentials(req.headers.authorization).Token);
       }
       const matched = matchOperation(method, url.pathname);
       if (!matched) return problem(404, `${method} ${url.pathname} is not in the Jellyfin ${SPEC_VERSION} spec`);
@@ -226,7 +248,7 @@ export class MockJellyfin {
       const route = `${method} ${matched.template}`;
       this.requests.push({ method, route, path: url.pathname, query: Object.fromEntries(url.searchParams), body });
 
-      const token = /Token="([^"]*)"/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      const { Token: token = '', DeviceId: deviceId = 'mock' } = credentials(req.headers.authorization);
       if (!PUBLIC.has(route) && !this.#tokens.has(token)) return { status: 401 };
 
       const invalid = checkRequest(matched.op, url.searchParams, body);
@@ -239,7 +261,7 @@ export class MockJellyfin {
       if (!handler) return problem(501, `${route} is not implemented by the mock`);
       const reply = handler({
         tokenUser: this.#tokens.get(token), params: matched.params, query: url.searchParams, body: (body ?? {}) as Record<string, unknown>,
-        token, deviceId: decodeURIComponent(/DeviceId="([^"]*)"/.exec(req.headers.authorization ?? '')?.[1] ?? 'mock'),
+        token, deviceId,
       });
       if (reply.status < 400 && !reply.raw) {
         const wrong = checkResponse(matched.op, reply.status, reply.body);
@@ -526,7 +548,9 @@ export class MockJellyfin {
     'GET /Videos/{itemId}/stream': ({ params }) => {
       const item = this.#item(params['itemId']);
       const media = item && this.#mediaOf(item);
-      return media ? { status: 200, raw: { type: 'video/x-matroska', ...(media.file ? { file: media.file } : { data: EMPTY_PIECE }) } } : { status: 404 };
+      // From the file's ending, as on the real server. A Fire TV goes by it.
+      const type = media?.container.includes('mp4') ? 'video/mp4' : 'video/x-matroska';
+      return media ? { status: 200, raw: { type, ...(media.file ? { file: media.file } : { data: EMPTY_PIECE }) } } : { status: 404 };
     },
     'POST /Items/{itemId}/PlaybackInfo': ({ params, body, query, token, tokenUser, deviceId }) => {
       const item = this.#item(params['itemId']);

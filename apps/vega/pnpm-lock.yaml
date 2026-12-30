@@ -194,6 +194,9 @@ importers:
       '@amazon-devices/react-native-svg':
         specifier: ~3.0.9000000001
         version: 3.0.9000000002(@amazon-devices/react-native-kepler@4.0.2(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react-native@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)(supports-color@8.1.1))(react-native@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
+      '@amazon-devices/react-native-w3cmedia':
+        specifier: ~2.3.5
+        version: 2.3.5(15dffba0bd8d5bef86b7affcf7995b12)
       react:
         specifier: 19.2.0
         version: 19.2.0
@@ -248,9 +251,28 @@ packages:
   '@amazon-devices/kepler-compatibility-metro-config@0.0.7':
     resolution: {integrity: sha512-SKdbd/Hv+mWgjhxj56y4U4Zmnq1krPOJMob5rL9kb0vxPhwCcweES0moC0NFjpauNxF5dy5FEjOouJ0JIkI1YA==}
 
+  '@amazon-devices/kepler-media-controls@1.0.27':
+    resolution: {integrity: sha512-nUDaQKIIjFgH6tZ4Q9Dgf760QHIMVIJXw+xADTKOfHK5Jij3f7fubhaOPhzH9nAxv1WpueaSFlMjB0HePCVxIQ==}
+    peerDependencies:
+      '@amazon-devices/kepler-media-types': ^1.0.0
+      '@amazon-devices/keplerscript-turbomodule-api': ^1.0.0
+      '@amazon-devices/react-native-kepler': '*'
+      react: '*'
+      react-native: '*'
+
+  '@amazon-devices/kepler-media-types@1.0.0':
+    resolution: {integrity: sha512-Hg72M3qxevKw80GvgV5AN1jJ/0wms8dBeIRVlb0C7kM3oz7QtkEc2SZR+UfRmyeZa9oeC3Mgylhe0iThJr1c2w==}
+
   '@amazon-devices/kepler-module-manifest-builder@0.1.16':
     resolution: {integrity: sha512-1Hdb9L337MjlD2/abOU/EWKQVZoBqO7qdbcj5oIIiuOeyWjSWr9iMLPyWsSbi6AH5SVJwv7pJQTsDLq3dVlrDw==}
     hasBin: true
+
+  '@amazon-devices/keplermediadescriptor@1.1.17':
+    resolution: {integrity: sha512-yffWTOUrl/1JwE+OptpHNcbTjkm8IfzI0DuBovUCNxQW1r9wmo0FBVb2YhZpzIhDRYiqDhnbVsKMLUbs7Sx32g==}
+    peerDependencies:
+      '@amazon-devices/react-native-kepler': '*'
+      react: '*'
+      react-native: '*'
 
   '@amazon-devices/keplerscript-commonmodules@1.1.1':
     resolution: {integrity: sha512-HMU3uAJqMUFs/yns54NIn5XneaLH/VBak4/QJiqNARbHjVN6VHstd/90rahByp7ZA6iUuwLFKRWmPuMX67IytQ==}
@@ -280,6 +302,13 @@ packages:
 
   '@amazon-devices/react-native-svg@3.0.9000000002':
     resolution: {integrity: sha512-NwdYf11XL8+3oSswYqPFu2W+5zrsM+NHGlgexrsN3ybqd3HHSX040gxzQGf5PprvUhE1tAUiIw+FcS0wciiEHg==}
+    peerDependencies:
+      '@amazon-devices/react-native-kepler': '*'
+      react: '*'
+      react-native: '*'
+
+  '@amazon-devices/react-native-w3cmedia@2.3.5':
+    resolution: {integrity: sha512-Nv7RgRRrwpyBoqk9eosUW5r+g3+Y4+mgD4io0SvdiaDbGw7aYuMplxIO6S3r7U3CJ9TtmG8Sj30niWSEw8NSwg==}
     peerDependencies:
       '@amazon-devices/react-native-kepler': '*'
       react: '*'
@@ -1855,6 +1884,9 @@ packages:
     resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
     engines: {node: '>=6'}
 
+  eventemitter3@4.0.7:
+    resolution: {integrity: sha512-8guHBZCwKnFhYdHr2ysuRWErTwhoN2X8XELRlrRwpmfeY2jjuUN4taQMsULKUVo1K4DvZl+0pgfyoysHxvmvEw==}
+
   execa@5.1.1:
     resolution: {integrity: sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==}
     engines: {node: '>=10'}
@@ -3113,12 +3145,32 @@ snapshots:
 
   '@amazon-devices/kepler-compatibility-metro-config@0.0.7': {}
 
+  '@amazon-devices/kepler-media-controls@1.0.27(87691254137b3eb560242f1b0ae478bc)':
+    dependencies:
+      '@amazon-devices/kepler-media-types': 1.0.0
+      '@amazon-devices/keplerscript-turbomodule-api': 1.2.5(@babel/preset-env@7.29.20(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(supports-color@8.1.1)
+      '@amazon-devices/react-native-kepler': 4.0.2(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react-native@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)(supports-color@8.1.1)
+      react: 19.2.0
+      react-native: 0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1)
+
+  '@amazon-devices/kepler-media-types@1.0.0': {}
+
   '@amazon-devices/kepler-module-manifest-builder@0.1.16':
     dependencies:
       lodash: 4.17.21
       semver: 7.7.1
       toml: 3.0.0
       yargs: 17.7.3
+
+  '@amazon-devices/keplermediadescriptor@1.1.17(15dffba0bd8d5bef86b7affcf7995b12)':
+    dependencies:
+      '@amazon-devices/keplerscript-turbomodule-api': 1.2.5(@babel/preset-env@7.29.20(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(supports-color@8.1.1)
+      '@amazon-devices/react-native-kepler': 4.0.2(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react-native@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)(supports-color@8.1.1)
+      react: 19.2.0
+      react-native: 0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1)
+    transitivePeerDependencies:
+      - '@babel/preset-env'
+      - supports-color
 
   '@amazon-devices/keplerscript-commonmodules@1.1.1(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1)':
     dependencies:
@@ -3176,6 +3228,20 @@ snapshots:
       '@amazon-devices/react-native-kepler': 4.0.2(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react-native@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)(supports-color@8.1.1)
       react: 19.2.0
       react-native: 0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1)
+
+  '@amazon-devices/react-native-w3cmedia@2.3.5(15dffba0bd8d5bef86b7affcf7995b12)':
+    dependencies:
+      '@amazon-devices/kepler-media-controls': 1.0.27(87691254137b3eb560242f1b0ae478bc)
+      '@amazon-devices/kepler-media-types': 1.0.0
+      '@amazon-devices/keplermediadescriptor': 1.1.17(15dffba0bd8d5bef86b7affcf7995b12)
+      '@amazon-devices/keplerscript-turbomodule-api': 1.2.5(@babel/preset-env@7.29.20(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(supports-color@8.1.1)
+      '@amazon-devices/react-native-kepler': 4.0.2(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react-native@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)(supports-color@8.1.1)
+      eventemitter3: 4.0.7
+      react: 19.2.0
+      react-native: 0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(@react-native-community/cli@20.0.0(supports-color@8.1.1)(typescript@7.1.2))(@react-native/metro-config@0.83.0(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.2.0)(supports-color@8.1.1)
+    transitivePeerDependencies:
+      - '@babel/preset-env'
+      - supports-color
 
   '@babel/code-frame@7.29.20':
     dependencies:
@@ -5095,6 +5161,8 @@ snapshots:
   etag@1.8.1: {}
 
   event-target-shim@5.0.1: {}
+
+  eventemitter3@4.0.7: {}
 
   execa@5.1.1:
     dependencies:
