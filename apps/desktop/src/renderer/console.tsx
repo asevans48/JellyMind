@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, genreList, type ListCard } from '@jellymind/app-logic';
 import type { Agent, ChannelChange, ChannelPlan, Desk, Entry, ListChange, Task, TaskState, When } from '@jellymind/agents/types';
+import { announce } from './announce.tsx';
 import { api, message } from './bridge.ts';
 import { Art } from './cards.tsx';
 import { wordsFor } from './channels.tsx';
@@ -43,11 +44,11 @@ function Change({ change }: { change: ListChange }) {
   return (
     <section className="change" aria-label={`${what} ${title}`}>
       <p className="meta">{what}{change.local ? `, ${keptIn(library)}` : ', on your Jellyfin server'}</p>
-      <h3>{title}{there && <button type="button" className="text-button" onClick={() => go({ name: 'list', id: change.id })}>Open</button>}</h3>
+      <div className="change-head"><h4>{title}</h4>{there && <button type="button" className="text-button" aria-label={`Open ${title}`} onClick={() => go({ name: 'list', id: change.id })}>Open</button>}</div>
       {change.renamedFrom !== undefined && <p>Renamed from “{change.renamedFrom}”</p>}
       {change.created && !change.added.length && <p className="meta">Empty for now</p>}
-      {change.added.length > 0 && <>{!change.created && <h4>Added {change.added.length}</h4>}<Titles entries={change.added} /></>}
-      {change.removed.length > 0 && <><h4>Taken out {change.removed.length}</h4><Titles entries={change.removed} gone /></>}
+      {change.added.length > 0 && <>{!change.created && <h5>Added {change.added.length}</h5>}<Titles entries={change.added} /></>}
+      {change.removed.length > 0 && <><h5>Taken out {change.removed.length}</h5><Titles entries={change.removed} gone /></>}
       {change.order && <p>In a new order</p>}
     </section>
   );
@@ -60,11 +61,11 @@ function NewChannel({ plan }: { plan: ChannelPlan }) {
   return (
     <section className="change" aria-label={`New channel ${title}`}>
       <p className="meta">New channel, {keptIn(library)}</p>
-      <h3>{title}{plan.done && <button type="button" className="text-button" onClick={() => go({ name: 'channel', id: plan.id })}>Open the channel</button>}</h3>
+      <div className="change-head"><h4>{title}</h4>{plan.done && <button type="button" className="text-button" aria-label={`Open the channel ${title}`} onClick={() => go({ name: 'channel', id: plan.id })}>Open the channel</button>}</div>
       {seeds.length > 0 && <p>Starts from {names}{plan.alike && `, and fills itself with titles like ${seeds.length === 1 ? 'it' : 'them'}`}</p>}
       {rules && <p>{wordsFor(rules)}</p>}
       {plan.unwatched && <p>Only what you have not watched</p>}
-      <h4>{titlesOf(total)} on it now{total > first.length && `, such as these ${first.length}`}</h4>
+      <h5>{titlesOf(total)} on it now{total > first.length && `, such as these ${first.length}`}</h5>
       <Titles entries={first} />
     </section>
   );
@@ -82,15 +83,15 @@ function ChannelChanges({ edits, undo }: { edits: ChannelChange[]; undo(): void 
       {edits.filter((e) => !e.deleted).map((e) => (
         <section className="change" key={e.id} aria-label={`Channel ${e.title}`}>
           <p className="meta">Channel, {where([e])}</p>
-          <h3>{e.title}{e.done && <button type="button" className="text-button" onClick={() => go({ name: 'channel', id: e.id })}>Open the channel</button>}</h3>
+          <div className="change-head"><h4>{e.title}</h4>{e.done && <button type="button" className="text-button" aria-label={`Open the channel ${e.title}`} onClick={() => go({ name: 'channel', id: e.id })}>Open the channel</button>}</div>
           <p>Renamed from “{e.renamedFrom}”</p>
         </section>
       ))}
       {first && (
         <section className="change" aria-label={gone.length > 1 ? what : `${what} ${first.title}`}>
           <p className="meta">{what}, {where(gone)}</p>
-          {gone.map((e) => <h3 key={e.id}>{e.title}{e.undone && <span className="meta">Brought back</span>}</h3>)}
-          {gone.some((e) => e.done && !e.undone && e.was !== undefined) && <p><button type="button" className="text-button" onClick={undo}>Undo</button></p>}
+          {gone.map((e) => <div className="change-head" key={e.id}><h4>{e.title}</h4>{e.undone && <span className="meta">Brought back</span>}</div>)}
+          {gone.some((e) => e.done && !e.undone && e.was !== undefined) && <p><button type="button" className="text-button" aria-label={`Undo: ${what} ${gone.map((e) => e.title).join(', ')}`} onClick={undo}>Undo</button></p>}
         </section>
       )}
     </>
@@ -129,11 +130,11 @@ function TaskCard({ task, agent }: { task: Task; agent: Agent | undefined }) {
       <header>
         <div>
           {agent && <p className="meta">Agent: {agent.name}</p>}
-          <h2>{task.text}</h2>
+          <h3>{task.text}</h3>
         </div>
         <span className="spacer" />
-        <span className={`pill tag state ${state}`} role="status">{busy && <span className="spinner small" />}{STATES[state]}</span>
-        {!busy && <button type="button" className="icon-button" aria-label="Remove from history" title="Remove from history" onClick={() => act(api.removeTask(task.id))}><Icon name="close" size={16} /></button>}
+        <span className={`pill tag state ${state}`} role="status" aria-live="off">{busy && <span className="spinner small" />}{STATES[state]}</span>
+        {!busy && <button type="button" className="icon-button" aria-label={`Remove from history: ${task.text}`} onClick={() => act(api.removeTask(task.id))}><span className="tip" title="Remove from history"><Icon name="close" size={16} /></span></button>}
       </header>
       <ul className="log">
         {task.log.slice(1).map((l, i) => <li key={i} className={l.who}>{l.who === 'you' ? <strong>{l.text}</strong> : l.text}</li>)}
@@ -180,8 +181,8 @@ function AgentCard({ agent }: { agent: Agent }) {
         <label className="check"><input type="checkbox" checked={agent.auto} onChange={(e) => act(api.changeAgent(agent.id, { auto: e.target.checked }))} /><span>Save without asking</span></label>
       </div>
       <p className="buttons">
-        <button type="button" className="secondary" onClick={() => act(api.runAgent(agent.id))}>Run now</button>
-        <button type="button" className="secondary" onClick={() => act(api.removeAgent(agent.id).then(() => toast(`${agent.name} removed. Its lists stay`)))}>Remove</button>
+        <button type="button" className="secondary" aria-label={`Run now: ${agent.name}`} onClick={() => act(api.runAgent(agent.id))}>Run now</button>
+        <button type="button" className="secondary" aria-label={`Remove: ${agent.name}`} onClick={() => act(api.removeAgent(agent.id).then(() => toast(`${agent.name} removed. Its lists stay`)))}>Remove</button>
       </p>
     </article>
   );
@@ -213,6 +214,15 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
     box.current?.focus();
     return off;
   }, [toast]);
+  // A state alone would not say which task it is of.
+  const states = useRef<ReadonlyMap<string, TaskState>>(undefined);
+  useEffect(() => {
+    if (!desk) return;
+    const known = states.current;
+    states.current = new Map(desk.tasks.map((t) => [t.id, t.state]));
+    const news = known ? desk.tasks.filter((t) => t.state !== known.get(t.id) && t.state !== 'applying') : [];
+    announce(news.map((t) => `${STATES[t.state]}: ${t.text}`).join('. '));
+  }, [desk]);
   const start = (words: string) => {
     if (!words.trim()) return;
     setText('');

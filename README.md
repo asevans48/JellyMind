@@ -32,6 +32,11 @@ Speak instead of typing with the microphone button or the V key: tap to talk unt
 while you talk. Speech is read on this device, in English, unless `JELLYMIND_STT_MODEL` names a model on
 your AI server.
 
+Without a mouse: Tab and the arrow keys move, Enter chooses, Escape goes back, / goes to the prompt and Down from there to its ideas, and
+Command+Z (Ctrl+Z on Windows) takes back what a notification offers to undo. In the player the space bar pauses, the arrow keys skip and change
+the volume, M mutes and F fills the screen. Everything has a name for a screen reader such as VoiceOver, and messages that appear by themselves are
+read out. It has not been tried by ear yet.
+
 The built-in search model is EmbeddingGemma, and the speech model is Moonshine (MIT). Gemma is provided under and subject to the Gemma Terms of Use
 found at gemma.ai/resources/terms.
 

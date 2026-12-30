@@ -15,6 +15,8 @@ const TOP = 262;
 const REST_MS = 250;
 /** How often, and how many times, the focus is sent to where it belongs after the rows changed. Vega first has to draw them. */
 const [AGAIN_MS, TIMES] = [80, 10];
+/** A row that was left goes back to its start after this. Not at once: whoever comes straight back finds their card. */
+const LEFT_MS = 400;
 /** By then a card that is near the screen would have been drawn. */
 const DRAWN = 4;
 
@@ -165,6 +167,7 @@ export function Rows({ rows, shown, handle, hero, heroWhy, head, blank }: RowsPr
     wanted.current = undefined;
     if (eventType === 'menu' && at && 'type' in at) open(at);
   });
+  const extra = useMemo(() => ({ renewed, within }), [renewed, within]);
   const above = at ?? hero;
   const begins = rows.findIndex((r) => !('empty' in r));
   return (
@@ -174,23 +177,37 @@ export function Rows({ rows, shown, handle, hero, heroWhy, head, blank }: RowsPr
         ref={list} data={rows as HomeRow[]} keyExtractor={(r) => r.id} style={styles.rows} contentContainerStyle={styles.end} showsVerticalScrollIndicator={false} scrollEnabled={false}
         initialNumToRender={3} maxToRenderPerBatch={2} windowSize={5} getItemLayout={(_, index) => ({ length: rows[index] ? heightOf(rows[index]) : 0, offset: offsets[index] ?? 0, index })}
         ListHeaderComponent={head ? <View key={visits} style={[styles.head, { height: head.height }]}>{head.draw(atHead)}</View> : null}
-        extraData={renewed}
+        extraData={extra}
         renderItem={({ item, index }) => {
           const again = item.id === renewed.row;
-          return <Row key={again ? renewed.times : 0} row={item} index={index} first={again ? renewed.place : !head && index === begins ? 0 : undefined} onFocus={stand} handles={handles} />;
+          return <Row key={again ? renewed.times : 0} row={item} index={index} first={again ? renewed.place : !head && index === begins ? 0 : undefined} within={item.id === within} onFocus={stand} handles={handles} />;
         }}
       />
     </View>
   );
 }
-interface RowProps { row: HomeRow; index: number; first: number | undefined; onFocus(index: number, row: string, at: Tile, place: number): void; handles: Map<string, { focus(): void }> }
-function Row({ row, index, first, onFocus, handles }: RowProps) {
-  const focused = useCallback((at: Tile, place: number) => onFocus(index, row.id, at, place), [index, row.id, onFocus]);
+interface RowProps { row: HomeRow; index: number; first: number | undefined; /** The focus is in it, or returns to it. */ within: boolean; onFocus(index: number, row: string, at: Tile, place: number): void; handles: Map<string, { focus(): void }> }
+function Row({ row, index, first, within, onFocus, handles }: RowProps) {
+  const place = useRef(first ?? 0);
+  /** How many times it went back to its start. It is made anew for that, as Vega remembers the card that had the focus. */
+  const [starts, setStarts] = useState(0);
+  useEffect(() => {
+    if (within || !place.current) return undefined;
+    const timer = setTimeout(() => {
+      place.current = 0;
+      setStarts((n) => n + 1);
+    }, LEFT_MS);
+    return () => clearTimeout(timer);
+  }, [within]);
+  const focused = useCallback((at: Tile, n: number) => {
+    place.current = n;
+    onFocus(index, row.id, at, n);
+  }, [index, row.id, onFocus]);
   const hold = useCallback((id: string) => (h: { focus(): void } | null) => {
     if (h) handles.set(`${row.id} ${id}`, h);
     else handles.delete(`${row.id} ${id}`);
   }, [row.id, handles]);
-  return <Shelf row={row} first={first} onFocus={focused} hold={hold} />;
+  return <Shelf key={starts} row={row} first={starts ? undefined : first} onFocus={focused} hold={hold} />;
 }
 
 const styles = StyleSheet.create({

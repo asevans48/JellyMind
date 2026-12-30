@@ -6,7 +6,7 @@
  * A file that no line fits makes the script pick everything and name the file. `scripts/test/pick-tests.test.ts` fails
  * when something in the repository has no line here, or a line has nothing left to describe.
  */
-export type Part = 'signed-in' | 'read-only' | 'endings' | 'channels' | 'updates' | 'remote' | 'voice';
+export type Part = 'signed-in' | 'read-only' | 'endings' | 'channels' | 'updates' | 'remote' | 'voice' | 'screen-reader';
 /**
  * everything  the full round
  * build       the types, the lint, the desktop build and the installer
@@ -52,7 +52,7 @@ export const FILES: readonly Row<Effect>[] = [
   ['evals/', 'code', 'scores on the real library, run by hand; no test runs them'],
 ];
 
-const ALL: readonly Part[] = ['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice'];
+const ALL: readonly Part[] = ['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice', 'screen-reader'];
 /** Parts that look something up in the index. "endings" asks it for similar titles, but has shared genres to fall back on. */
 const INDEX: readonly Part[] = ['signed-in', 'read-only', 'channels', 'updates', 'remote'];
 /** Parts in which something is played. */
@@ -64,14 +64,15 @@ const PLAYS: readonly Part[] = ['signed-in', 'read-only', 'endings', 'channels',
  */
 export const PARTS: readonly Row<readonly Part[]>[] = [
   // The window
-  ['apps/desktop/src/renderer/channels.tsx', ['channels', 'remote'], 'the channels, the guide and the editor; "remote" shares a channel. The console borrows one line of words from it, which "channels" shows'],
-  ['apps/desktop/src/renderer/console.tsx', ['signed-in', 'read-only', 'channels'], 'tasks that make a playlist, a list on this device, a channel'],
-  ['apps/desktop/src/renderer/connect.tsx', ['signed-in', 'read-only', 'remote'], 'each way to sign in, and what is said when it fails'],
-  ['apps/desktop/src/renderer/prompt.tsx', ['signed-in', 'read-only', 'remote', 'voice'], 'the search box, its chips, longer requests and spoken ones'],
-  ['apps/desktop/src/renderer/player.tsx', PLAYS, 'the parts that play something'],
+  ['apps/desktop/src/renderer/channels.tsx', ['channels', 'remote', 'screen-reader'], 'the channels, the guide and the editor; "remote" shares a channel. The console borrows one line of words from it, which "channels" shows'],
+  ['apps/desktop/src/renderer/console.tsx', ['signed-in', 'read-only', 'channels', 'screen-reader'], 'tasks that make a playlist, a list on this device, a channel'],
+  ['apps/desktop/src/renderer/connect.tsx', ['signed-in', 'read-only', 'remote', 'screen-reader'], 'each way to sign in, and what is said when it fails'],
+  ['apps/desktop/src/renderer/prompt.tsx', ['signed-in', 'read-only', 'remote', 'voice', 'screen-reader'], 'the search box, its chips, longer requests and spoken ones'],
+  ['apps/desktop/src/renderer/player.tsx', [...PLAYS, 'screen-reader'], 'the parts that play something, and the one that reads the names of its controls'],
   ['apps/desktop/src/renderer/voice.tsx', ['read-only', 'voice'], 'speaking; and typing to the player, which shares its keys and its line of text'],
   ['apps/desktop/src/renderer/public/microphone.js', ['voice'], 'takes the sound from the microphone'],
-  ['apps/desktop/src/renderer/focus.ts', ['read-only', 'channels'], 'arrow keys on the shelves and in the guide'],
+  ['apps/desktop/src/renderer/focus.ts', ['read-only', 'channels', 'screen-reader'], 'arrow keys on the shelves and in the guide, and where the focus goes when a page changes'],
+  ['apps/desktop/src/renderer/announce.tsx', ['screen-reader'], 'what is said to a screen reader and shown nowhere'],
   ['apps/desktop/src/renderer/pages.tsx', ALL, 'nearly every screen, and pieces that the channels screen borrows'],
   ['apps/desktop/src/renderer/app.tsx', ALL, 'holds every screen'],
   ['apps/desktop/src/renderer/cards.tsx', ALL, 'the cards on every screen'],
@@ -164,7 +165,7 @@ export const SURVEY: readonly (readonly [pattern: string, why: string])[] = [
 /** Roughly how long each takes, in seconds, on the Mac it was written on, while that was busy with other things. */
 export const SECONDS = {
   types: 1, lint: 1, tv: 2, start: 16, load: 51, build: 2,
-  part: { 'signed-in': 25, 'read-only': 20, endings: 45, channels: 25, updates: 22, remote: 22, voice: 25 } as Record<string, number>,
+  part: { 'signed-in': 25, 'read-only': 20, endings: 45, channels: 25, updates: 22, remote: 22, voice: 25, 'screen-reader': 25 } as Record<string, number>,
   /** The slowest folders. Folders are tested side by side, so the longest one counts and not the sum. */
   tests: { 'packages/ai': 17, 'packages/store-postgres': 17, 'packages/store-duckdb': 15, 'apps/server': 16, 'apps/desktop': 13, 'apps/vega': 6, 'packages/core': 7 } as Record<string, number>,
 };

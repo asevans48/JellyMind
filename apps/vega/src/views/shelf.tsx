@@ -20,7 +20,8 @@ interface TrackProps<T> {
 }
 /**
  * One row that scrolls sideways. Only what is near the screen exists, the focused card moves to the left edge, and the
- * row remembers its card: coming back with Up or Down lands there again. Right at its end stays there, where Vega would
+ * row remembers its card: coming back with Up or Down lands there again, until `Rows` takes a row that was left back to
+ * its start, so that it does not stand at its end with only "See all" in view. Right at its end stays there, where Vega would
  * look for something further right in the rows above and below.
  */
 export function Track<T>({ items, width, height, from = 0, keyOf, draw, onFocus }: TrackProps<T>) {

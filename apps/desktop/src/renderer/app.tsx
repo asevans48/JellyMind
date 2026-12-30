@@ -6,7 +6,8 @@ import { isJob } from '@jellymind/agents/steps';
 import { ChannelEditor, ChannelPage, Channels } from './channels.tsx';
 import { Connect } from './connect.tsx';
 import { Console } from './console.tsx';
-import { moveFocus } from './focus.ts';
+import { announce, Announcer } from './announce.tsx';
+import { keepFocus, landNext, moveFocus, returnTo, spotNow, type Spot } from './focus.ts';
 import { Icon } from './icons.tsx';
 import { GenrePage, Genres, Home, ListPage, MyList, RowPage, Settings, ThemePage, TitlePage, TypePage } from './pages.tsx';
 import { Player } from './player.tsx';
@@ -21,6 +22,10 @@ export function App() {
     void api.status().then(setStatus);
     return off;
   }, []);
+  useEffect(keepFocus, []);
+  return <><Announcer /><Phase status={status} /></>;
+}
+function Phase({ status }: { status: Status }) {
   if (status.phase === 'connect') return <><div className="drag" /><Connect key={status.problem ?? ''} status={status} /></>;
   if (status.phase === 'error') {
     return <main className="connect"><div className="panel connect-card"><h1>Can't open your library</h1><p role="alert">{status.message}</p><button type="button" className="primary" onClick={() => void api.retry()}>Try again</button></div></main>;
@@ -30,8 +35,10 @@ export function App() {
 }
 const Loading = () => <main className="connect"><div className="drag" /><p className="loading" role="status"><span className="spinner" />Opening your library</p></main>;
 
-interface Place { view: View; scroll: number }
+interface Place { view: View; scroll: number; /** What had the focus when it was left. */ spot?: Spot | undefined }
 interface Toast { id: number; text: string; undo?: () => void }
+/** Long enough to read. With Undo, long enough to get to it as well. */
+const [TOAST_MS, UNDO_MS] = [6000, 12_000];
 const TABS: [View['name'], string][] = [['home', 'Home'], ['movies', 'Movies'], ['shows', 'Shows'], ['genres', 'Genres'], ['channels', 'Channels'], ['mylist', 'My list'], ['console', 'Console']];
 
 function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
@@ -51,7 +58,13 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const toast = useCallback((words: string, undo?: () => void) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-2), { id, text: words, ...(undo ? { undo } : {}) }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
+    announce(words);
+    const leave = () => {
+      // Not from under the hand of somebody who is about to press it.
+      if (document.querySelector('.toasts:hover, .toasts:focus-within')) setTimeout(leave, 1000);
+      else setToasts((t) => t.filter((x) => x.id !== id));
+    };
+    setTimeout(leave, undo ? UNDO_MS : TOAST_MS);
   }, []);
   const refresh = useCallback(async () => {
     try {
@@ -82,9 +95,14 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const go = useCallback((to: View, instead = false) => {
     setText('');
     const scroll = document.documentElement.scrollTop;
-    setPlaces((p) => [...p.slice(0, -1).slice(-30), ...(instead ? [] : [{ ...(p.at(-1) as Place), scroll }]), { view: to, scroll: 0 }]);
+    const spot = spotNow();
+    setPlaces((p) => [...p.slice(0, -1).slice(-30), ...(instead ? [] : [{ ...(p.at(-1) as Place), scroll, spot }]), { view: to, scroll: 0 }]);
   }, []);
-  const back = useCallback(() => setPlaces((p) => (p.length > 1 ? p.slice(0, -1) : [{ view: { name: 'home' }, scroll: 0 }])), []);
+  const earlier = places.at(-2)?.spot;
+  const back = useCallback(() => {
+    returnTo(earlier);
+    setPlaces((p) => (p.length > 1 ? p.slice(0, -1) : [{ view: { name: 'home' }, scroll: 0 }]));
+  }, [earlier]);
   useLayoutEffect(() => {
     document.documentElement.scrollTop = place.scroll;
   }, [place, text === '']);
@@ -100,6 +118,12 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
     setTimeout(() => void refresh(), 300);
   }, [refresh]);
 
+  const undo = (t: Toast) => {
+    t.undo?.();
+    setToasts((all) => all.filter((x) => x.id !== t.id));
+  };
+  const undoing = useRef<Toast>(undefined);
+  undoing.current = toasts.findLast((t) => t.undo);
   useEffect(() => {
     if (playing) return;
     const onKey = (e: KeyboardEvent) => {
@@ -107,10 +131,17 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
       if ((e.key === '/' && !typing) || (e.key === 'k' && (e.metaKey || e.ctrlKey))) {
         e.preventDefault();
         prompt.current?.focus();
+      } else if (e.key === 'Escape' && document.activeElement?.closest('.prompt-panel')) {
+        prompt.current?.focus();
+        setAsking(false);
       } else if (e.key === 'Escape') {
         if (text) setText('');
         else if (!typing && places.length > 1) back();
+        setAsking(false);
         prompt.current?.blur();
+      } else if (e.key === 'z' && (e.metaKey || e.ctrlKey) && !typing && undoing.current) {
+        e.preventDefault();
+        undo(undoing.current);
       } else moveFocus(e);
     };
     addEventListener('keydown', onKey);
@@ -133,6 +164,11 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   };
   // Speaking is as deliberate as pressing Enter.
   const voice = useVoice((words) => (view.name === 'console' && !text ? setSaid({ text: words }) : submit(words)), toast, hears && !playing);
+
+  useEffect(() => {
+    // "Listening" is not said: the microphone would hear it.
+    if (voice.state === 'reading') announce('One moment');
+  }, [voice.state]);
 
   const store = useMemo((): Store | undefined => {
     if (!library) return undefined;
@@ -209,6 +245,7 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
           }) });
           return attempt(() => api.setRating(card.id, mine));
         };
+        announce(stars ? `Rated ${stars} of 5 stars` : 'Your rating is taken away');
         void set(stars);
       },
       later: (card) => {
@@ -243,26 +280,29 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
               <button type="button" key={name} aria-current={!words && view.name === name ? 'page' : undefined} onClick={() => go({ name } as View)}>{label}</button>
             ))}
           </div>
-          <div className="prompt-box">
+          <div className="prompt-box" onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setAsking(false)}>
           <label className="prompt">
             <Icon name="spark" size={18} />
-            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} placeholder={voice.state === 'listening' ? 'Listening…' : voice.state === 'reading' ? 'One moment…' : 'Ask for anything to watch'} aria-label="Search"
-              onFocus={() => setAsking(true)} onBlur={() => setAsking(false)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && submit(text)} spellCheck={false} />
-            {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : voice.state === 'off' && <kbd>/</kbd>}
+            <input ref={prompt} value={text} onChange={(e) => setText(e.target.value)} aria-description={asking && !words ? 'Press the down arrow for ideas' : undefined} placeholder={voice.state === 'listening' ? 'Listening…' : voice.state === 'reading' ? 'One moment…' : 'Ask for anything to watch'} aria-label="Search"
+              onFocus={() => setAsking(true)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && submit(text)} spellCheck={false} />
+            {text ? <button type="button" aria-label="Clear search" onClick={() => setText('')}><Icon name="close" size={16} /></button> : voice.state === 'off' && <kbd aria-hidden>/</kbd>}
             {hears && <VoiceButton voice={voice} />}
           </label>
-          {asking && !words && <PromptPanel use={submit} />}
+          {asking && !words && <PromptPanel use={(idea) => {
+            prompt.current?.focus();
+            submit(idea);
+          }} leave={() => {
+            landNext();
+            setAsking(false);
+          }} />}
           </div>
-          {status.readOnly && <button type="button" className="pill tag" onClick={() => go({ name: 'settings' })}>Read-only</button>}
-          <button type="button" className="avatar" aria-label="Settings" title={status.user} onClick={() => go({ name: 'settings' })}>{status.user.slice(0, 1).toUpperCase()}</button>
+          {status.readOnly && <button type="button" className="pill tag" aria-label="Read-only is on. See Settings" onClick={() => go({ name: 'settings' })}>Read-only</button>}
+          <button type="button" className="avatar" aria-label="Settings" aria-current={!words && view.name === 'settings' ? 'page' : undefined} title={status.user} onClick={() => go({ name: 'settings' })}>{status.user.slice(0, 1).toUpperCase()}</button>
         </nav>
         {words ? <Results words={words} enter={enter} /> : <Page view={view} said={said} />}
-        <div className="toasts" role="status">
+        <div className="toasts">
           {toasts.map((t) => (
-            <div className="toast" key={t.id}>{t.text}{t.undo && <button type="button" className="text-button" onClick={() => {
-              t.undo?.();
-              setToasts((all) => all.filter((x) => x.id !== t.id));
-            }}>Undo</button>}</div>
+            <div className="toast" key={t.id}>{t.text}{t.undo && <button type="button" className="text-button" aria-label={`Undo: ${t.text}`} title={navigator.platform.startsWith('Mac') ? '⌘Z' : 'Ctrl+Z'} onClick={() => undo(t)}>Undo</button>}</div>
           ))}
         </div>
       </div>

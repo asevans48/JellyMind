@@ -345,8 +345,8 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await wait(4000);
   assert.equal(played(since).length, 1, 'the next episode started, though it was declined');
   await show('home-after-an-episode');
-  // The recommended titles, which are more than fit. In the whole walk no queue is left above them.
-  await press(o.only ? 'DOWN DOWN' : 'DOWN');
+  // The recommended titles, which are more than fit. The queue is above them, unless its one episode was the one just played.
+  await press(!o.only && played(since)[0] === 'Frost Line' ? 'DOWN' : 'DOWN DOWN');
   await press(Array(12).fill('RIGHT').join(' '));
   await show('end-of-a-row');
   await press('SELECT');
@@ -357,6 +357,13 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await press('BACK');
   await wait(800);
   await show('back-at-the-end-of-the-row');
+  // Left behind, the row goes back to its start.
+  await press('UP');
+  await wait(1200);
+  await show('a-row-that-was-left');
+  await press('DOWN');
+  await wait(600);
+  await show('that-row-from-its-start');
   await press('BACK');
 }
 

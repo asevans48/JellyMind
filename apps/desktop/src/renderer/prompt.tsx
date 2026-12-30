@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { chipsOf, genreList, search, searchIdeas } from '@jellymind/app-logic';
+import { chipsOf, facts, genreList, search, searchIdeas } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Answer, Match } from '@jellymind/viewer';
+import { announce } from './announce.tsx';
 import { api } from './bridge.ts';
 import { Spark, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
@@ -18,7 +19,7 @@ export function recentPrompts(): string[] {
 const remember = (text: string) => localStorage.setItem(KEY, JSON.stringify([text, ...recentPrompts().filter((r) => r !== text)].slice(0, 5)));
 
 /** Shown under the empty prompt. */
-export function PromptPanel({ use }: { use(text: string): void }) {
+export function PromptPanel({ use, leave }: { use(text: string): void; /** Another page is about to open. */ leave(): void }) {
   const { library, go } = useStore();
   const { genres, examples } = useMemo(() => searchIdeas(library.titles), [library]);
   const recent = recentPrompts();
@@ -27,8 +28,11 @@ export function PromptPanel({ use }: { use(text: string): void }) {
   );
   return (
     // Pressing here must not take the focus from the prompt, which would close this first.
-    <div className="prompt-panel panel" onMouseDown={(e) => e.preventDefault()}>
-      <section><h3>Genres</h3><p className="chips">{genres.map((g) => <button type="button" className="pill" key={g} onClick={() => go({ name: 'genre', genres: [g] })}>{g}</button>)}</p></section>
+    <div className="prompt-panel panel" role="group" aria-label="Ideas" onMouseDown={(e) => e.preventDefault()}>
+      <section><h3>Genres</h3><p className="chips">{genres.map((g) => <button type="button" className="pill" key={g} onClick={() => {
+        leave();
+        go({ name: 'genre', genres: [g] });
+      }}>{g}</button>)}</p></section>
       {list('Recent', recent)}
       {list('Try', examples)}
     </div>
@@ -122,6 +126,16 @@ export function Results({ words: q, enter }: { words: string; enter: number }) {
     run(() => api.ask(q, { plan: next }));
   };
   const title = start ? ('list' in start ? `Play ${start.title}` : `Play ${start.card.title}`) : control ? 'Nothing is playing' : none && fresh ? `Nothing found for “${q}”` : `Results for “${q}”`;
+  // Not on every letter: once the answer has stood for a moment.
+  const count = titles.length + episodes.length;
+  const news = fresh ? facts(title, start ? 'Press Enter to start' : !none && !control && `${count} ${count === 1 ? 'title' : 'titles'}`) : '';
+  useEffect(() => {
+    const timer = setTimeout(() => announce(news), 700);
+    return () => clearTimeout(timer);
+  }, [news]);
+  useEffect(() => {
+    if (thinking) announce('Reading your request');
+  }, [thinking]);
   return (
     <main className="page" aria-busy={!fresh}>
       <header className="heading">
@@ -133,10 +147,10 @@ export function Results({ words: q, enter }: { words: string; enter: number }) {
           {fresh?.meaning && !start && !none && !titles.some((m) => m.why) && !quick.length && fresh.plan.intent === 'search' && <p className="why">Closest to what you described</p>}
         </div>
         <span className="spacer" />
-        {thinking && <p className="why thinking" role="status"><Spark />Reading your request</p>}
+        {thinking && <p className="why thinking"><Spark />Reading your request</p>}
       </header>
       {(chips.length > 0 || genre) && (
-        <p className="chips plan" aria-label="Understood as">
+        <p className="chips plan" role="group" aria-label="Understood as">
           {genre && <button type="button" className="pill" onClick={() => go({ name: 'genre', genres: [genre.name] })}>Genre: {genre.name}</button>}
           {chips.map((c) => <button type="button" className="pill ai" key={c.id} aria-label={`Remove ${c.label}`} onClick={() => without(c.without)}>{c.label}<Icon name="close" size={13} /></button>)}
         </p>

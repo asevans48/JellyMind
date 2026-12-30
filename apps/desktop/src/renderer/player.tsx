@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { clock, entriesAfter, episodeCode, facts, readControl, related, runtime, type Card, type Cue } from '@jellymind/app-logic';
 import type { Playback, Track } from '../api.ts';
+import { announce } from './announce.tsx';
 import { api, message } from './bridge.ts';
 import { Art, IconButton, Spark, TitleCard } from './cards.tsx';
+import { usingKeys, within } from './focus.ts';
 import { Icon } from './icons.tsx';
 import { useStore, type PlayRequest } from './store.tsx';
 import { useVoice, VoiceButton } from './voice.tsx';
@@ -23,6 +25,26 @@ function following({ channel, queue }: PlayRequest, p: Playback): PlayRequest | 
 
 /** One load of the video. Converted video cannot be searched, so moving starts another run. */
 interface Run { n: number; from: number; direct: boolean; audio: number; subtitle: number | undefined }
+
+/** The player over the page. It takes the focus itself, as its keys work anywhere in it. */
+function Frame({ ref, className = '', children, ...rest }: React.ComponentProps<'main'>) {
+  const own = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!own.current?.contains(document.activeElement)) own.current?.focus({ preventScroll: true });
+  }, []);
+  return <main ref={(el) => {
+    own.current = el;
+    if (ref && typeof ref === 'object') ref.current = el;
+  }} className={`player ${className}`} tabIndex={-1} aria-label="Player" {...rest}>{children}</main>;
+}
+/** Turns, and says so when it takes long. */
+function Spinner() {
+  useEffect(() => {
+    const timer = setTimeout(() => announce('Loading'), 1500);
+    return () => clearTimeout(timer);
+  }, []);
+  return <span className="spinner" />;
+}
 
 type More = (of: PlayRequest, next: NonNullable<PlayRequest['channel']>['next']) => void;
 export function Player({ request, close, hears, more }: { request: PlayRequest; close(): void; hears: boolean; more: More }) {
@@ -45,15 +67,19 @@ export function Player({ request, close, hears, more }: { request: PlayRequest; 
       current = false;
     };
   }, [id, fromStart, channel, round, of]);
-  if (problem) return <div className="player"><div className="player-message"><p role="alert">{problem}</p><button type="button" className="secondary" onClick={close}>Back</button></div></div>;
-  if (!playback) return <div className="player"><div className="player-message"><span className="spinner" /></div></div>;
+  if (problem) return <Frame><div className="player-message"><h1 className="unseen">Player</h1><p role="alert">{problem}</p><button type="button" className="secondary" autoFocus onClick={close}>Back</button></div></Frame>;
+  if (!playback) return <Frame><div className="player-message"><h1 className="unseen">Player</h1><Spinner /></div></Frame>;
   return <Screen key={playback.key} p={playback} request={request} close={close} hears={hears} more={more} />;
 }
 
 function Screen({ p, request, close, hears, more }: { p: Playback; request: PlayRequest; close(): void; hears: boolean; more: More }) {
   const { play, toast } = useStore();
   const video = useRef<HTMLVideoElement>(null);
-  const box = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLElement>(null);
+  const captions = useRef<HTMLButtonElement>(null);
+  const lists = useRef<HTMLDivElement>(null);
+  /** The position is being dragged. Keys and screen readers move it without that. */
+  const dragging = useRef(false);
   const [run, setRun] = useState<Run>({ n: 1, from: p.startAt, direct: p.direct, audio: 0, subtitle: undefined });
   const [at, setAt] = useState(p.startAt);
   const [drag, setDrag] = useState<number>();
@@ -90,19 +116,24 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
   }, [p.duration, start]);
   // Quick repeats of the arrow keys become one move.
   const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const nudge = useCallback((by: number) => {
-    const target = Math.max(0, Math.min(position.current + by, p.duration - 1));
+  const moveTo = useCallback((to: number) => {
+    const target = Math.max(0, Math.min(to, p.duration - 1));
     position.current = target;
     setAt(target);
     clearTimeout(pending.current);
     pending.current = setTimeout(() => {
       pending.current = undefined;
       seek(target);
+      // The slider says it by itself.
+      if (!document.activeElement?.matches('.scrub input')) announce(clock(target));
     }, 250);
   }, [p.duration, seek]);
+  const nudge = useCallback((by: number) => moveTo(position.current + by), [moveTo]);
   const toggle = useCallback(() => {
     const v = video.current;
-    if (v) void (v.paused ? v.play().catch(() => {}) : v.pause());
+    if (!v) return;
+    announce(v.paused ? 'Playing' : 'Paused');
+    void (v.paused ? v.play().catch(() => {}) : v.pause());
   }, []);
   const full = useCallback(() => void (document.fullscreenElement ? document.exitFullscreen() : box.current?.requestFullscreen()), []);
 
@@ -163,30 +194,48 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
     return () => clearTimeout(idleTimer.current);
   }, [wake]);
 
+  const louder = useCallback((by: number) => {
+    const to = Math.round(Math.max(0, Math.min(1, volume + by)) * 100) / 100;
+    setVolume(to);
+    if (!document.activeElement?.matches('.volume')) announce(`Volume ${Math.round(to * 100)} percent`);
+  }, [volume]);
+  const mute = useCallback(() => {
+    announce(muted ? 'Sound on' : 'Muted');
+    setMuted(!muted);
+  }, [muted]);
+  const closeMenu = useCallback(() => {
+    setMenu(false);
+    if (usingKeys()) captions.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (menu) lists.current?.querySelector<HTMLElement>('[aria-checked=true]')?.focus();
+  }, [menu]);
   useEffect(() => {
     const keys: Record<string, () => void> = {
-      ' ': toggle, k: toggle, ArrowLeft: () => nudge(-10), ArrowRight: () => nudge(10), f: full, m: () => setMuted((m) => !m),
-      ArrowUp: () => setVolume((v) => Math.min(1, v + 0.1)), ArrowDown: () => setVolume((v) => Math.max(0, v - 0.1)),
-      '/': () => setSay(''), Escape: () => (menu ? setMenu(false) : close()),
+      ' ': toggle, k: toggle, ArrowLeft: () => nudge(-10), ArrowRight: () => nudge(10), f: full, m: mute,
+      ArrowUp: () => louder(0.1), ArrowDown: () => louder(-0.1),
+      '/': () => setSay(''), Escape: () => (menu ? closeMenu() : close()),
     };
     const onKey = (e: KeyboardEvent) => {
-      const action = keys[e.key];
+      // Any key shows the controls again, as Tab moves through them.
+      wake();
+      const onVolume = e.target instanceof HTMLElement && e.target.matches('.volume');
+      const action = onVolume && e.key === 'ArrowLeft' ? () => louder(-0.1) : onVolume && e.key === 'ArrowRight' ? () => louder(0.1) : keys[e.key];
       const onButton = e.target instanceof HTMLButtonElement && e.key === ' ';
       if (!action || e.metaKey || e.ctrlKey || onButton || ended || (e.target instanceof HTMLInputElement && e.target.type === 'text')) return;
       e.preventDefault();
-      wake();
       action();
     };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [toggle, nudge, full, close, wake, menu, ended]);
+  }, [toggle, nudge, full, close, wake, louder, mute, menu, closeMenu, ended]);
 
   const next = following(request, p);
   const nextId = next?.id;
   const playNext = next ? () => play(next) : undefined;
   const src = run.direct ? `${p.base}/src/${p.key}` : `${p.base}/play/${p.key}?t=${run.from.toFixed(3)}&a=${run.audio}&n=${run.n}${run.subtitle === undefined ? '' : `&s=${run.subtitle}`}`;
   const choose = (audio: number, subtitle: number | undefined) => {
-    setMenu(false);
+    if (menu) closeMenu();
     // Only the first audio track without subtitles can be played from the file as it is.
     start({ audio, subtitle, direct: p.direct && audio === 0 && subtitle === undefined });
   };
@@ -230,15 +279,15 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
   const answered = useRef<ReturnType<typeof setTimeout>>(undefined);
   const tell = (text: string) => {
     const answer = obey(text);
-    setHeard(answer.startsWith('Try ') ? `Heard “${text}”. ${answer}` : answer);
+    answerWith(answer.startsWith('Try ') ? `Heard “${text}”. ${answer}` : answer);
+  };
+  const answerWith = (words: string) => {
+    setHeard(words);
+    announce(words);
     clearTimeout(answered.current);
     answered.current = setTimeout(() => setHeard(''), 3000);
   };
-  const voice = useVoice(tell, (problem) => {
-    setHeard(problem);
-    clearTimeout(answered.current);
-    answered.current = setTimeout(() => setHeard(''), 3000);
-  }, hears && !ended);
+  const voice = useVoice(tell, answerWith, hears && !ended);
   // The film would talk over the viewer.
   useEffect(() => {
     if (video.current) video.current.muted = muted || voice.state === 'listening';
@@ -246,10 +295,12 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
   const shown = drag ?? at;
   const inIntro = p.intro && at >= p.intro.start && at < p.intro.end - 1;
   const credits = playNext && at >= (p.creditsAt ?? p.duration - 30);
+  const offered = inIntro ? 'Skip intro is available' : credits ? 'Next is available' : '';
+  useEffect(() => announce(offered), [offered]);
 
   if (ended) return <EndScreen p={p} nextId={nextId} playNext={playNext} close={close} />;
   return (
-    <div ref={box} className={`player${idle && !paused && !menu ? ' idle' : ''}`} onMouseMove={wake}>
+    <Frame ref={box} className={idle && !paused && !menu ? 'idle' : ''} onMouseMove={wake} onFocus={wake}>
       <video
         key={run.n} ref={video} src={src} autoPlay onClick={toggle} onDoubleClick={full}
         onLoadedMetadata={(e) => {
@@ -270,11 +321,11 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
         }}
       />
       {line && <p className="cue">{line}</p>}
-      {waiting && !failed && <div className="player-message pass"><span className="spinner" /></div>}
+      {waiting && !failed && <div className="player-message pass"><Spinner /></div>}
       {failed && <div className="player-message"><p role="alert">This video stopped unexpectedly.</p><button type="button" className="secondary" onClick={() => start({})}>Try again</button></div>}
       <div className="player-top">
         <IconButton icon="back" label="Back" onClick={close} />
-        <div><strong>{p.title}</strong><span className="meta">{p.subtitle}</span></div>
+        <div><strong role="heading" aria-level={1}>{p.title}</strong><span className="meta">{p.subtitle}</span></div>
       </div>
       {say !== undefined && (
         <form className="say" onSubmit={(e) => {
@@ -291,8 +342,8 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
             }} />
         </form>
       )}
-      {voice.state !== 'off' && <p className="heard" role="status">{voice.state === 'listening' ? 'Listening…' : 'One moment…'}</p>}
-      {voice.state === 'off' && heard && <p className="heard" role="status">{heard}</p>}
+      {voice.state !== 'off' && <p className="heard">{voice.state === 'listening' ? 'Listening…' : 'One moment…'}</p>}
+      {voice.state === 'off' && heard && <p className="heard">{heard}</p>}
       <div className="player-side">
         {inIntro && <button type="button" className="secondary" onClick={() => p.intro && seek(p.intro.end)}>Skip intro</button>}
         {credits && <button type="button" className="primary" onClick={playNext}><Icon name="next" size={18} />Next</button>}
@@ -301,10 +352,16 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
         <div className="scrub">
           <span>{clock(shown)}</span>
           <input
-            type="range" aria-label="Position" aria-valuetext={clock(shown)} min={0} max={Math.floor(p.duration)} step={1} value={Math.floor(shown)}
+            type="range" aria-label="Position" aria-valuetext={`${clock(shown)} of ${clock(p.duration)}`} min={0} max={Math.floor(p.duration)} step={1} value={Math.floor(shown)}
             style={{ '--done': `${(shown / (p.duration || 1)) * 100}%` } as React.CSSProperties}
-            onChange={(e) => setDrag(Number(e.target.value))}
+            onPointerDown={() => (dragging.current = true)}
+            onChange={(e) => (dragging.current ? setDrag : moveTo)(Number(e.target.value))}
+            onPointerCancel={() => {
+              dragging.current = false;
+              setDrag(undefined);
+            }}
             onPointerUp={(e) => {
+              dragging.current = false;
               seek(Number(e.currentTarget.value));
               setDrag(undefined);
               e.currentTarget.blur();
@@ -316,8 +373,8 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
           <IconButton icon={paused ? 'play' : 'pause'} fill={paused} label={paused ? 'Play' : 'Pause'} onClick={toggle} />
           <IconButton icon="replay" label="Back 10 seconds" onClick={() => nudge(-10)} />
           <IconButton icon="forward" label="Forward 10 seconds" onClick={() => nudge(10)} />
-          <IconButton icon={muted || !volume ? 'mute' : 'volume'} label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(!muted)} />
-          <input type="range" className="volume" aria-label="Volume" min={0} max={1} step={0.05} value={muted ? 0 : volume}
+          <IconButton icon={muted || !volume ? 'mute' : 'volume'} label={muted ? 'Unmute' : 'Mute'} onClick={mute} />
+          <input type="range" className="volume" aria-label="Volume" aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)} percent`} min={0} max={1} step={0.05} value={muted ? 0 : volume}
             style={{ '--done': `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
             onChange={(e) => {
               setVolume(Number(e.target.value));
@@ -326,17 +383,20 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
           <span className="spacer" />
           {hears && <VoiceButton voice={voice} size={20} />}
           {playNext && <IconButton icon="next" label="Next" onClick={playNext} />}
-          <IconButton icon="captions" on={run.subtitle !== undefined} label="Audio and subtitles" onClick={() => setMenu(!menu)} />
+          <IconButton icon="captions" on={run.subtitle !== undefined} label="Audio and subtitles" ref={captions} expanded={{ menu: 'dialog', open: menu }} onClick={() => setMenu(!menu)} />
           <IconButton icon="full" label="Full screen" onClick={full} />
         </div>
         {menu && (
-          <div className="tracks panel" role="dialog" aria-label="Audio and subtitles">
+          <div ref={lists} className="tracks panel" role="dialog" aria-label="Audio and subtitles" onKeyDown={(e) => {
+            within(lists.current, e);
+            if (e.key.startsWith('Arrow')) e.stopPropagation();
+          }}>
             <TrackList title="Audio" tracks={p.audio} chosen={run.audio} onChoose={(i) => choose(i ?? 0, run.subtitle)} />
             <TrackList title="Subtitles" off tracks={p.subtitles} chosen={run.subtitle} onChoose={(i) => choose(run.audio, i)} />
           </div>
         )}
       </div>
-    </div>
+    </Frame>
   );
 }
 
@@ -386,10 +446,12 @@ function EndScreen({ p, nextId, playNext, close }: { p: Playback; nextId: string
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
   }, [close]);
+  const upNext = next && [next.seriesTitle, next.title].filter(Boolean).join(', ');
+  useEffect(() => announce(upNext ? `Finished. Up next: ${upNext}. Starts in ${WAIT} seconds` : 'Finished'), [upNext]);
   const card = library.titles.find((c) => c.id === p.itemId) ?? library.titles.find((c) => c.title === p.title);
   const more = card ? related(library.titles, card, 7).filter((c) => c.id !== next?.id && c.id !== next?.seriesId).slice(0, 6) : [];
   return (
-    <div className="player end">
+    <Frame className="end">
       <div className="end-back"><IconButton icon="back" label="Back" onClick={close} /></div>
       <div className="end-inner">
         <p className="meta"><Icon name="check" size={16} /> Finished</p>
@@ -405,7 +467,10 @@ function EndScreen({ p, nextId, playNext, close }: { p: Playback; nextId: string
               {similar && <p className="why"><Spark />{p.subtitle ? `No episodes left. This show is like ${p.title}` : `Like ${p.title}`}</p>}
               <div className="actions">
                 <button type="button" className="primary" autoFocus onClick={go}><Icon name="play" fill size={18} />Play now</button>
-                {waiting && <button type="button" className="secondary" onClick={() => setWaiting(false)}>Don't start</button>}
+                {waiting && <button type="button" className="secondary" onClick={() => {
+                  setWaiting(false);
+                  announce('It will not start by itself');
+                }}>Don't start</button>}
               </div>
             </div>
           </section>
@@ -415,6 +480,6 @@ function EndScreen({ p, nextId, playNext, close }: { p: Playback; nextId: string
           open(c);
         }} />)}</div></>}
       </div>
-    </div>
+    </Frame>
   );
 }

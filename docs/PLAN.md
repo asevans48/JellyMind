@@ -1394,8 +1394,8 @@ or in a playlist of the viewer's, and not watched, could be picked and named as 
 such title was said to have been "watched". Now a pick is never its own reason, and the words say what
 the viewer did: watched, saved, started, rated, or that it is in their playlists.
 
-Left: a Home row scrolled to its end keeps that place when the viewer leaves it, and can then show only
-its "See all" card until they move into it. The rule editor for channels, "make a channel from this
+A Home row that was left goes back to its start after a moment, so it no longer shows only its "See all"
+card. Coming straight back, or back from a film or a page, keeps the card. The rule editor for channels, "make a channel from this
 search" and clearing single titles from the history are not on the television.
 
 ### 6.1 Phase 0 results
@@ -1516,7 +1516,24 @@ Still to do before a public release:
   it has to be allowed in System Settings, under Privacy & Security. Auto-update on macOS needs signing too.
 - **A licence for JellyMind itself.** The owner's choice. It must pass on the Gemma use restrictions (section 4.9).
 - Intel Macs, Windows and Linux: not built. There is no built-in search model for Intel Macs.
-- An accessibility review with a screen reader. Keyboard use is covered by the app tests.
+- Listening to the app with VoiceOver. The review itself was done on 2026-12-30, as far as the tree
+  Chromium builds and the keyboard show:
+  - No control was without a name before it. What was wrong was focus that fell to nothing after most
+    page changes, removals and closings, names that said too little, and changes nobody was told of.
+  - Now a new page puts the focus on its heading and Back returns to the card the viewer came from, the
+    window's title follows the page, one announcer reads notifications, results, task states and what the
+    player does, a notification with Undo stays 12 seconds and Command+Z (Ctrl+Z) undoes it, cards say
+    year or time left, watched and the reason, and menus, the track list and the "clear history?"
+    question hold the focus and give it back.
+  - A fault for everyone without a mouse: moving the player's position with the keyboard changed the
+    number and never the film. It seeks now.
+  - The end-to-end part `screen-reader` keeps it so: it fails on a control that takes focus without a
+    name or with one that says nothing, a picture without words, an unnamed heading, dialog or group,
+    more or less than one main part and one first heading, and a control only a mouse reaches.
+  - It cannot tell how VoiceOver sounds, whether it says too much, or whether an announcement is cut off.
+    Colour contrast and reading subtitles aloud were not looked at. "Listening" is not announced when the
+    microphone opens, as the microphone would hear it; a short sound would do instead. To try by ear
+    first: moving the position in a film, the messages over a film's sound, and the countdown at its end.
 
 ### 6.9 Console results
 

@@ -4,6 +4,7 @@ import {
   DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Library, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
+import { announce } from './announce.tsx';
 import { api, message } from './bridge.ts';
 import { Art, Bar, Collage, Grid, IconButton, LaterButton, ListTile, Rating, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
@@ -18,15 +19,16 @@ export function Home() {
   const { library, playCard, open, go } = useStore();
   const { hero, heroWhy, rows } = useHome();
   const lists = (kind: string) => library.lists.filter((l) => l.kind === kind);
-  if (!library.titles.length) return <main className="page"><p className="empty">There are no movies or shows in this library yet.</p></main>;
+  if (!library.titles.length) return <main className="page"><h1 className="unseen">Home</h1><p className="empty">There are no movies or shows in this library yet.</p></main>;
   return (
     <main className="home">
+      <h1 className="unseen">Home</h1>
       {hero && (
         <section className="hero" aria-label={hero.title}>
           <img className="hero-art" src={sized(hero.wide, 1920)} alt="" />
           <div className="hero-text">
             <p className={heroWhy.startsWith('Top pick') ? 'hero-why ai' : 'hero-why'}>{heroWhy.startsWith('Top pick') && <Spark />}{heroWhy}</p>
-            <h1>{hero.title}</h1>
+            <h2>{hero.title}</h2>
             <p className="meta strong">{facts(hero.year, runtime(hero.duration), hero.genres.slice(0, 2).join(', '), stars(hero))}</p>
             <p className="clamp3">{hero.overview}</p>
             <div className="actions">
@@ -76,10 +78,11 @@ export function RowPage({ id }: { id: string }) {
   );
 }
 
-export const Heading = ({ title, sub, back, children }: { title: string; sub?: string | undefined; back?: () => void; children?: React.ReactNode }) => (
+/** Without a title where the page shows it larger, below. */
+export const Heading = ({ title, sub, back, children }: { title?: string; sub?: string | undefined; back?: () => void; children?: React.ReactNode }) => (
   <header className="heading">
     {back && <IconButton icon="back" label="Back" onClick={back} />}
-    <div><h1>{title}</h1>{sub && <p className="meta">{sub}</p>}</div>
+    <div>{title && <h1>{title}</h1>}{sub && <p className="meta">{sub}</p>}</div>
     <span className="spacer" />
     {children}
   </header>
@@ -124,13 +127,13 @@ export function FilterGroup({ title, count, start = true, children }: { title: s
   const [open, setOpen] = useState(start || count > 0);
   return (
     <section>
-      <button type="button" className="filter-head" aria-expanded={open} onClick={() => setOpen(!open)}>{title}{count > 0 && <span className="meta">{count}</span>}<span className="spacer" /><Icon name={open ? 'down' : 'right'} size={14} /></button>
+      <button type="button" className="filter-head" aria-expanded={open} aria-label={count ? `${title}, ${count} chosen` : title} onClick={() => setOpen(!open)}>{title}{count > 0 && <span className="meta">{count}</span>}<span className="spacer" /><Icon name={open ? 'down' : 'right'} size={14} /></button>
       {open && <div role="group" aria-label={title}>{children}</div>}
     </section>
   );
 }
 export const Option = ({ label, count, on, onClick }: { label: string; count: number; on: boolean; onClick(): void }) => (
-  <button type="button" role="checkbox" className="option" aria-label={label} aria-checked={on} disabled={!count && !on} onClick={onClick}>
+  <button type="button" role="checkbox" className="option" aria-label={label} aria-description={titlesOf(count)} aria-checked={on} disabled={!count && !on} onClick={onClick}>
     <span className="box">{on && <Icon name="check" size={12} />}</span>{label}<span className="spacer" /><span className="meta">{count}</span>
   </button>
 );
@@ -164,7 +167,7 @@ function Sidebar({ cards, f, set, without }: { cards: Card[]; f: Filters; set(ch
         <div className="letters">
           {LETTERS.map((l) => {
             const on = f.letters?.includes(l) ?? false;
-            return <button type="button" role="checkbox" key={l} aria-label={l === '#' ? 'Numbers and signs' : l} aria-checked={on} disabled={!letters.get(l) && !on} title={`${letters.get(l) ?? 0} titles`} onClick={() => set({ letters: toggled(f.letters, l) })}>{l}</button>;
+            return <button type="button" role="checkbox" key={l} aria-label={l === '#' ? 'Numbers and signs' : l} aria-checked={on} disabled={!letters.get(l) && !on} title={titlesOf(letters.get(l) ?? 0)} onClick={() => set({ letters: toggled(f.letters, l) })}>{l}</button>;
           })}
         </div>
       </FilterGroup>
@@ -229,6 +232,8 @@ export function Genres() {
   const titles = kind === 'all' ? library.titles : library.titles.filter((c) => c.type === kind);
   const collections = library.lists.filter((l) => l.kind === 'collection');
   const count = filterCards(titles, { genres: picked }).length;
+  const chosen = picked.length ? `${picked.join(' + ')} · ${titlesOf(count)}` : '';
+  useEffect(() => announce(chosen), [chosen]);
   return (
     <main className="page">
       <Heading title="Genres" sub="Pick one or combine several"><Segmented<Kind> label="Type" options={KINDS} value={kind} onChange={setKind} /></Heading>
@@ -237,7 +242,7 @@ export function Genres() {
           const on = picked.includes(g.name);
           return (
             <div key={g.name} className={on ? 'tile-wrap on' : 'tile-wrap'}>
-              <button type="button" className="tile" onClick={() => (picked.length ? setPicked(on ? picked.filter((p) => p !== g.name) : [...picked, g.name]) : go({ name: 'genre', genres: [g.name] }))}>
+              <button type="button" className="tile" aria-pressed={picked.length ? on : undefined} onClick={() => (picked.length ? setPicked(on ? picked.filter((p) => p !== g.name) : [...picked, g.name]) : go({ name: 'genre', genres: [g.name] }))}>
                 <Collage art={g.art} />
                 <span className="tile-text"><strong>{g.name}</strong><span className="meta">{g.count} {g.count === 1 ? 'title' : 'titles'}</span></span>
               </button>
@@ -255,8 +260,8 @@ export function Genres() {
         <section className="band"><h2>Collections</h2><p className="meta">{from(collections, library)}</p><div className="tiles">{collections.map((l) => <ListTile key={l.id} list={l} />)}</div></section>
       )}
       {picked.length > 0 && (
-        <div className="floating" role="status">
-          <span>{picked.join(' + ')} · {count} {count === 1 ? 'title' : 'titles'}</span>
+        <div className="floating" role="group" aria-label="Chosen genres">
+          <span>{chosen}</span>
           <button type="button" className="text-button" onClick={() => setPicked([])}>Clear</button>
           <button type="button" className="primary" disabled={!count} onClick={() => go({ name: 'genre', genres: picked })}>Show titles</button>
         </div>
@@ -291,7 +296,7 @@ function Later() {
       <ol className="episodes">
         {later.map((l, i) => (
           <EpisodeRow key={l.card.id} card={l.card} number={i + 1} next={false} onPlay={() => (l.ids[0] ? playLater(l.ids[0]) : open(l.card))} line={laterLine(l)}>
-            {i > 0 && <IconButton icon="top" label="Move to the top" onClick={() => first(l.card)} />}
+            {i > 0 && <IconButton icon="top" label={`Move to the top: ${l.card.title}`} onClick={() => first(l.card)} />}
           </EpisodeRow>
         ))}
       </ol>
@@ -358,16 +363,20 @@ function History() {
       {picked && (
         <div className="floating" role="group" aria-label="Clear history">
           {sure ? (
-            <>
+            <div role="alertdialog" aria-labelledby="sure" aria-describedby="sure-what" onKeyDown={(e) => {
+              if (e.key !== 'Escape' || busy) return;
+              e.stopPropagation();
+              setSure(false);
+            }}>
               <span className="ask">
-                <strong>Clear {titlesOf(chosen.length)} from your history?</strong>
-                <span className="meta">{status.readOnly
+                <strong id="sure">Clear {titlesOf(chosen.length)} from your history?</strong>
+                <span className="meta" id="sure-what">{status.readOnly
                   ? `Watched marks and places to resume are cleared ${keptIn(library)} only. ${library.kept === 'server' ? 'Jellyfin' : 'Your server'} keeps its own.`
                   : 'Watched marks and places to resume are removed from your server, for all your devices. They cannot be brought back.'}</span>
               </span>
-              <button type="button" className="text-button" disabled={busy} onClick={() => setSure(false)}>Back</button>
+              <button type="button" className="text-button" autoFocus disabled={busy} onClick={() => setSure(false)}>Back</button>
               <button type="button" className="primary" disabled={busy} onClick={() => void clear()}>{busy ? 'Clearing' : 'Clear them'}</button>
-            </>
+            </div>
           ) : (
             <>
               <span aria-live="polite">{chosen.length ? `${titlesOf(chosen.length)} chosen` : 'Choose what to clear'}</span>
@@ -439,13 +448,13 @@ export function ListPage({ id }: { id: string }) {
   const upNext = playable.find((c) => !c.played);
   return (
     <main className="page">
-      <Heading title="" back={back} />
+      <Heading back={back} />
       <header className="list-head">
         <Collage art={found.art} />
         <div>
           <p className="meta">{found.kind === 'playlist' ? 'Playlist' : 'Collection'}</p>
-          <h1>{found.title}{found.smart && <span className="pill tag inline">Smart</span>}</h1>
-          <p className="meta">{facts(`${found.items.length} titles`, runtime(playable.reduce((s, c) => s + (c.duration ?? 0), 0)))}</p>
+          <h1>{found.title}{found.smart && ' '}{found.smart && <span className="pill tag inline">Smart</span>}</h1>
+          <p className="meta">{facts(titlesOf(found.items.length), runtime(playable.reduce((s, c) => s + (c.duration ?? 0), 0)))}</p>
           <div className="actions">
             <button type="button" className="primary" disabled={!playable.length} onClick={() => start(playable)}><Icon name="play" fill size={18} />Play all</button>
             <button type="button" className="secondary" disabled={!playable.length} onClick={() => {
@@ -472,21 +481,23 @@ export function ListPage({ id }: { id: string }) {
 
 export function EpisodeRow({ card, number, line, next, onPlay, children }: { card: Card; number: number; line: string; next: boolean; onPlay(): void; children?: React.ReactNode }) {
   const { setPlayed } = useStore();
+  const about = [`Play ${card.title}`, `number ${number}`, ...line.split(' · '), card.position > 0 && `${runtime(left(card))} left`, card.played && 'watched', next && 'up next'];
   return (
     <li className={`episode${card.played ? ' done' : ''}${next ? ' current' : ''}`}>
-      <button type="button" className="episode-main" aria-label={`Play ${card.title}`} onClick={onPlay}>
+      <button type="button" className="episode-main" aria-label={about.filter(Boolean).join(', ')} onClick={onPlay}>
         <span className="episode-art"><Art src={card.wide} width={300} label={String(number)} /><Bar value={progress(card)} /></span>
         <span className="episode-text"><strong><span className="num">{number}</span>{card.title}</strong><span className="meta">{line}</span><span className="clamp2 dim">{card.overview}</span></span>
       </button>
       {next && <span className="pill on">Up next</span>}
       {children}
       <LaterButton card={card} small />
-      <SaveButton card={card} />
-      <IconButton icon="check" on={card.played} label={card.played ? 'Mark as not watched' : 'Mark as watched'} onClick={() => void setPlayed(card, !card.played)} />
+      <SaveButton card={card} row />
+      <IconButton icon="check" on={card.played} label={`${card.played ? 'Mark as not watched' : 'Mark as watched'}: ${card.title}`} onClick={() => void setPlayed(card, !card.played)} />
     </li>
   );
 }
 
+const seasonName = (s: number) => (s ? `Season ${s}` : 'Specials');
 export function TitlePage({ id }: { id: string }) {
   const { library, back, play, setPlayed, go, toast, hide } = useStore();
   const [details, setDetails] = useState<Details>();
@@ -547,16 +558,20 @@ export function TitlePage({ id }: { id: string }) {
       </section>
       {episodes.length > 0 && (
         <section className="band inset">
-          <div className="tabs" role="tablist">
-            {seasons.map((s) => <button type="button" role="tab" key={s} aria-selected={s === shown} onClick={() => setSeason(s)}>{s ? `Season ${s}` : 'Specials'}</button>)}
+          <div className="tabs">
+            <div role="tablist" aria-label="Seasons">
+              {seasons.map((s) => <button type="button" role="tab" key={s} aria-selected={s === shown} aria-controls="episodes" onClick={() => setSeason(s)}>{seasonName(s)}</button>)}
+            </div>
             <span className="spacer" />
             <span className="meta">{inSeason.filter((e) => e.played).length} of {inSeason.length} watched</span>
           </div>
-          <ol className="episodes">{inSeason.map((e) => <EpisodeRow key={e.id} card={e} number={e.episode ?? 0} next={e.id === next?.id} line={runtime(e.duration)} onPlay={() => play({ id: e.id })} />)}</ol>
+          <div role="tabpanel" id="episodes" aria-label={seasonName(shown ?? 0)}>
+            <ol className="episodes">{inSeason.map((e) => <EpisodeRow key={e.id} card={e} number={e.episode ?? 0} next={e.id === next?.id} line={runtime(e.duration)} onPlay={() => play({ id: e.id })} />)}</ol>
+          </div>
         </section>
       )}
       {!!d?.people.length && (
-        <Shelf title="Cast and crew">
+        <Shelf title="Cast and crew" still>
           {d.people.map((p, i) => (
             <div className="person" key={`${p.name}-${i}`}>
               <span className="face"><Art src={p.photo} width={300} label={p.name.split(' ').map((w) => w[0]).slice(0, 2).join('')} /></span>

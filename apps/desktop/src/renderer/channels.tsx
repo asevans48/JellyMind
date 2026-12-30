@@ -74,10 +74,10 @@ function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Pag
         {page && !page.lineup.length && <p className="meta" role="gridcell">{nothingOn(page)}</p>}
         {page && guideCells(page.lineup, now).slice(0, room).map(({ entry: e, when, name, more, part }, i) => (
           <div role="gridcell" key={`${e.round}-${e.id}`} className="guide-cell">
-            <button type="button" className={i ? 'block' : 'block on'} title={facts(name, more)} aria-label={`${i ? '' : 'On now: '}${facts(name, more)}, ${when}${part ? `, ${part.left} left` : ''}`} onClick={() => start(page, i)}>
+            <button type="button" className={i ? 'block' : 'block on'} aria-label={`${i ? '' : 'On now: '}${facts(name, more)}, ${when}${part ? `, ${part.left} left` : ''}`} onClick={() => start(page, i)}>
               <span className="when">{when}</span>
-              <strong>{name}</strong>
-              <span className="meta">{more}</span>
+              <strong title={name}>{name}</strong>
+              <span className="meta" title={more}>{more}</span>
               {i === 0 && <span className="meta foot"><span className="on-now">On now</span>{part && `${part.seen} in · ${part.left} left`}</span>}
               {i === 0 && <Bar value={progress(e)} />}
             </button>
@@ -282,6 +282,13 @@ export function ChannelPage({ id }: { id: string }) {
   const [page, setPage] = useState<Page | null>();
   const [changed, setChanged] = useState(0);
   const [naming, setNaming] = useState(false);
+  const rename = useRef<HTMLButtonElement>(null);
+  const named = useRef(false);
+  useEffect(() => {
+    // Back to where the name was asked for.
+    if (named.current && !naming) rename.current?.focus();
+    named.current = naming;
+  }, [naming]);
   const now = useNow(page);
   useEffect(() => {
     let current = true;
@@ -292,7 +299,7 @@ export function ChannelPage({ id }: { id: string }) {
     };
   }, [id, library, parts, changed, toast]);
   if (page === null) return <main className="page"><Heading title="This channel is gone" back={back} /></main>;
-  if (!page) return <main className="page"><Heading title="" back={back} /><p className="meta" role="status">Loading…</p></main>;
+  if (!page) return <main className="page"><Heading back={back} /><p className="meta" role="status">Loading…</p></main>;
   const { channel, lineup } = page;
   const save = (draft: ChannelDraft, then: (id: string) => void) => void api.saveChannel(draft).then(then, (e: unknown) => toast(message(e)));
   const takeOff = (title: string, name: string) => {
@@ -316,11 +323,12 @@ export function ChannelPage({ id }: { id: string }) {
   };
   return (
     <main className="page">
-      <Heading title="" back={back} />
+      <Heading back={back} />
       <header className="list-head">
         <Collage art={page.art} />
         <div>
           <p className="meta">{page.automatic && <Spark />}{facts(page.shared && 'Shared', kindOf(page))}</p>
+          {naming && <h1 className="unseen">{channel.title}</h1>}
           {naming ? <NewName name={channel.title} close={() => setNaming(false)} save={(title) => save({ ...channel, title }, () => {
             setNaming(false);
             setChanged((n) => n + 1);
@@ -339,7 +347,7 @@ export function ChannelPage({ id }: { id: string }) {
               <>
                 <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: channel, shared: page.shared ?? false })}>Edit</button>
                 <button type="button" className="secondary" disabled={lineup.length < 2} onClick={() => save({ ...channel, seed: newSeed() }, () => setChanged(changed + 1))}><Icon name="shuffle" size={18} />Shuffle again</button>
-                <button type="button" className="secondary" disabled={naming} onClick={() => setNaming(true)}>Rename</button>
+                <button ref={rename} type="button" className="secondary" disabled={naming} onClick={() => setNaming(true)}>Rename</button>
                 <button type="button" className="secondary" onClick={() => void remove(channel)}>Delete</button>
               </>
             )}
@@ -354,7 +362,7 @@ export function ChannelPage({ id }: { id: string }) {
             {scheduleOf(lineup, now).slice(0, UP_NEXT).map(({ entry: c, start: from, end }, i) => (
               <EpisodeRow key={`${c.round}-${c.id}`} card={c} number={i + 1} next={false} onPlay={() => start(page, i)}
                 line={facts(span(from, end), ...(c.type === 'Episode' ? [c.seriesTitle, episodeCode(c)] : [c.year, c.genres[0]]), runtime(c.duration))}>
-                {!page.automatic && !page.locked && <IconButton icon="close" label="Not on this channel" onClick={() => takeOff(titleOf(c), c.seriesTitle ?? c.title)} />}
+                {!page.automatic && !page.locked && <IconButton icon="close" label={`Not on this channel: ${c.seriesTitle ? `${c.seriesTitle} (${c.title})` : c.title}`} onClick={() => takeOff(titleOf(c), c.seriesTitle ?? c.title)} />}
               </EpisodeRow>
             ))}
           </ol>

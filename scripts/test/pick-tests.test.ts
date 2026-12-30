@@ -92,9 +92,9 @@ describe('what is picked', () => {
   });
   it('is the channels for the channels screen, and not the sign-in', () => {
     const c = pick('apps/desktop/src/renderer/channels.tsx');
-    expect(partsIn(c)).toEqual(['channels', 'remote']);
+    expect(partsIn(c)).toEqual(['channels', 'remote', 'screen-reader']);
     expect(units(c)).toEqual(['apps/desktop/test/', OWN]);
-    expect(ids(c)).toEqual(['build', 'installer', 'lint', 'part channels', 'part remote', 'types', 'units']);
+    expect(ids(c)).toEqual(['build', 'installer', 'lint', 'part channels', 'part remote', 'part screen-reader', 'types', 'units']);
   });
   it('is the checks of the Fire TV app for that app, and nothing of the desktop', () => {
     for (const f of ['apps/vega/src/logic/session.ts', 'apps/vega/src/views/home.tsx', 'apps/vega/manifest.toml', 'apps/vega/pnpm-lock.yaml']) {

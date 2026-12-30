@@ -88,9 +88,10 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
         </details>
         {problem && <p className="problem" role="alert">{problem}</p>}
         <button type="submit" className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-        {code
-          ? <p className="quick" role="status">Enter this code in Jellyfin under Quick Connect<strong>{code}</strong></p>
-          : <button type="button" className="secondary" disabled={busy} onClick={() => void attempt(async () => {
+        <div role="status">
+          {code && <p className="quick">Enter this code in Jellyfin under Quick Connect<strong aria-hidden>{code}</strong><span className="unseen">{[...code].join(' ')}</span></p>}
+        </div>
+        {!code && <button type="button" className="secondary" disabled={busy} onClick={() => void attempt(async () => {
               setCode((await api.quickConnect(options)).code);
               setBusy(false);
             })}>Use Quick Connect</button>}

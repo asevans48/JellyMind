@@ -44,7 +44,7 @@ try {
   let readOnly = false;
   const start = Date.now();
   await step('library opens', async () => {
-    await page.locator('.hero h1').waitFor({ timeout: 40_000 });
+    await page.locator('.home h1').waitFor({ timeout: 40_000 });
     const ms = Date.now() - start;
     readOnly = (await ask<{ readOnly?: boolean }>('status')).readOnly === true;
     library = await ask<Library>('library');

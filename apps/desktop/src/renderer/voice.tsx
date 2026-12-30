@@ -102,7 +102,7 @@ export function useVoice(heard: (text: string) => void, problem: (text: string) 
 }
 
 export const VoiceButton = ({ voice, size = 18 }: { voice: Voice; size?: number }) => (
-  <button type="button" className={`voice ${voice.state}`} aria-label={voice.state === 'listening' ? 'Stop listening' : 'Speak'} aria-pressed={voice.state === 'listening'}
+  <button type="button" className={`voice ${voice.state}`} aria-label={voice.state === 'listening' ? 'Stop listening' : 'Speak'}
     title="Speak (V)" disabled={voice.state === 'reading'} style={{ '--level': voice.level } as React.CSSProperties} onMouseDown={(e) => e.preventDefault()} onClick={voice.toggle}>
     <Icon name="mic" size={size} />
   </button>

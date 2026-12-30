@@ -1,6 +1,6 @@
 /**
  * Drives the built app against the mock server.
- *   node test/e2e.ts [signed-in|read-only|endings|channels|updates|remote|voice|all] [screenshot folder]
+ *   node test/e2e.ts [signed-in|read-only|endings|channels|updates|remote|voice|screen-reader|all] [screenshot folder]
  * The parts share nothing, so they can run at the same time.
  */
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
 import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
+import { alike, faults, tree } from './tree.ts';
 
 /** For the JellyMind server of the remote part. A free one each time, so that two copies of this test can run on one machine. */
 const SERVER_PORT = await new Promise<number>((found, failed) => {
@@ -22,7 +23,7 @@ const SERVER_PORT = await new Promise<number>((found, failed) => {
 });
 
 const [, , part = 'all', shots] = process.argv;
-assert(['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice', 'all'].includes(part));
+assert(['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice', 'screen-reader', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
 let { app, page, data, problems } = await launch({});
@@ -107,7 +108,7 @@ try {
     await button('Use Quick Connect').click();
     const code = (await page.locator('.quick strong').textContent()) ?? '';
     mock.approveQuickConnect(code);
-    await page.locator('.hero h1').waitFor();
+    await page.locator('.home h1').waitFor();
   });
   await step('disconnecting, then a password sign-in', async () => {
     await button('Settings').click();
@@ -117,7 +118,7 @@ try {
     await page.getByRole('switch').click();
     await page.getByLabel('Password').fill('demo');
     await button('Sign in').click();
-    await page.locator('.hero h1').waitFor();
+    await page.locator('.home h1').waitFor();
     await shot('home');
   });
   await step('a title is under a genre that only its tags name', async () => {
@@ -264,7 +265,7 @@ try {
     await page.getByText('Titles you watch will show up here.').waitFor();
     assert.equal(writes('DELETE /UserPlayedItems/{itemId}').length, before + 2);
     await tab('Home');
-    await page.locator('.hero h1').waitFor();
+    await page.locator('.home h1').waitFor();
     assert.equal(await page.getByRole('region', { name: 'Finish watching' }).count(), 0);
   });
   await step('Watch later drops what is played to its end, with the server keeping the marks', async () => {
@@ -274,14 +275,14 @@ try {
     await shot('show-page');
     await tab('Shows');
     await page.locator('.grid .card-main', { hasText: 'Signal North' }).click();
-    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Watch later', exact: true }).click();
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Watch later: Thaw', exact: true }).click();
     await tab('Movies');
     await page.locator('.grid .card-main', { hasText: 'Glass Harbor' }).click();
     await page.locator('.hero').getByRole('button', { name: 'Watch later', exact: true }).click();
     const finish = async (row: string) => {
       await tab('My list');
       await page.getByRole('radio', { name: /^Watch later/ }).click();
-      await button(`Play ${row}`).click();
+      await button(new RegExp(`^Play ${row},`)).click();
       await moving(page);
       await toTheEnd();
       await page.locator('.up-next').waitFor({ timeout: 40_000 });
@@ -342,7 +343,7 @@ try {
   await app.close();
   await step('reopening remembers the sign-in', async () => {
     ({ app, page, problems } = await launch({}, data));
-    await page.locator('.hero h1').waitFor();
+    await page.locator('.home h1').waitFor();
     await tab('My list');
     await page.getByRole('radio', { name: /Playlists/ }).click();
     await page.locator('.tiles .tile').first().waitFor();
@@ -355,7 +356,7 @@ try {
     await page.getByLabel('Password').fill('demo');
     await page.getByLabel('Remember me').click();
     await button('Sign in').click();
-    await page.locator('.hero h1').waitFor();
+    await page.locator('.home h1').waitFor();
     all.push(...problems);
     await app.close();
     ({ app, page, problems } = await launch({}, data));
@@ -407,7 +408,7 @@ try {
     await later.click();
     await added.waitFor();
     await open('Shows', 'Signal North');
-    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Watch later', exact: true }).click();
+    await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Watch later: Thaw', exact: true }).click();
     await page.locator('.episode', { hasText: 'Thaw' }).getByRole('button', { name: 'Remove from Watch later' }).waitFor();
     await tab('My list');
     await page.getByRole('radio', { name: 'Watch later 3' }).click();
@@ -756,6 +757,14 @@ try {
   await step('the guide has a row for each channel, with times that follow each other', async () => {
     await tab('Channels');
     await row(own[0] ?? '').locator('.block').first().waitFor();
+    // Rows come in one after the other, and what comes in can still move the ones above. Measured once they stand still.
+    const places = () => page.evaluate(() => [...document.querySelectorAll('.guide-line .block')].map((b) => Math.round(b.getBoundingClientRect().left)).join());
+    for (let last = '', tries = 0; tries < 40; tries++) {
+      const now = await places();
+      if (now && now === last) break;
+      last = now;
+      await page.waitForTimeout(150);
+    }
     const columns = await row(own[0] ?? '').locator('.block').evaluateAll((found) => found.map((b) => b.getBoundingClientRect().left));
     for (const name of own) {
       const line = await blocks(name);
@@ -766,7 +775,7 @@ try {
         assert.equal(b.start, line[i]?.end, `${name}: ${b.title}`);
         assert(Math.abs(b.left - (line[i]?.right ?? 0)) < 3, `${name}: a gap before ${b.title}`);
       });
-      assert(line.every((b, i) => b.right - b.left >= 218 && Math.abs(b.left - (columns[i] ?? 0)) < 3), `${name} is out of line`);
+      assert(line.every((b, i) => b.right - b.left >= 218 && Math.abs(b.left - (columns[i] ?? 0)) < 3), `${name} is out of line: ${line.map((b) => `${Math.round(b.left)}–${Math.round(b.right)}`).join(' ')} against ${columns.map(Math.round).join(' ')}`);
     }
   });
   await step('arrow keys move through the guide, and Enter plays', async () => {
@@ -932,7 +941,7 @@ try {
   await app.close();
   await step('channels are still there after reopening the app, where they were', async () => {
     ({ app, page, problems } = await launch({}, data));
-    await page.locator('.hero h1').waitFor();
+    await page.locator('.home h1').waitFor();
     await tab('Channels');
     for (const name of [...own, 'My evenings']) await row(name).locator('.block').first().waitFor();
     assert.deepEqual(await what('Just these'), kept);
@@ -951,7 +960,7 @@ try {
     try {
       await step('a channel is made in the console without AI, and has nothing animated on it', async () => {
         await connectReadOnly(sitcoms.url);
-        await page.locator('.hero h1').waitFor();
+        await page.locator('.home h1').waitFor();
         await learned();
         const task = await job('Make a channel called Office hours like The Branch and Five to a Bathroom');
         await state(task, 'Waiting for you');
@@ -1076,7 +1085,7 @@ try {
     ({ app, page, problems } = other);
     try {
       await connectReadOnly(plain.url);
-      await page.locator('.hero h1').waitFor();
+      await page.locator('.home h1').waitFor();
       await learned();
       const save = (channel: object) => page.evaluate((c) => (globalThis as unknown as { jellymind: { saveChannel(c: object): Promise<{ ok?: string }> } }).jellymind.saveChannel(c), channel);
       const find = (name: string) => plain.titles.find((t) => t.Name === name)?.Id;
@@ -1183,7 +1192,7 @@ try {
       await movie('Cold Pier');
       await button('3 stars').click();
       await rated(3);
-      await button('Take your rating away').click();
+      await button(/Take your rating away$/).click();
       await page.getByText('Rate it', { exact: true }).waitFor();
       await tab('Channels');
       await button('New channel from shows').click();
@@ -1483,9 +1492,9 @@ try {
         // Its sound process may not read files otherwise.
         '--disable-features=AudioServiceSandbox,AudioServiceOutOfProcess']));
       const address = page.getByLabel('Server address');
-      await page.locator('.hero h1').or(address).first().waitFor();
+      await page.locator('.home h1').or(address).first().waitFor();
       if (await address.isVisible()) await connectReadOnly();
-      await page.locator('.hero h1').waitFor();
+      await page.locator('.home h1').waitFor();
       await button('Speak').waitFor({ timeout: 40_000 });
     };
     await step('a spoken request starts a movie', async () => {
@@ -1521,6 +1530,255 @@ try {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(300);
       assert.equal(await page.locator('.player').count(), 1, 'Escape closed the player and not only the microphone');
+    });
+    all.push(...problems);
+  }
+  if (part === 'screen-reader' || part === 'all') {
+    // What a screen reader is given on each screen, and where the focus is after each step. How it sounds only a person can say.
+    if (part === 'all') await app.close();
+    if (part === 'all') ({ app, page, data, problems } = await launch({}));
+    /** Nothing on this screen may be without a name, or out of reach of the keyboard. */
+    const clean = async (screen: string) => {
+      // What is about to change the page, such as an answer on its way, has come by then.
+      await page.waitForTimeout(300);
+      assert.deepEqual(await faults(page), [], screen);
+    };
+    /** What has the focus, by name. */
+    const focused = () => page.evaluate(() => {
+      const e = document.activeElement;
+      return !e || e === document.body ? 'nothing' : (e.getAttribute('aria-label') ?? e.textContent ?? '');
+    });
+    const focusOn = async (what: RegExp) => {
+      const until = Date.now() + 4000;
+      while (!what.test(await focused()) && Date.now() < until) await page.waitForTimeout(100);
+      assert.match(await focused(), what);
+    };
+    const announced = (words: string) => page.waitForFunction((w) => document.querySelector('#said')?.textContent?.includes(w), words);
+    const press = (key: string) => page.keyboard.press(key);
+    const radio = (name: RegExp) => page.getByRole('radio', { name });
+    const start = async () => {
+      await page.locator('.hero').getByRole('button', { name: /^(Play|Resume)$/ }).press('Enter');
+      await moving(page);
+    };
+
+    await step('signing in: names, a problem and a code', async () => {
+      await clean('sign-in');
+      await button('Use a JellyMind server').click();
+      await clean('sign-in with a JellyMind server');
+      await button('Sign in with the address of Jellyfin instead').click();
+      await page.getByLabel('Server address').fill(mock.url);
+      await page.getByLabel('Username').fill('nobody');
+      await button('Sign in').press('Enter');
+      await page.getByRole('alert').waitFor();
+      await focusOn(/^Sign in$/);
+      await button('Use Quick Connect').press('Enter');
+      const code = (await page.locator('.quick strong').textContent()) ?? '';
+      assert((await tree(page)).some((n) => n.name === [...code].join(' ')), 'the code is not read digit by digit');
+      await clean('Quick Connect');
+      await connectReadOnly();
+      await page.locator('.home h1').waitFor();
+      await focusOn(/^Home$/);
+      await clean('Home');
+    });
+    await step('a page that opens says its name, and the way back returns to where one was', async () => {
+      await tab('Movies');
+      await announced('Movies');
+      assert.equal(await page.title(), 'Movies - JellyMind');
+      await page.getByRole('checkbox', { name: '2010s' }).press('Enter');
+      await page.getByRole('button', { name: 'Year, 1 chosen' }).waitFor();
+      await clean('Movies');
+      const card = page.locator('.grid .card-main', { hasText: 'Night Ferry' });
+      assert.match((await card.getAttribute('aria-label')) ?? '', /^Night Ferry, 2019, /);
+      await card.press('Enter');
+      await focusOn(/^Night Ferry$/);
+      await clean('a movie');
+      await button('Back').press('Enter');
+      await focusOn(/^Night Ferry, 2019/);
+    });
+    await step('saving, rating and Undo are said, and the focus stays', async () => {
+      await press('Enter');
+      await page.locator('.hero').getByRole('button', { name: 'Add to list' }).press('Enter');
+      await announced('Night Ferry added to your list');
+      await focusOn(/^Remove from list$/);
+      await clean('a notification');
+      await page.locator('.toast button').press('Enter');
+      await page.locator('.hero').getByRole('button', { name: 'Add to list' }).waitFor();
+      await focusOn(/^Add to list$/);
+      await button('4 stars').press('Enter');
+      await announced('Rated 4 of 5 stars');
+      await focusOn(/^4 stars, your rating/);
+    });
+    await step('a show: each episode, and each of its buttons, says which it is', async () => {
+      await tab('Shows');
+      await page.locator('.grid .card-main', { hasText: 'Signal North' }).press('Enter');
+      await page.locator('.episode').first().waitFor();
+      await page.locator('.episode', { hasText: 'Icebound' }).getByRole('button', { name: /^Mark as watched/ }).press('Enter');
+      await announced('Icebound marked as watched');
+      await page.getByRole('button', { name: /^Play Icebound, .*, watched$/ }).waitFor();
+      await clean('a show');
+      assert.deepEqual(await alike(page, '.episodes'), []);
+    });
+    await step('the ideas under the prompt can be reached with the keyboard, and answers are said', async () => {
+      await press('/');
+      await page.locator('.prompt-panel').waitFor();
+      await clean('ideas');
+      await press('ArrowDown');
+      assert(await page.evaluate(() => !!document.activeElement?.closest('.prompt-panel')), await focused());
+      await press('Escape');
+      await page.locator('.prompt-panel').waitFor({ state: 'detached' });
+      assert.equal(await page.locator('h1').textContent(), 'Signal North', 'Escape left the page and not only the ideas');
+      await focusOn(/^Search$/);
+      await page.getByLabel('Search', { exact: true }).fill('movies under 2 hours');
+      await button('Remove Movies').waitFor();
+      await announced('Results for “movies under 2 hours”');
+      await clean('results');
+      await button('Remove Movies').press('Enter');
+      await button('Remove Movies').waitFor({ state: 'detached' });
+      await focusOn(/^Remove Under 2 hours$/);
+      await page.getByLabel('Search', { exact: true }).fill('');
+    });
+    await step('genres, picked together', async () => {
+      await tab('Genres');
+      await page.locator('.pick').nth(0).press('Enter');
+      await page.locator('.pick').nth(1).press('Enter');
+      await announced(' + ');
+      assert.equal(await page.locator('.tile[aria-pressed=true]').count(), 2);
+      await clean('genres');
+      await button('Show titles').press('Enter');
+      await focusOn(/ \+ /);
+      await clean('a genre');
+    });
+    await step('the player: its slider, its lists and its messages without a mouse', async () => {
+      await tab('Movies');
+      await page.locator('.grid .card-main', { hasText: 'Night Ferry' }).press('Enter');
+      await start();
+      await focusOn(/^Player$/);
+      await clean('the player');
+      const slider = page.getByLabel('Position');
+      // As a screen reader moves it: the value changes, and no pointer is involved.
+      await slider.fill('200');
+      await page.waitForTimeout(400);
+      await moving(page);
+      assert((await secondsShown()) >= 200, 'the film did not move');
+      assert.match((await slider.getAttribute('aria-valuetext')) ?? '', /^3:\d\d of \d+:\d\d$/);
+      assert.equal(await page.getByLabel('Volume').getAttribute('aria-valuetext'), '100 percent');
+      await button('Back 10 seconds').focus();
+      await press('m');
+      await announced('Muted');
+      await press('m');
+      await page.waitForTimeout(3500);
+      await press('Tab');
+      assert.equal(await page.locator('.player.idle').count(), 0, 'the controls are out of sight while they have the focus');
+      const tracks = button('Audio and subtitles');
+      await tracks.press('Enter');
+      await page.getByRole('dialog', { name: 'Audio and subtitles' }).waitFor();
+      assert.equal(await tracks.getAttribute('aria-expanded'), 'true');
+      await clean('audio and subtitles');
+      for (let i = 0; i < 6; i++) await press('Tab');
+      assert(await page.evaluate(() => !!document.activeElement?.closest('[role=dialog]')), 'Tab left the dialog');
+      await press('Escape');
+      await focusOn(/^Audio and subtitles$/);
+      await press('Escape');
+      await page.locator('.player').waitFor({ state: 'detached' });
+      await focusOn(/^(Play|Resume)$/);
+    });
+    await step('the menu of a card opens, closes and gives the focus back', async () => {
+      await tab('Home');
+      const more = page.getByRole('region', { name: 'Finish watching' }).getByRole('button', { name: 'More for Night Ferry' });
+      await more.press('Enter');
+      await focusOn(/^Start over$/);
+      await clean('the menu of a card');
+      await press('ArrowDown');
+      await focusOn(/^Details$/);
+      await press('Escape');
+      await focusOn(/^More for Night Ferry$/);
+      assert.equal(await page.locator('.home').count(), 1);
+    });
+    await step('the end of a film says what comes next', async () => {
+      await tab('Movies');
+      await button('Clear all').press('Enter');
+      await page.locator('.grid .card-main', { hasText: 'Low Tide' }).press('Enter');
+      await start();
+      await page.getByLabel('Position').focus();
+      await press('End');
+      await page.locator('.up-next').waitFor({ timeout: 30_000 });
+      await announced('Finished. Up next: ');
+      await focusOn(/^Play now$/);
+      await button("Don't start").press('Enter');
+      await focusOn(/^Play now$/);
+      await clean('the end');
+      await press('Escape');
+      await page.locator('.player').waitFor({ state: 'detached' });
+    });
+    await step('My list, a playlist, and clearing the history', async () => {
+      await tab('My list');
+      for (const name of [/^Watch later/, /^In progress/, /^Playlists/, /^History/]) {
+        await radio(name).press('Enter');
+        await clean(`My list, ${name.source}`);
+      }
+      await button('Clear history').press('Enter');
+      await button(/^Choose all/).press('Enter');
+      await page.locator('.floating').getByRole('button', { name: 'Clear', exact: true }).press('Enter');
+      const sure = page.getByRole('alertdialog', { name: /^Clear \d+ titles? from your history\?$/ });
+      await sure.waitFor();
+      await focusOn(/^Back$/);
+      await clean('the question before clearing');
+      await press('Escape');
+      await sure.waitFor({ state: 'detached' });
+      await focusOn(/^Clear$/);
+      await button('Cancel').press('Enter');
+      await radio(/^Playlists/).press('Enter');
+      await page.locator('.tiles .tile').first().press('Enter');
+      await page.locator('.episode').first().waitFor();
+      await clean('a playlist');
+      assert.deepEqual(await alike(page, '.episodes'), []);
+    });
+    await step('channels, the guide and the editor', async () => {
+      await tab('Channels');
+      await button('New channel from shows').press('Enter');
+      await page.getByLabel('Channel name').fill('North');
+      await page.locator('.grid .card-main', { hasText: 'Signal North' }).press('Enter');
+      await page.locator('.grid .card-main[aria-pressed=true]', { hasText: 'Signal North' }).waitFor();
+      await clean('the editor');
+      await button('Save channel').press('Enter');
+      await page.locator('.episode').first().waitFor();
+      await focusOn(/^North$/);
+      await clean('a channel');
+      await button('Rename').press('Enter');
+      await clean('a new name');
+      await press('Escape');
+      await focusOn(/^Rename$/);
+      await tab('Channels');
+      await page.locator('.block').first().waitFor();
+      await clean('the guide');
+      await button('New channel from rules').press('Enter');
+      await clean('the rules');
+    });
+    await step('Settings and its forms', async () => {
+      await button('Settings').press('Enter');
+      await announced('Settings');
+      await clean('Settings');
+      await button('Use a JellyMind server').press('Enter');
+      await button('Use an AI server').press('Enter');
+      await clean('the forms in Settings');
+    });
+    await step('the console says which task is ready, and an agent has a name', async () => {
+      const task = await job('create a playlist called Evenings with drama movies');
+      await announced('Waiting for you: create a playlist called Evenings');
+      await clean('a task that waits');
+      await task.getByRole('button', { name: 'Save changes' }).press('Enter');
+      await announced('Done: create a playlist called Evenings');
+      await task.getByRole('button', { name: 'Open Evenings' }).waitFor();
+      await focusOn(/^(?!nothing$)/);
+      await task.getByRole('button', { name: 'Keep doing this' }).press('Enter');
+      await clean('the form for an agent');
+      await button('Add agent').press('Enter');
+      await announced('Agent added');
+      await clean('an agent');
+      await button(/^Remove from history: create a playlist/).press('Enter');
+      await task.waitFor({ state: 'detached' });
+      await focusOn(/^(?!nothing$)/);
+      await clean('the console');
     });
     all.push(...problems);
   }
