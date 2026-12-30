@@ -1,4 +1,4 @@
-import { entriesAfter, filterCards, homeRows, laterLine, newSeed, plain, related, search, settle, tasteOf, type Card, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
+import { entriesAfter, filterCards, historyOf, homeRows, laterLine, newSeed, plain, related, search, settle, tasteOf, type Card, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
 import type { JellyfinClient } from '@jellymind/jellyfin';
 import {
   artOf, ask, askAs, ChannelService, inMemory, keepAs, LibraryService, onDevice, RemoteIndex, ServerData, think, titlesFor,
@@ -58,8 +58,11 @@ export function homeOf(library: Library, now: number, parts?: HomeParts): HomeVi
 const listsOf = (library: Library, kind: ListCard['kind']) => library.lists.filter((l) => l.kind === kind && l.items.length);
 /** As much of a row as fits a page, and how many there are of it in all. */
 export const along = (row: TitleRow, all = row.cards.length): TitleRow => (all > FEW ? { ...row, cards: row.cards.slice(0, ALONG), all } : row);
+/** The row with what the viewer is not interested in. It is on no page by itself. */
+export const HIDDEN = 'hidden';
 /** Every title behind "See all" of a row on Home. Those of a genre or a theme are all there are of it, watched ones too. */
 export function wholeOf(library: Library, rows: readonly HomeRow[], id: string, parts?: HomeParts): TitleRow | undefined {
+  if (id === HIDDEN) return { id, title: 'Not suggested to you', shape: 'poster', cards: library.titles.filter((c) => c.hidden) };
   const row = rows.find((r): r is TitleRow => r.id === id && 'cards' in r);
   const titles = library.titles.filter((c) => !c.hidden);
   if (id.startsWith('genre:')) {
@@ -74,9 +77,9 @@ export function wholeOf(library: Library, rows: readonly HomeRow[], id: string, 
   return row;
 }
 
-/** My list: what was saved, the queue in its order, and the viewer's lists. */
+/** My list, as on the desktop: what was saved, also when it is not to be suggested, the queue in its order, and the viewer's lists. */
 export function mineOf(library: Library): HomeRow[] {
-  const saved = library.titles.filter((c) => c.favourite && !c.hidden);
+  const saved = library.titles.filter((c) => c.favourite);
   const unseen = saved.filter((c) => !c.played).length;
   const [playlists, collections] = [listsOf(library, 'playlist'), listsOf(library, 'collection')];
   return [
@@ -180,7 +183,7 @@ export class Viewer {
     this.#home = homeOf(this.#view, Date.now(), this.#parts);
     const kept = this.#today?.day === new Date().toDateString() ? this.#today : undefined;
     const hero = kept && this.card(kept.id);
-    if (kept && hero && !hero.played) this.#home = { ...this.#home, hero, heroWhy: kept.why };
+    if (kept && hero && !hero.played && !hero.hidden) this.#home = { ...this.#home, hero, heroWhy: kept.why };
     this.#rows = this.#home.rows;
     this.#home = { ...this.#home, rows: this.#rows.map((r) => ('cards' in r ? along(r, this.#whole(r.id)?.cards.length) : r)) };
     this.#mine = mineOf(this.#view).map((r) => ('cards' in r ? along(r) : r));
@@ -248,12 +251,13 @@ export class Viewer {
   readonly seeker: Seeker = {
     here: (text) => this.#here(text),
     able: () => this.#index.check(),
-    ask: (text, signal) => ask(this.#index.during(signal), this.#library, text),
+    ask: (text, signal, plan) => ask(this.#index.during(signal), this.#library, text, { plan }),
     think: (text, signal) => think(this.#index.during(signal), this.#library, text),
   };
   /** By name, genre and description, and by the people of what was looked at. Asks nobody. */
   #here(text: string): Match[] {
-    const titles = this.titles();
+    // Also what is not to be suggested: whoever types its name wants it.
+    const titles = this.#library.titles();
     const found = search(titles, text).map((card): Match => ({ card }));
     const name = plain(text).trim();
     if (name.length < 3) return found;
@@ -328,6 +332,36 @@ export class Viewer {
   async setLater(id: string, on: boolean): Promise<void> {
     await this.#library.setLater(id, on);
     this.#later();
+  }
+  /**
+   * Answers where in Watch later it was, as what is watched leaves the queue. With `spot` it goes back there: the viewer
+   * pressed the wrong button.
+   */
+  async setPlayed(id: string, on: boolean, spot = -1): Promise<number> {
+    const was = this.#view?.later.findIndex((l) => l.card.id === id) ?? -1;
+    await this.#library.setPlayed(id, on);
+    if (!on && spot >= 0) await this.#library.setLater(id, true, spot);
+    this.#later();
+    return was;
+  }
+  /** Stars, 1 to 5, or none. Kept by JellyMind, as Jellyfin's own ratings are for everyone. */
+  async setRating(id: string, stars: number | undefined): Promise<void> {
+    await this.#library.setRating(id, stars);
+    this.#later();
+  }
+  /** Not suggested any more, or again. */
+  async setHidden(id: string, on: boolean): Promise<void> {
+    await this.#library.setHidden(id, on);
+    this.#later();
+  }
+  /** Movies and shows watched or started. */
+  history = (): Card[] => (this.#view ? historyOf(this.#view, {}, Date.now()) : []);
+  /** Forgets all of that. Answers how many were cleared: Jellyfin can refuse on the way. */
+  async clearHistory(): Promise<{ cleared: number; of: number }> {
+    const ids = this.history().map((c) => c.id);
+    const cleared = ids.length ? await this.#library.clearHistory(ids) : 0;
+    this.#later();
+    return { cleared, of: ids.length };
   }
   /** The change itself was made, so rows that cannot be read again are no reason to say it was not. */
   #later(): void {

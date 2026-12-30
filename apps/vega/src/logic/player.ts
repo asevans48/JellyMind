@@ -69,6 +69,8 @@ const REPORT_MS = 10_000;
 const LANDED_MS = 2500;
 const [STEP, LEAP] = [10, 30];
 const COUNTDOWN = 10;
+/** A jump that is not told to have landed by then is not waited for. */
+const JUMP_MS = 8000;
 /** For what must come to an end even if the player or the network does not answer. */
 const LET_GO_MS = 5000;
 
@@ -102,6 +104,10 @@ export class Player {
   /** Where a jump leads, until the player is there. */
   #target: number | undefined;
   #landed = 0;
+  /** Where to go once the jump under way has landed. */
+  #then: number | undefined;
+  /** When the last jump began. */
+  #left = 0;
   /** What the player said last, to see whether it moves. */
   #heard = Number.NaN;
   #moved = 0;
@@ -180,6 +186,7 @@ export class Player {
     if (!film) return;
     const turn = ++this.#turn;
     this.#target = from;
+    this.#then = undefined;
     this.#set({ phase: 'opening', at: from, waiting: true, paused: false });
     let plan: PlaybackPlan | undefined;
     try {
@@ -204,8 +211,10 @@ export class Player {
   }
 
   #happened(what: Happening): void {
-    if (what === 'landed') this.#landed = Date.now();
-    else if (what === 'ended') {
+    if (what === 'landed') {
+      this.#landed = Date.now();
+      this.#jumpOn();
+    } else if (what === 'ended') {
       const { at, duration } = this.#state;
       // A stream that breaks off can look like one that is over, and the title would count as watched.
       if (at > duration * 0.9 || at > duration - 30) void this.#finish();
@@ -237,11 +246,12 @@ export class Player {
         if (paused) this.#set({ waiting: false });
       }
     }
+    if (this.#then !== undefined && (this.#target === undefined || now - this.#left > JUMP_MS)) return this.#jumpOn();
     if (runs && this.#target === undefined) {
       this.#moved = now;
       const at = Math.min(time, duration || time);
       // While keys are gathered, the bar shows where they lead.
-      this.#set({ phase: 'playing', waiting: false, ...(this.#gather ? {} : { at }) });
+      this.#set({ phase: 'playing', waiting: false, ...(this.#gather || this.#then !== undefined ? {} : { at }) });
       this.#offer();
       if (phase === 'opening') this.#wake();
       if (!this.#begun) {
@@ -260,8 +270,9 @@ export class Player {
       return;
     }
     const still = now - this.#moved;
-    // A file can be a moment shorter than it says.
-    if (this.#target === undefined && phase === 'playing' && duration > 0 && this.#state.at > duration - 3 && still > 3000) return void this.#finish();
+    // A file can be a moment shorter than it says. After a jump to its last second, Vega's player can stand there without a word.
+    const arrived = this.#target === undefined || (this.#landed > 0 && now - this.#landed > LANDED_MS);
+    if (arrived && phase === 'playing' && duration > 0 && this.#state.at > duration - 3 && still > 3000) return void this.#finish();
     if (still > PATIENCE_MS) void this.#giveUp(phase === 'opening' && !this.#begun ? 'This video does not start. Jellyfin may be busy, or this television cannot play it' : 'The video has stopped coming. Check that Jellyfin is running');
     else if (still > HICCUP_MS && !this.#state.waiting) this.#set({ waiting: true });
   }
@@ -391,13 +402,25 @@ export class Player {
     clearTimeout(this.#gather);
     this.#gather = setTimeout(() => {
       this.#gather = undefined;
-      this.#target = at;
-      this.#landed = 0;
       this.#moved = Date.now();
       this.#set({ waiting: true });
       this.#offer();
-      this.#showing?.jump(at);
+      this.#then = at;
+      if (this.#target === undefined || this.#landed > 0) this.#jumpOn();
     }, GATHER_MS);
+  }
+  /**
+   * Vega's player makes every jump it is told to, one after the other, and each can take seconds. Presses in a row would
+   * pile up until the television ends the app, so it gets one at a time, and then only the newest.
+   */
+  #jumpOn(): void {
+    const at = this.#then;
+    this.#then = undefined;
+    if (at === undefined || at === this.#target) return;
+    this.#target = at;
+    this.#landed = 0;
+    this.#left = this.#moved = Date.now();
+    this.#showing?.jump(at);
   }
 
   /** The key was let go. */

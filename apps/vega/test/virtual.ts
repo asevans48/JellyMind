@@ -121,6 +121,11 @@ export class VirtualDevice {
   async press(keys: string): Promise<void> {
     await this.shell(keys.split(' ').map((k) => `inputd-cli button_press KEY_${k === 'SELECT' ? 'KPENTER' : k}; sleep 0.3`).join('; '));
   }
+  /** Two keys held together. The television itself listens for some of these, for what helps people who do not see well. */
+  async hold(one: string, other: string): Promise<void> {
+    const keys = [one, other].map((k) => `KEY_${k}`);
+    await this.shell(`{ ${keys.map((k) => `echo button_hold ${k}; `).join('')}sleep 3; ${keys.map((k) => `echo button_release ${k}; `).join('')}echo exit; } | inputd-cli start`);
+  }
   /** Into the keyboard that is on the screen, and then its last button. */
   async type(text: string): Promise<void> {
     if (!/^[\w.:-]+$/.test(text)) throw new Error('Only plain letters, digits, dots, colons and dashes');

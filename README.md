@@ -127,13 +127,21 @@ stick were not, as none was at hand: they are from [Amazon's](https://developer.
 **In the menu on the left**, besides Home:
 
 - **Search.** Select opens the keyboard, whose microphone button also takes speech. The page says which kind of search it was: while the JellyMind
-  server is away, only titles, genres and descriptions are searched.
-- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, choose "Start a channel
-  from this" on the page of a movie or show. Changing and deleting channels is done on the computer.
+  server is away, only titles, genres and descriptions are searched. What it understood stands above the results, such as "Under 2 hours": Select takes
+  that part away.
+- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, open the page of a
+  movie or show, then "More" and "Start a channel from this". Changing and deleting channels is done on the computer.
 - **My list.** What you saved, your Watch later queue in its order, and your playlists and collections. To take something off, open it and press the same
   button again. Jellyfin does not let a signed-in app list its playlists, so of those only the ones made in JellyMind are here.
+- **Account.** Who is signed in, the titles you are not interested in (open one to have it suggested again), "Clear watch history", and signing out.
+
+**On a title's page**, "More" holds your rating (press the same star again to take it back), "Mark as watched" and "Not interested". Something you are not
+interested in is no longer suggested, but search still finds it. In read-only mode JellyMind keeps all of this itself, and Jellyfin is not changed.
 
 A longer row on Home ends in "See all". On a wide card there, Select plays it and the menu button opens its page.
+
+**With a screen reader**: hold Back and Menu together to turn VoiceView on or off. The app has words for everything you can reach, and for messages that
+appear by themselves. It has not been tried by ear on a real stick yet.
 
 **If something fails**, run this, do it again on the stick, and stop with Ctrl+C:
 
@@ -178,7 +186,7 @@ The Fire TV app has its own dependencies and lock file, and needs [Amazon's Vega
 ```sh
 npx -y pnpm@12.31.0 install --frozen-lockfile --dir apps/vega
 node apps/vega/typecheck.ts     # its types; `pnpm check` covers its lint and unit tests
-node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega. Needs ffmpeg; about 10 minutes. With "--only pages": just search, channels and My list
+node apps/vega/test/device.ts   # builds it, walks through it on the virtual Fire TV against the mock server, and saves a picture of each screen in out/vega. Needs ffmpeg; about 12 minutes. With "--only pages": just search, channels and My list; "--only own": ratings, watched marks and history; "--only spoken": what the screen reader is given
 ```
 
 How many viewers the server can take:

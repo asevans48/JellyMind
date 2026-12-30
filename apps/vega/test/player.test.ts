@@ -11,7 +11,11 @@ class Pretend implements Showing {
   time = 0;
   paused = false;
   broken = false;
+  /** It shows the last second after a jump there, but neither runs nor says that it is over. */
+  stuck = false;
   closed = false;
+  /** How long a jump takes. */
+  slow = 100;
   readonly happened: (what: Happening) => void;
   readonly log: string[];
   readonly length: number;
@@ -21,7 +25,7 @@ class Pretend implements Showing {
     this.log = log;
     this.length = length;
     this.#timer = setInterval(() => {
-      if (this.broken || this.paused || this.time >= this.length) return;
+      if (this.broken || this.stuck || this.paused || this.time >= this.length) return;
       this.time += 0.1;
       if (this.time >= this.length) happened('ended');
     }, 100);
@@ -29,8 +33,8 @@ class Pretend implements Showing {
   }
   /** After a jump, Vega says where it was for a moment longer. */
   #to(at: number): void {
-    setTimeout(() => this.happened('landed'), 100);
-    setTimeout(() => (this.time = at), 300);
+    setTimeout(() => this.happened('landed'), this.slow);
+    setTimeout(() => (this.time = at), this.slow + 200);
   }
   play(): void {
     this.paused = false;
@@ -168,6 +172,38 @@ describe('moving', () => {
     await wait(2);
     expect(player.state().at).toBeGreaterThan(at + 40);
   });
+  it('waits for a slow jump to land, and then goes only to the newest place', async () => {
+    await playing('film');
+    shown[0]!.slow = 3000;
+    const at = player.state().at;
+    for (let i = 0; i < 5; i++) {
+      press('ahead');
+      await wait(0.6);
+    }
+    const jumps = () => log.filter((l) => l.startsWith('jump'));
+    expect(jumps()).toHaveLength(1);
+    expect(player.state()).toMatchObject({ waiting: true });
+    const there = player.state().at;
+    expect(there).toBeGreaterThan(at + 100);
+    await wait(2);
+    expect(jumps()).toHaveLength(2);
+    expect(jumps()[1]).toBe(`jump ${there}`);
+    await wait(5);
+    expect(jumps()).toHaveLength(2);
+    expect(player.state()).toMatchObject({ waiting: false });
+    expect(player.state().at).toBeGreaterThan(there);
+  });
+  it('asks once for the last second, however often it is pressed', async () => {
+    await playing('film');
+    shown[0]!.slow = 3000;
+    shown[0]!.stuck = true;
+    for (let i = 0; i < 60; i++) press('ahead');
+    for (let i = 0; i < 6; i++) {
+      press('ahead');
+      await wait(0.6);
+    }
+    expect(log.filter((l) => l.startsWith('jump'))).toEqual(['jump 399']);
+  });
   it('stays within the film, and goes faster while the key is held', async () => {
     await playing('film');
     press('back', 'back', 'back', 'back', 'back');
@@ -251,6 +287,16 @@ describe('the end', () => {
     expect(log.slice(-3)).toEqual(['closed', 'done one1', 'stop one 400']);
     await wait(12);
     expect(player.state()).toMatchObject({ phase: 'playing', title: 'two' });
+  });
+  it('is over too when the video stands still at its last second and says nothing', async () => {
+    await player.start('one', true);
+    await wait(2);
+    shown[0]!.stuck = true;
+    for (let i = 0; i < 50; i++) press('ahead');
+    await wait(3);
+    expect(player.state()).toMatchObject({ phase: 'playing', waiting: true });
+    await wait(3);
+    expect(player.state()).toMatchObject({ phase: 'ended', next: { id: 'two' } });
   });
   it('waits for the viewer who said not to, and leaves at the second no', async () => {
     await toTheEnd('one');

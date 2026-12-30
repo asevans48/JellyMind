@@ -1,6 +1,6 @@
 /** The page that searches, against a server that answers when the test says so. */
 import type { Card } from '@jellymind/app-logic';
-import { EMPTY_PLAN } from '@jellymind/contracts';
+import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import type { Answer, IndexState } from '@jellymind/viewer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Search, type Seeker } from '../src/logic/search.ts';
@@ -9,14 +9,14 @@ const card = (id: string): Card => ({ id, type: 'Movie', title: id, genres: [], 
 const answer = (more: Partial<Answer> = {}): Answer => ({ titles: [{ card: card('found') }], episodes: [], meaning: true, sure: true, plan: EMPTY_PLAN, ...more });
 
 let able: IndexState | Error;
-let asked: { text: string; signal: AbortSignal; ok(a: Answer): void; no(e: Error): void }[];
+let asked: { text: string; signal: AbortSignal; plan?: QueryPlan | undefined; ok(a: Answer): void; no(e: Error): void }[];
 let thought: typeof asked;
 let search: Search;
 beforeEach(() => {
   vi.useFakeTimers();
   able = { items: 10, usable: true, llm: true };
   [asked, thought] = [[], []];
-  const later = <T>(list: typeof asked) => (text: string, signal: AbortSignal) => new Promise<T>((ok, no) => list.push({ text, signal, ok: ok as never, no }));
+  const later = <T>(list: typeof asked) => (text: string, signal: AbortSignal, plan?: QueryPlan) => new Promise<T>((ok, no) => list.push({ text, signal, plan, ok: ok as never, no }));
   const seeker: Seeker = {
     here: (text) => (text.includes('nothing') ? [] : [{ card: card(`here ${text}`) }]),
     able: async () => {
@@ -128,4 +128,28 @@ it('offers what a command names, and knows a command for the player', async () =
   await wait(0);
   expect(search.state()).toMatchObject({ command: true });
   expect(search.state().start).toBeUndefined();
+});
+it('looks again without a part of what it understood, and with all of it when the text is sent once more', async () => {
+  const plan: QueryPlan = { ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, genres: ['Thriller'], unwatchedOnly: true } };
+  search.look('unwatched thrillers', true);
+  await wait(0);
+  asked[0]?.ok(answer({ plan }));
+  await wait(0);
+  const { chips } = search.state();
+  expect(chips.map((c) => c.label)).toEqual(['Thriller', 'Unwatched']);
+  search.without(chips[1]?.without as QueryPlan);
+  expect(ids()).toEqual(['found']);
+  await wait(0);
+  expect(asked[1]).toMatchObject({ text: 'unwatched thrillers', plan: { filters: { genres: ['Thriller'], unwatchedOnly: false } } });
+  asked[1]?.ok(answer({ titles: [{ card: card('more') }], plan: chips[1]?.without as QueryPlan }));
+  await wait(0);
+  expect(ids()).toEqual(['more']);
+  expect(search.state().chips.map((c) => c.label)).toEqual(['Thriller']);
+  // Typing something else gives up a search without a chip too.
+  search.without(chips[0]?.without as QueryPlan);
+  await wait(0);
+  search.look('unwatched thrillers', true);
+  expect(asked[2]?.signal.aborted).toBe(true);
+  await wait(0);
+  expect(asked[3]?.plan).toBeUndefined();
 });

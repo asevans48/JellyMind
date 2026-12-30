@@ -4,10 +4,12 @@ import { TVFocusGuideView, useTVEventHandler } from '@amazon-devices/react-nativ
 import { facts, guideCells, nothingOn, progress, whyFits } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage, ChannelSearch } from '@jellymind/viewer';
 import { explain } from '../logic/problems.ts';
+import { aloud } from '../logic/spoken.ts';
 import { Field } from './field.tsx';
 import { Icon } from './icons.tsx';
 import { Button, Message, Progress, titlesOf, useDesk } from './parts.tsx';
 import { Focusable } from './remote.tsx';
+import { useAnnounced } from './speaker.tsx';
 import { color, PAGE, ROOM, safe, screen, type } from './theme.ts';
 
 /** What is on, and the next few. As many as can be read from across the room. */
@@ -51,7 +53,7 @@ function GuideRow({ card, page, now, fit, first, press, onFocus, hold }: RowProp
       <TVFocusGuideView autoFocus trapFocusRight style={styles.cells}>
         {cells.length ? cells.map((c, i) => (
           // By its place: what is on changes, and the focus stays.
-          <Focusable key={i} first={first && i === 0} handle={i ? undefined : hold} label={`${i ? '' : 'On now: '}${facts(c.name, c.more)}, ${c.when}`} onPress={() => page && press(page, c.entry)} onFocus={() => onFocus(i)} style={[styles.cell, i === 0 && styles.on]}>
+          <Focusable key={i} first={first && i === 0} handle={i ? undefined : hold} label={aloud(i ? `${facts(c.name, c.more, c.when)}. ${channel.title}` : `${channel.title}. On now: ${facts(c.name, c.more, c.when, c.part && `${c.part.left} left`)}`)} hint="Plays the channel from here. The menu button opens the title's page" onPress={() => page && press(page, c.entry)} onFocus={() => onFocus(i)} style={[styles.cell, i === 0 && styles.on]}>
             <Text style={type.small} numberOfLines={1}>{c.when}</Text>
             <Text style={type.title} numberOfLines={2}>{c.name}</Text>
             <Text style={type.small} numberOfLines={2}>{c.more}</Text>
@@ -63,7 +65,7 @@ function GuideRow({ card, page, now, fit, first, press, onFocus, hold }: RowProp
             )}
           </Focusable>
         )) : (
-          <Focusable key={0} first={first} handle={hold} label={channel.title} onFocus={() => onFocus(0)} style={[styles.cell, styles.whole]}>
+          <Focusable key={0} first={first} handle={hold} label={`${channel.title}. ${page ? nothingOn(page) : 'Loading'}`} onFocus={() => onFocus(0)} style={[styles.cell, styles.whole]}>
             <Text style={type.body} numberOfLines={2}>{page ? nothingOn(page) : 'Loading…'}</Text>
           </Focusable>
         )}
@@ -154,13 +156,15 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
     wanted.current = undefined;
     if (eventType === 'menu' && focused) go({ name: 'title', id: focused.entry.seriesId ?? focused.entry.id });
   });
+  const fits = found && rows.length ? `${rows.length} ${rows.length === 1 ? 'channel fits' : 'channels fit'} “${found.text}”${rows.length === 1 ? '' : ', best first'}` : '';
+  useAnnounced(problem || fits);
   const press = useCallback(({ channel }: ChannelPage, { id, round }: Entry) => {
     wanted.current = channel.id;
     play(id, false, { id: channel.id, round, title: channel.title });
   }, [play]);
 
   if (!all) return <Message>{problem || 'Loading…'}</Message>;
-  if (!all.length) return <Message>There are no channels yet. “Start a channel” on the page of a movie or show makes one that fills itself with titles like it.</Message>;
+  if (!all.length) return <Message>There are no channels yet. “Start a channel from this”, under More on the page of a movie or show, makes one that fills itself with titles like it.</Message>;
   const line = focused ? facts(focused.name, focused.more, focused.when) : '';
   return (
     <View style={StyleSheet.absoluteFill}>
@@ -173,7 +177,7 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
           </View>
         </View>
         <Text style={[type.body, { color: color.text }]} numberOfLines={1}>{line || ' '}</Text>
-        <Text style={type.small} numberOfLines={1}>{problem || (found ? (rows.length ? `${rows.length} ${rows.length === 1 ? 'channel fits' : 'channels fit'} “${found.text}”${rows.length === 1 ? '' : ', best first'}` : '')
+        <Text style={type.small} numberOfLines={1}>{problem || (found ? fits
           : 'Times count from now. A channel waits for you, and moves on only when you watch it.')}</Text>
       </View>
       {found && !rows.length ? <Message>{`No channel fits “${found.text}”. Try another name, a genre, or a title that could be on one.`}</Message> : (

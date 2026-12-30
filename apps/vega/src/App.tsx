@@ -20,8 +20,10 @@ import { PlayerScreen } from './views/player.tsx';
 import { DeskContext, Message, type Desk, type Page } from './views/parts.tsx';
 import { Screen } from './views/remote.tsx';
 import type { RowsHandle } from './views/rows.tsx';
+import { More } from './views/more.tsx';
 import { SearchPage } from './views/search.tsx';
 import { color, safe, type } from './views/theme.ts';
+import { announce, Speaker } from './views/speaker.tsx';
 import { Title } from './views/title.tsx';
 
 const session = new Session({ keep: new Keep(AsyncStorage), version });
@@ -37,6 +39,7 @@ export function App() {
         : state.phase === 'sign-in' ? <SignIn session={session} state={state} />
         : state.phase === 'away' ? <Away session={session} state={state} />
         : <Pages viewer={state.viewer} />}
+      <Speaker />
       {state.phase === 'sign-in' && <BackTo go={() => session.otherServer()} />}
     </View>
   );
@@ -66,6 +69,7 @@ function Pages({ viewer }: { viewer: Viewer }) {
   const home = useRef<RowsHandle>(null);
   useEffect(() => {
     if (!toast) return undefined;
+    announce(toast);
     const timer = setTimeout(() => setToast(''), TOAST_MS);
     return () => clearTimeout(timer);
   }, [toast]);
@@ -100,7 +104,8 @@ function Pages({ viewer }: { viewer: Viewer }) {
   const at = placeOf(pages);
   const draw = (p: Page, shown: boolean) => {
     switch (p.name) {
-      case 'title': return <Title id={p.id} />;
+      case 'title': return <Title id={p.id} shown={shown} />;
+      case 'more': return <More id={p.id} />;
       case 'list': return <ListPage id={p.id} />;
       case 'row': return <RowPage id={p.id} />;
       case 'channels': return <Guide at={p.id} shown={shown} />;
@@ -123,7 +128,7 @@ function Pages({ viewer }: { viewer: Viewer }) {
         setPages(place === 'home' ? [] : [{ name: place }]);
       }} />}
       {playing && <PlayerScreen {...playing} handle={player} closed={() => setPlaying(undefined)} />}
-      {toast !== '' && <View pointerEvents="none" style={styles.toast}><Text accessibilityRole="alert" style={type.title}>{toast}</Text></View>}
+      {toast !== '' && <View pointerEvents="none" style={styles.toast}><Text style={type.title}>{toast}</Text></View>}
     </DeskContext.Provider>
   );
 }

@@ -4,6 +4,8 @@
  * right is not something this script can tell. What it can, it checks on the other side, by what reaches the mock.
  *   node apps/vega/test/device.ts [--titles 2000] [--no-build]
  *   node apps/vega/test/device.ts --only pages    signs in, and then only search, channels and My list
+ *   node apps/vega/test/device.ts --only own      the same for ratings, what is not of interest, and what was watched
+ *   node apps/vega/test/device.ts --only spoken   the same for what a screen reader is given
  *   node apps/vega/test/device.ts --stay     starts everything and leaves it to you, until Ctrl+C
  * Needs macOS with the Vega SDK, ffmpeg with libx264 for the videos it plays, and "pnpm install" in apps/vega.
  */
@@ -70,6 +72,8 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
   await wait(1500);
   await show('home');
   if (o.only === 'pages') return pages(at, tv, press, idOf);
+  if (o.only === 'own') return own(mock, tv, press);
+  if (o.only === 'spoken') return spoken(mock, tv, press);
   await press('DOWN');
   await show('home-first-row');
   // With the usual library, Second Sun was left half way, and so was the first episode of Signal North.
@@ -121,7 +125,7 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
   await show('menu');
   await press('DOWN DOWN DOWN DOWN SELECT');
   await show('account');
-  await press('SELECT RIGHT');
+  await press('DOWN SELECT RIGHT');
   await show('sign-out');
   await press('SELECT');
   await show('signed-out');
@@ -158,6 +162,9 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
     await press('BACK');
     await wait(500);
     await pages(at, tv, press, idOf);
+    await wait(500);
+    await spoken(mock, tv, press);
+    await own(mock, tv, press);
     tokenStaysOut(mock);
   }
 
@@ -169,7 +176,8 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
   await show('started-again');
   await press('LEFT DOWN DOWN DOWN DOWN SELECT');
   await wait(500);
-  await press('SELECT RIGHT SELECT');
+  // Nothing was watched any more, so there is only the way out.
+  await press(small ? 'SELECT RIGHT SELECT' : 'DOWN SELECT RIGHT SELECT');
   await wait(500);
   const out = mock.requests.length;
   await tv.again(APP);
@@ -251,6 +259,8 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await press('DOWN SELECT');
   await wait(1200);
   await press('RIGHT RIGHT RIGHT SELECT');
+  await wait(500);
+  await press('DOWN RIGHT RIGHT SELECT');
   await wait(3500);
   await show('channel-from-a-title');
   let since = mock.requests.length;
@@ -335,8 +345,8 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await wait(4000);
   assert.equal(played(since).length, 1, 'the next episode started, though it was declined');
   await show('home-after-an-episode');
-  // Below the queue are the recommended titles, which are more than fit.
-  await press('DOWN DOWN');
+  // The recommended titles, which are more than fit. In the whole walk no queue is left above them.
+  await press(o.only ? 'DOWN DOWN' : 'DOWN');
   await press(Array(12).fill('RIGHT').join(' '));
   await show('end-of-a-row');
   await press('SELECT');
@@ -348,6 +358,173 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await wait(800);
   await show('back-at-the-end-of-the-row');
   await press('BACK');
+}
+
+/** What the viewer thinks of titles. Starts on Home, with the suggestion in focus, and ends there with nothing watched any more. */
+async function own(mock: MockJellyfin, tv: VirtualDevice, press: Press): Promise<void> {
+  const readOnly = o.only !== undefined;
+  const written = (since: number) => mock.writes.slice(since).map((w) => w.route);
+  let since = mock.writes.length;
+  // The page of the suggestion, and what is behind its last button.
+  await press('RIGHT SELECT');
+  await wait(1200);
+  await press('RIGHT RIGHT RIGHT SELECT');
+  await wait(500);
+  await show('more');
+  await press('RIGHT SELECT');
+  await wait(1200);
+  await show('rated');
+  await press('SELECT');
+  await wait(1200);
+  await show('rating-taken-away');
+  await press('DOWN RIGHT SELECT');
+  await wait(1200);
+  await show('not-interested');
+  assert.deepEqual(written(since), [], 'Jellyfin was told what the viewer thinks of a title');
+  await press('BACK');
+  await wait(500);
+  await show('film-left-out');
+  await press('BACK');
+  await wait(800);
+  await show('home-without-it');
+  await press('LEFT LEFT DOWN DOWN DOWN DOWN SELECT');
+  await wait(500);
+  await show('account-with-left-out');
+  await press('SELECT');
+  await wait(500);
+  await show('left-out');
+  await press('SELECT');
+  await wait(1200);
+  await press('RIGHT RIGHT RIGHT SELECT');
+  await wait(1200);
+  await show('suggested-again');
+  await press('BACK BACK BACK');
+  await wait(800);
+
+  since = mock.writes.length;
+  await press('LEFT RIGHT SELECT');
+  await wait(1200);
+  await press('RIGHT RIGHT RIGHT SELECT');
+  await wait(500);
+  await press('DOWN SELECT');
+  await wait(1200);
+  await show('marked-as-watched');
+  assert.deepEqual(written(since), readOnly ? [] : ['POST /UserPlayedItems/{itemId}']);
+  await press('BACK BACK');
+  await wait(800);
+  await show('home-after-marking');
+
+  // An episode, from the page of its show.
+  await press('DOWN DOWN MENU');
+  await wait(1200);
+  await press('DOWN DOWN');
+  await show('episode-in-its-show');
+  await press('MENU');
+  await wait(1200);
+  await press('RIGHT RIGHT RIGHT RIGHT RIGHT SELECT');
+  await wait(500);
+  await show('more-of-an-episode');
+  await press('BACK BACK BACK');
+  await press('BACK');
+  await wait(500);
+
+  // A request in words, and then with less of it.
+  await press('LEFT DOWN SELECT');
+  await wait(800);
+  await press('DOWN DOWN DOWN SELECT');
+  await wait(3000);
+  await show('search-understood');
+  await press('DOWN');
+  await show('search-part-of-it');
+  await press('SELECT');
+  await wait(2000);
+  await show('search-with-less');
+  await press('BACK');
+  await wait(500);
+
+  since = mock.writes.length;
+  await press('LEFT DOWN DOWN DOWN DOWN SELECT');
+  await wait(500);
+  await press('SELECT');
+  await wait(300);
+  await show('clear-history');
+  await press('RIGHT SELECT');
+  await wait(3000);
+  await show('history-cleared');
+  const cleared = written(since);
+  assert(readOnly ? !cleared.length : cleared.length > 0 && cleared.every((r) => r === 'DELETE /UserPlayedItems/{itemId}'), `cleared with ${cleared.join(', ')}`);
+  await press('BACK');
+  await wait(800);
+  await show('home-without-history');
+}
+
+/**
+ * What a screen reader is given. The virtual device has no voice, but its Text Banner writes at the bottom of the
+ * screen what stands under the focus, out of the same source. Starts on Home and ends there.
+ */
+async function spoken(mock: MockJellyfin, tv: VirtualDevice, press: Press): Promise<void> {
+  const banner = async () => {
+    await tv.hold('FASTFORWARD', 'REWIND');
+    await wait(2500);
+  };
+  await banner();
+  // Its own explanation comes first, with "OK" on the right. On a busy computer that takes a while, and keys pressed before it go to the app.
+  await wait(6000);
+  await press('RIGHT SELECT');
+  await wait(1500);
+  try {
+    await show('spoken-home');
+    await press('DOWN');
+    await wait(600);
+    await show('spoken-card');
+    await press('MENU');
+    await wait(1500);
+    await show('spoken-title');
+    await press('RIGHT RIGHT RIGHT RIGHT SELECT');
+    await wait(800);
+    await show('spoken-star');
+    await press('RIGHT SELECT');
+    await wait(1000);
+    await show('spoken-rated');
+    await press('SELECT BACK');
+    await wait(500);
+    await press('BACK LEFT');
+    await wait(600);
+    await show('spoken-menu');
+    await press('DOWN SELECT');
+    await wait(1000);
+    await show('spoken-field');
+    await press('BACK LEFT DOWN DOWN SELECT');
+    await wait(3000);
+    await show('spoken-channel');
+    await press('BACK');
+    await wait(500);
+    await press('SELECT', '/hls1/');
+    await wait(6000);
+    await show('spoken-player', true);
+    await press('DOWN DOWN');
+    await wait(700);
+    await show('spoken-player-button', true);
+    await press('SELECT');
+    await wait(700);
+    await show('spoken-track', true);
+    if (o.only) {
+      // Each of these presses is a jump of its own. Piled up, they once hung Vega's player and lost the app.
+      const before = mock.requests.length;
+      await press(`BACK UP ${Array(34).fill('RIGHT').join(' ')}`);
+      await until('the end is reached', () => mock.requests.slice(before).some((r) => r.route === 'DELETE /Videos/ActiveEncodings'), 20);
+      await wait(1500);
+      await show('spoken-countdown', true);
+      await press('RIGHT SELECT SELECT');
+    } else await press('BACK BACK');
+    await wait(2500);
+    await press('BACK');
+    await wait(500);
+  } finally {
+    // The device keeps it for the next time.
+    await banner();
+  }
+  await show('without-the-banner');
 }
 
 /** Everything about playing that Jellyfin can see, with read-only off. Starts on Home, with Cold Pier as the suggestion. */

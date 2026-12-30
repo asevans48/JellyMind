@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
+import { placeIn } from '../logic/spoken.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Focusable } from './remote.tsx';
 import { color, safe, type } from './theme.ts';
@@ -20,9 +21,9 @@ export function Menu({ at, go }: { at: Place; go(place: Place): void }) {
   return (
     <TVFocusGuideView autoFocus trapFocusUp trapFocusDown trapFocusLeft style={[styles.menu, open && styles.open]}>
       <Text style={[type.title, styles.brand]}>{open ? 'JellyMind' : ''}</Text>
-      {PLACES.map(({ icon, label, to }) => (
+      {PLACES.map(({ icon, label, to }, i) => (
         <Focusable
-          key={label} passing label={label} onPress={() => go(to)} style={[styles.place, open && styles.wide]}
+          key={label} passing label={`${label}, menu, ${placeIn(i, PLACES.length)}`} chosen={to === at} onPress={() => go(to)} style={[styles.place, open && styles.wide]}
           onFocus={() => setFocused(label)} onBlur={() => setFocused((f) => (f === label ? undefined : f))}
         >
           <Icon name={icon} size={20} color={to === at ? color.primary : color.text} />

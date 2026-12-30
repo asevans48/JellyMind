@@ -1222,8 +1222,8 @@ code, shown at once, or by name and password, with read-only on unless turned of
 rows from the same code, with their reasons. A film's page and a show's page have what the desktop's have:
 seasons, episodes, progress, My list, Watch later, More like this. A playlist or collection opens as a grid.
 Back goes back, and leaves the app only from the top of Home. When Jellyfin is away at the start the viewer
-stays signed in and the app tries again. Search, Channels, My list and See all came after (see "Fire TV: search, channels and My list"). Rating,
-hiding and marking watched are not on the TV yet.
+stays signed in and the app tries again. Search, Channels, My list and See all came after (see "Fire TV: search, channels and My list"), and
+rating, "Not interested" and watched marks after that.
 
 How it is built:
 
@@ -1293,8 +1293,7 @@ What Vega's player does, found while building:
 
 Not verified: anything on a real stick (speed, 4K, HDR, surround sound, the remote). Subtitles drawn into
 the picture: the right track is asked for, but the mock draws none, so none were seen. The screen reader
-probably does not read the player's controls. When an episode is finished from Home, the focus lands on the
-neighbouring card.
+and the focus after an episode from Home were dealt with later (see the two sections below).
 
 To check on the stick first: a file that plays as it is, a converted film with a subtitle, and leaving in
 the middle of one. The README has the steps, under "Try it on your Fire TV stick".
@@ -1356,8 +1355,43 @@ that played films and channels.
 
 Not verified: a real stick, the keyboard's microphone, a search through a language model on the
 television (unit tests only, the test stand has none), and channels shared by other viewers. Not on the
-television: the desktop's narrowing chips, "make a channel from this search", rating, hiding and marking
-watched. An automatic "More like" channel can leave the guide between visits, as on the desktop.
+television then: the desktop's narrowing chips, "make a channel from this search", rating, hiding and
+marking watched (the next section has most of these). An automatic "More like" channel can leave the guide between visits, as on the desktop.
+
+### Fire TV: ratings, watched marks and the screen reader
+
+Built 2026-12-30, on the virtual device against the mock.
+
+- *A title's page* has Play or Resume, Start over, My list, Watch later and More. More holds five stars
+  (the same star again takes the rating back), "Mark as watched" or "not watched", "Not interested" or
+  "Suggest again", and "Start a channel from this". On an episode's page the rating and "Not interested"
+  are its show's. All of it is the desktop's code, with the desktop's meaning: a show is marked watched
+  without a question, and read-only keeps everything on the JellyMind server.
+- *Account* lists the titles left out, to bring them back, and has "Clear watch history", which asks
+  first and says where it clears: with read-only on, on the JellyMind server only; with it off, in the
+  viewer's Jellyfin account for all devices, one request per title, and not to be undone. It clears
+  everything at once; single titles are the desktop's.
+- *Search* shows the parts it understood, such as "Under 2 hours", and Select takes one away. Narrowing
+  by more words is not built.
+- *The screen reader (VoiceView).* By Amazon's Vega documentation: everything that takes the focus has a
+  label, a role and a hint, and messages, errors, what the player does and the countdown are announced.
+  Seen on the virtual device: Vega's text banner showed the right words for Home, cards, a title's page,
+  the stars, the menu, the search field, guide cells, the player with its tracks, and the countdown, and
+  with VoiceView on its frame follows the focus. Not verified: speech itself (the virtual device has no
+  voice), the hints, the order of announcements and what interrupts what, the keyboard on the screen, and
+  the announcement of a player's error.
+- *A fault in the player, found on the way.* Many presses of Right or Fast-forward in a row could hang it,
+  and once the television ended the app: Vega's player makes every jump it is told to, one after another,
+  at about 3 seconds each. Now it gets one jump at a time and then only the newest, and a video that
+  stands still in its last second counts as finished. The walk presses Right 34 times and must reach the
+  end. Jumps may take other times on a real stick, so this is to be tried there.
+
+Nothing new is asked of Jellyfin. Marking watched and clearing the history send the requests the desktop
+sends, only with read-only off.
+
+Left: a Home row scrolled to its end keeps that place when the viewer leaves it, and can then show only
+its "See all" card until they move into it. The rule editor for channels, "make a channel from this
+search" and clearing single titles from the history are not on the television.
 
 ### 6.1 Phase 0 results
 

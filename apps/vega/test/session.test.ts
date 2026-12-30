@@ -368,3 +368,69 @@ it('keeps My list as it is changed', async () => {
     expect(row('queue')?.cards?.map((c) => c.id) ?? []).not.toContain(b?.id);
   });
 });
+it('rates, hides and marks as watched as the desktop does, and tells Jellyfin nothing in read-only', async () => {
+  const { viewer } = await signedIn(true);
+  const before = mock.writes.length;
+  const film = viewer.titles().find((c) => c.type === 'Movie' && !c.played && !c.position && !c.favourite && c.title !== viewer.home().hero?.title) as Card;
+  const { id } = film;
+  await viewer.setRating(id, 5);
+  await vi.waitFor(() => expect(viewer.card(id)?.mine).toBe(5));
+  await viewer.setRating(id, undefined);
+  expect(viewer.card(id)?.mine).toBeUndefined();
+
+  // Not suggested, but still on My list and still found by its name.
+  await viewer.setFavourite(id, true);
+  await viewer.setHidden(id, true);
+  const cards = (rows: readonly object[]) => rows.flatMap((r) => ('cards' in r ? (r.cards as Card[]) : [])).map((c) => c.id);
+  await vi.waitFor(() => {
+    expect(viewer.row('hidden')?.cards.map((c) => c.id)).toEqual([id]);
+    expect(cards(viewer.home().rows.filter((r) => /^(?:genre|top|fresh)/.test(r.id)))).not.toContain(id);
+    expect(cards(viewer.mine())).toContain(id);
+  });
+  expect(viewer.seeker.here(film.title).map((m) => m.card.id)).toContain(id);
+  await viewer.setHidden(id, false);
+  await viewer.setFavourite(id, false);
+  await vi.waitFor(() => expect(viewer.row('hidden')?.cards).toEqual([]));
+
+  // The suggestion of the day makes room when nobody wants it.
+  const hero = viewer.home().hero?.id ?? '';
+  await viewer.setHidden(hero, true);
+  await vi.waitFor(() => expect(viewer.home().hero?.id).not.toBe(hero));
+  await viewer.setHidden(hero, false);
+  expect(changesSince(before)).toEqual([]);
+});
+it('takes what is watched out of the queue, and puts it back in its place when that was a mistake', async () => {
+  const { viewer } = await signedIn(true);
+  const before = mock.writes.length;
+  const [a, b, c] = viewer.titles().filter((t) => t.type === 'Movie' && !t.played).map((t) => t.id) as [string, string, string];
+  const queue = () => (viewer.mine().find((r) => r.id === 'queue') as { cards?: Card[] } | undefined)?.cards?.map((t) => t.id) ?? [];
+  for (const id of [a, b, c]) await viewer.setLater(id, true);
+  await vi.waitFor(() => expect(queue().slice(-3)).toEqual([a, b, c]));
+  const spot = await viewer.setPlayed(b, true);
+  await vi.waitFor(() => expect(queue().slice(-2)).toEqual([a, c]));
+  expect(viewer.card(b)?.played).toBe(true);
+  expect(viewer.history().map((t) => t.id)).toContain(b);
+  await viewer.setPlayed(b, false, spot);
+  await vi.waitFor(() => expect(queue().slice(-3)).toEqual([a, b, c]));
+  for (const id of [a, b, c]) await viewer.setLater(id, false);
+
+  await viewer.setPlayed(a, true);
+  await vi.waitFor(() => expect(viewer.history().map((t) => t.id)).toContain(a));
+  const of = viewer.history().length;
+  expect(await viewer.clearHistory()).toEqual({ cleared: of, of });
+  await vi.waitFor(() => expect(viewer.history()).toEqual([]));
+  expect(changesSince(before)).toEqual([]);
+});
+it('marks as watched on Jellyfin where that may be changed', async () => {
+  const { viewer } = await signedIn(false);
+  const before = mock.writes.length;
+  const id = viewer.titles().find((c) => c.type === 'Movie' && !c.played && !c.position)?.id ?? '';
+  await viewer.setPlayed(id, true);
+  await viewer.setPlayed(id, false);
+  // Ratings and what is not of interest are JellyMind's own.
+  await viewer.setRating(id, 2);
+  await viewer.setHidden(id, true);
+  await viewer.setRating(id, undefined);
+  await viewer.setHidden(id, false);
+  expect(changesSince(before)).toEqual(['POST /UserPlayedItems/{itemId}', 'DELETE /UserPlayedItems/{itemId}']);
+});

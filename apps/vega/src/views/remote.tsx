@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
-import { findNodeHandle, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { createContext, useContext, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { findNodeHandle, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { FocusManager } from '@amazon-devices/react-native-kepler';
 import { color } from './theme.ts';
 
@@ -45,8 +45,22 @@ export function Screen({ shown, children }: { shown: boolean; children: ReactNod
   return <ScreenContext.Provider value={page}><View style={[StyleSheet.absoluteFill, !shown && styles.away]}>{children}</View></ScreenContext.Provider>;
 }
 
+/** How things stand inside is for what is drawn. The rest, such as size and colour, is for what has the focus. */
+function split(style: StyleProp<ViewStyle>): [ViewStyle, ViewStyle] {
+  const { flexDirection, alignItems, justifyContent, gap, padding, paddingHorizontal, paddingVertical, paddingLeft, paddingRight, ...outside } = StyleSheet.flatten(style) ?? {};
+  const inside = { flexDirection, alignItems, justifyContent, gap, padding, paddingHorizontal, paddingVertical, paddingLeft, paddingRight };
+  return [outside, Object.fromEntries(Object.entries(inside).filter(([, v]) => v !== undefined))];
+}
+
 export interface FocusableProps {
+  /** What a screen reader calls it. */
   label: string;
+  /** What Select does. Read after the label. */
+  hint?: string | undefined;
+  /** What stands on the page and cannot have the focus itself, for the one thing that has it first. */
+  about?: string | undefined;
+  /** One of several, and the one that is in use. */
+  chosen?: boolean | undefined;
   onPress?: (() => void) | undefined;
   onFocus?: (() => void) | undefined;
   onBlur?: (() => void) | undefined;
@@ -63,16 +77,20 @@ export interface FocusableProps {
   children: ReactNode | ((focused: boolean) => ReactNode);
 }
 /** Anything the remote can stand on: a ring that is seen from across the room, and Select. */
-export function Focusable({ label, onPress, onFocus, onBlur, first = false, radius = 8, style, grows = false, passing = false, handle, children }: FocusableProps) {
+export function Focusable({ label, hint, about, chosen, onPress, onFocus, onBlur, first = false, radius = 8, style, grows = false, passing = false, handle, children }: FocusableProps) {
   const [on, setOn] = useState(false);
   // Only once: Vega would come back to it each time the page is shown again.
   const [fresh, setFresh] = useState(first);
   const spot = useRef<View>(null);
   const page = useContext(ScreenContext);
+  const [outside, inside] = useMemo(() => split(style), [style]);
+  const described = useId();
   useImperativeHandle(handle, () => ({ focus: () => goTo(spot.current) }), []);
   return (
+    <>
+    {about && <Text nativeID={described} style={styles.unseen}>{about}</Text>}
     <Pressable
-      ref={spot} accessibilityRole="button" accessibilityLabel={label} hasTVPreferredFocus={first && fresh} onPress={onPress}
+      ref={spot} role="button" aria-label={label} accessibilityHint={hint} {...(about ? { accessibilityDescribedBy: [described] } : {})} aria-selected={chosen} hasTVPreferredFocus={first && fresh} onPress={onPress}
       onFocus={() => {
         setOn(true);
         setFresh(false);
@@ -83,16 +101,20 @@ export function Focusable({ label, onPress, onFocus, onBlur, first = false, radi
         setOn(false);
         onBlur?.();
       }}
-      style={[style, grows && on && styles.grown]}
+      style={[outside, grows && on && styles.grown]}
     >
-      {typeof children === 'function' ? children(on) : children}
+      {/* Vega reads this out after the label, and everything would be said twice. */}
+      <View aria-hidden style={[styles.inside, inside]}>{typeof children === 'function' ? children(on) : children}</View>
       {on && <View pointerEvents="none" style={[styles.ring, { borderRadius: radius + 4 }]} />}
     </Pressable>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
   away: { display: 'none' },
+  inside: { flexGrow: 1 },
+  unseen: { position: 'absolute', width: 1, height: 1, fontSize: 1, lineHeight: 1, color: 'transparent' },
   grown: { transform: [{ scale: 1.05 }], zIndex: 1 },
   ring: { position: 'absolute', left: -4, right: -4, top: -4, bottom: -4, borderWidth: 2, borderColor: color.primary },
 });

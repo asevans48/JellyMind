@@ -1,14 +1,21 @@
 import { useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { sentences } from '../logic/spoken.ts';
 import type { Session, State } from '../logic/session.ts';
 import { Field } from './field.tsx';
 import { Button } from './parts.tsx';
 import { Focusable } from './remote.tsx';
+import { useAnnounced } from './speaker.tsx';
 import { color, safe, type } from './theme.ts';
 
-const Problem = ({ children }: { children: string | undefined }) => (children ? <Text accessibilityRole="alert" style={[type.body, { color: color.warning }]}>{children}</Text> : null);
+function Problem({ children }: { children: string | undefined }) {
+  useAnnounced(children, true);
+  return children ? <Text style={[type.body, { color: color.warning }]}>{children}</Text> : null;
+}
 const Brand = () => <Text style={[type.medium, { color: color.primary }]}>JellyMind</Text>;
 
+const WHERE = 'Type the address of the computer it runs on. It says which Jellyfin server to sign in to.';
+const BY_CODE = 'On your phone or computer, open Jellyfin where you are signed in. Choose Quick Connect in the menu of your account, and enter this code.';
 export function Connect({ session, state }: { session: Session; state: Extract<State, { phase: 'connect' }> }) {
   const [address, setAddress] = useState(state.address);
   // The keyboard's own button can come before the last letter was drawn.
@@ -23,8 +30,8 @@ export function Connect({ session, state }: { session: Session; state: Extract<S
       <Brand />
       <View style={styles.narrow}>
         <Text style={type.large}>Where is your JellyMind server?</Text>
-        <Text style={type.body}>Type the address of the computer it runs on. It says which Jellyfin server to sign in to.</Text>
-        <Field first label="Address" value={address} change={change} done={go} example="media-box:8765" />
+        <Text style={type.body}>{WHERE}</Text>
+        <Field first label="Address of your JellyMind server" about={WHERE} value={address} change={change} done={go} example="media-box:8765" />
         <Problem>{state.problem}</Problem>
         <View style={styles.row}><Button primary label={state.busy ? 'Asking it…' : 'Continue'} onPress={go} /></View>
         <Text style={[type.small, { color: color.muted }]}>Your sign-in is sent to that server with each question, and it keeps your ratings, lists and queue for all your devices. Use only a server you trust.</Text>
@@ -33,11 +40,16 @@ export function Connect({ session, state }: { session: Session; state: Extract<S
   );
 }
 
+const ON = 'Your library is never changed. Your progress and lists are kept on your JellyMind server.';
+const OFF = 'Your progress and lists are saved to your Jellyfin account.';
 export function SignIn({ session, state }: { session: Session; state: Extract<State, { phase: 'sign-in' }> }) {
   const { server, quick, readOnly, busy, problem } = state;
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const typed = useRef('');
+  // Digit by digit, or it would be read as one large number.
+  const code = quick.state === 'code' ? `The code is ${[...quick.code].join(' ')}. ${BY_CODE}` : undefined;
+  useAnnounced(code);
   const go = () => void session.signIn(name, typed.current);
   const change = (text: string) => {
     typed.current = text;
@@ -53,8 +65,8 @@ export function SignIn({ session, state }: { session: Session; state: Extract<St
       <View style={styles.columns}>
         <View style={styles.column}>
           <Text style={type.medium}>With a code</Text>
-          {quick.state !== 'failed' && <Text style={type.body}>On your phone or computer, open Jellyfin where you are signed in. Choose Quick Connect in the menu of your account, and enter this code.</Text>}
-          {quick.state === 'code' ? <Text accessibilityLabel={`Code ${quick.code}`} style={styles.code}>{`${quick.code.slice(0, 3)} ${quick.code.slice(3)}`}</Text>
+          {quick.state !== 'failed' && <Text style={type.body}>{BY_CODE}</Text>}
+          {quick.state === 'code' ? <Text style={styles.code}>{`${quick.code.slice(0, 3)} ${quick.code.slice(3)}`}</Text>
             : quick.state === 'asking' ? <Text style={[type.body, styles.waiting]}>Asking for a code…</Text>
             : <><Problem>{quick.problem}</Problem><View style={styles.row}><Button label="Ask for a code again" onPress={() => void session.askForCode()} /></View></>}
           {quick.state === 'code' && <Text style={type.small}>This screen goes on by itself once the code is entered.</Text>}
@@ -69,11 +81,11 @@ export function SignIn({ session, state }: { session: Session; state: Extract<St
         </View>
       </View>
       <View style={styles.foot}>
-        <Focusable first label={`Read-only, ${readOnly ? 'on' : 'off'}`} onPress={() => session.setReadOnly(!readOnly)} style={styles.switch}>
+        <Focusable first label={`Read-only, switch, ${readOnly ? 'on' : 'off'}`} about={sentences(readOnly ? ON : OFF, code)} onPress={() => session.setReadOnly(!readOnly)} style={styles.switch}>
           <View style={[styles.track, readOnly && styles.trackOn]}><View style={[styles.knob, readOnly && styles.knobOn]} /></View>
           <View style={styles.choice}>
             <Text style={type.title}>{`Read-only is ${readOnly ? 'on' : 'off'}`}</Text>
-            <Text style={type.small}>{readOnly ? 'Your library is never changed. Your progress and lists are kept on your JellyMind server.' : 'Your progress and lists are saved to your Jellyfin account.'}</Text>
+            <Text style={type.small}>{readOnly ? ON : OFF}</Text>
           </View>
         </Focusable>
         <Button label="Use another server" onPress={() => session.otherServer()} />
@@ -84,14 +96,15 @@ export function SignIn({ session, state }: { session: Session; state: Extract<St
 
 /** Signed in, but the library cannot be read. */
 export function Away({ session, state }: { session: Session; state: Extract<State, { phase: 'away' }> }) {
+  const what = `${state.problem}. You are still signed in, and JellyMind keeps trying.`;
   return (
     <View style={styles.page}>
       <Brand />
       <View style={styles.narrow}>
         <Text style={type.large}>{`${state.server.jellyfin.name} is not answering`}</Text>
-        <Text style={type.body}>{`${state.problem}. You are still signed in, and JellyMind keeps trying.`}</Text>
+        <Text style={type.body}>{what}</Text>
         <View style={styles.row}>
-          <Button first primary label={state.busy ? 'Trying…' : 'Try again'} onPress={() => void session.retry()} />
+          <Button first primary label={state.busy ? 'Trying…' : 'Try again'} about={`${state.server.jellyfin.name} is not answering. ${what}`} onPress={() => void session.retry()} />
           <Button label="Use another server" onPress={() => session.otherServer()} />
         </View>
       </View>

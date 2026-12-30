@@ -12,6 +12,8 @@ export interface FieldProps {
   value: string;
   secret?: boolean;
   first?: boolean;
+  /** What the page says besides. */
+  about?: string | undefined;
   /** Shown while it is empty. */
   example?: string;
   /** The page says already what it is for. */
@@ -22,7 +24,7 @@ export interface FieldProps {
   change(text: string): void;
   done?(): void;
 }
-export function Field({ label, value, secret = false, first = false, bare = false, example, onFocus, handle, change, done }: FieldProps) {
+export function Field({ label, value, about, secret = false, first = false, bare = false, example, onFocus, handle, change, done }: FieldProps) {
   const [typing, setTyping] = useState(false);
   const box = useRef<{ focus(): void }>(null);
   useImperativeHandle(handle, () => ({ focus: () => box.current?.focus() }), []);
@@ -39,12 +41,12 @@ export function Field({ label, value, secret = false, first = false, bare = fals
   return (
     <View style={styles.field}>
       {!bare && <Text style={type.small}>{label}</Text>}
-      <Focusable first={first} label={`${label}, ${value && !secret ? value : value ? 'filled in' : 'empty'}`} handle={box} onFocus={onFocus} onPress={() => setTyping(true)} style={styles.input}>
+      <Focusable first={first} label={`${label}, text field, ${value && !secret ? value : value ? 'filled in' : 'empty'}`} hint="Opens the keyboard" about={about} handle={box} onFocus={onFocus} onPress={() => setTyping(true)} style={styles.input}>
         <Text style={[styles.typed, !value && { color: color.muted }]} numberOfLines={1}>{(secret ? '•'.repeat(value.length) : value) || example || ''}</Text>
       </Focusable>
       {typing && (
         <TextInput
-          autoFocus defaultValue={value} onChangeText={change} secureTextEntry={secret} accessibilityLabel={label} placeholder={example} autoCapitalize="none" autoCorrect={false}
+          autoFocus defaultValue={value} onChangeText={change} secureTextEntry={secret} aria-label={label} placeholder={example} autoCapitalize="none" autoCorrect={false}
           returnKeyType={done ? 'go' : 'done'} onBlur={() => setTyping(false)} style={styles.hidden}
           onSubmitEditing={() => {
             close();

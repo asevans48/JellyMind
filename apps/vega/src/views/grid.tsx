@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import type { Card } from '@jellymind/app-logic';
 import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
+import { placeIn } from '../logic/spoken.ts';
 import { useDesk, Heading, POSTER, PosterCard, WideCard } from './parts.tsx';
 import { color, PAGE, ROOM, screen, type } from './theme.ts';
 
@@ -60,7 +61,7 @@ export function Grid({ sections, top, first = false, onFocus }: { sections: read
             <View style={[styles.line, { height }]}>
               {section.items.slice(from, upTo).map(({ card, why }, i) => {
                 const common = {
-                  card, first: first && index === start && i === 0,
+                  card, where: [why, placeIn(from + i, section.items.length, section.title)].filter(Boolean).join('. '), first: first && index === start && i === 0,
                   onFocus: () => {
                     list.current?.scrollToOffset({ offset, animated: true });
                     onFocus?.(card, why);

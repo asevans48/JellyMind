@@ -5,10 +5,22 @@ import { Search } from '../logic/search.ts';
 import { about } from '../logic/title.ts';
 import { Field } from './field.tsx';
 import { Grid, type Section } from './grid.tsx';
-import { Button, useDesk } from './parts.tsx';
-import { color, PAGE, safe, type } from './theme.ts';
+import { Button, titlesOf, useDesk } from './parts.tsx';
+import { useAnnounced } from './speaker.tsx';
+import { color, PAGE, safe, screen, type } from './theme.ts';
 
 const TOP = 172;
+/** A line of what was understood. As much room as it needs is known only by its letters. */
+const CHIPS = 46;
+const linesOf = (labels: readonly string[]): number => {
+  let [lines, used] = [labels.length ? 1 : 0, 0];
+  for (const l of labels) {
+    const width = 70 + l.length * 7.5;
+    if (used && used + width > screen.width - PAGE - safe.x) [lines, used] = [lines + 1, 0];
+    used += width;
+  }
+  return lines;
+};
 
 export function SearchPage() {
   const { viewer, go, open, play } = useDesk();
@@ -35,12 +47,17 @@ export function SearchPage() {
   const { start } = s;
   const none = s.phase === 'done' && !s.titles.length && !s.episodes.length;
   const title = s.command ? 'Nothing is playing' : none ? `Nothing found for “${s.text}”` : `Results for “${s.text}”`;
+  const { chips } = s;
+  const top = TOP + CHIPS * linesOf(chips.map((c) => c.label));
+  const how = s.command ? 'That works while something plays, with the keys of the remote.' : s.thinking ? 'Reading your request…' : s.how;
+  const count = s.titles.length + s.episodes.length;
+  useAnnounced(s.phase === 'done' && !s.thinking ? `${none || s.command ? title : `${titlesOf(count)} found for “${s.text}”`}. ${how}` : undefined);
   const line = focused && facts(about(focused.card).title, about(focused.card).line, focused.why);
   return (
     <View style={StyleSheet.absoluteFill}>
       <View style={styles.head}>
         <View style={styles.box}>
-          <Field first bare handle={field} label="Search" value={typed} example="A title, a person, or what it is about" onFocus={() => setFocused(undefined)}
+          <Field first bare handle={field} label="Search" about="A title, a person, or what it is about" value={typed} example="A title, a person, or what it is about" onFocus={() => setFocused(undefined)}
             change={(text) => {
               setTyped(text);
               search.look(text);
@@ -49,26 +66,37 @@ export function SearchPage() {
         {s.phase !== 'idle' && (
           <>
             <Text style={[type.medium, styles.title]} numberOfLines={1}>{title}</Text>
-            <Text style={type.small} numberOfLines={1}>{s.command ? 'That works while something plays, with the keys of the remote.' : s.thinking ? 'Reading your request…' : s.how}</Text>
+            <Text style={type.small} numberOfLines={1}>{how}</Text>
             <Text style={[type.small, { color: color.text }]} numberOfLines={1}>{line ?? ' '}</Text>
           </>
         )}
       </View>
+      {chips.length > 0 && (
+        <View style={[styles.start, styles.wrap]}>
+          {chips.map((c) => (
+            <Button key={c.id} icon="close" label={c.label} spoken={`Understood as: ${c.label}`} hint="Takes it away, to find more" onFocus={() => setFocused(undefined)}
+              onPress={() => {
+                field.current?.focus();
+                search.without(c.without);
+              }} />
+          ))}
+        </View>
+      )}
       {start && (
-        <View style={styles.start}>
+        <View style={[styles.start, { top }]}>
           {'card' in start ? <Button primary icon="play" label={`Play ${start.card.title}`} onPress={() => (start.card.type === 'Series' ? open(start.card) : play(start.card.id))} />
             : <Button primary label={`Open ${start.title}`} onPress={() => go({ name: 'list', id: start.list })} />}
         </View>
       )}
       {(s.phase === 'idle' || none) && !start ? (
-        <View style={[styles.ideas, none && styles.lower]}>
-          {none && !s.command && <Text style={type.body}>Try fewer words, a genre, or part of a title. For example:</Text>}
+        <View style={[styles.ideas, none && { top }]}>
+          {none && !s.command && <Text style={type.body}>{chips.length ? 'Take away one of these to find more, or try something else:' : 'Try fewer words, a genre, or part of a title. For example:'}</Text>}
           <Text style={type.medium}>Genres</Text>
           <View style={styles.wrap}>{ideas.genres.map((g) => <Button key={g} label={g} onPress={() => use(g)} />)}</View>
           <Text style={[type.medium, styles.next]}>In your own words</Text>
           <View style={styles.wrap}>{ideas.examples.map((e) => <Button key={e} label={e} onPress={() => use(e)} />)}</View>
         </View>
-      ) : <Grid sections={sections} top={start ? TOP + 48 : TOP} onFocus={(card, why) => setFocused({ card, why })} />}
+      ) : <Grid sections={sections} top={start ? top + 48 : top} onFocus={(card, why) => setFocused({ card, why })} />}
     </View>
   );
 }
@@ -77,9 +105,8 @@ const styles = StyleSheet.create({
   head: { position: 'absolute', left: PAGE, right: safe.x, top: safe.y + 14, gap: 5 },
   box: { width: 520 },
   title: { marginTop: 9 },
-  start: { position: 'absolute', left: PAGE, top: TOP, flexDirection: 'row' },
+  start: { position: 'absolute', left: PAGE, right: safe.x, top: TOP, flexDirection: 'row' },
   ideas: { position: 'absolute', left: PAGE, right: safe.x, top: 108, gap: 14 },
-  lower: { top: TOP },
   next: { marginTop: 12 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
 });

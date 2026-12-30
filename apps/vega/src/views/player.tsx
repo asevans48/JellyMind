@@ -1,19 +1,44 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useTVEventHandler } from '@amazon-devices/react-native-kepler';
 import { KeplerVideoSurfaceView } from '@amazon-devices/react-native-w3cmedia';
 import { clock, episodeCode, facts, runtime } from '@jellymind/app-logic';
 import type { OnAir } from '../logic/film.ts';
+import { nextLabel, sentences, toSay } from '../logic/spoken.ts';
 import { Player, type Key, type Menu, type PlayerState } from '../logic/player.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Art, Backdrop, useDesk } from './parts.tsx';
 import { color, safe, screen, type } from './theme.ts';
+import { announce } from './speaker.tsx';
 import { showOn } from './video.ts';
 
 /** Vega's names for the keys. The play key of every remote so far arrives as "play", whether it plays or pauses. */
 const KEYS: Record<string, Key> = {
   left: 'left', right: 'right', up: 'up', down: 'down', select: 'select', play: 'play', pause: 'play', playpause: 'play', play_pause: 'play', skip_backward: 'back', skip_forward: 'ahead',
 };
+
+/** Changes come in twos and threes. What there is to say is told once they are through. */
+const SETTLED_MS = 150;
+/** Says what happens in the player. */
+function useSaid(player: Player): void {
+  useEffect(() => {
+    let last: PlayerState | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = player.subscribe(() => {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        const now = player.state();
+        const text = toSay(last, now);
+        last = now;
+        if (text) announce(text, now.phase === 'failed');
+      }, SETTLED_MS);
+    });
+    return () => {
+      end();
+      clearTimeout(timer);
+    };
+  }, [player]);
+}
 
 /**
  * The whole screen. Nothing on it takes Vega's own focus: Left and Right move through the film most of the time, so the
@@ -28,6 +53,7 @@ export function PlayerScreen({ id, fromStart, on, handle, closed }: { id: string
   }, []);
   const player = useMemo(() => new Player((title, over, channel) => viewer.film(title, over, channel), showOn(surface.promise)), [viewer, surface]);
   const s = useSyncExternalStore(player.subscribe, player.state);
+  useSaid(player);
   const leave = useRef(closed);
   leave.current = closed;
   useEffect(() => {
@@ -49,6 +75,8 @@ export function PlayerScreen({ id, fromStart, on, handle, closed }: { id: string
   });
   return (
     <View style={styles.all}>
+      {/* A screen reader follows the television's own focus, so that has to be somewhere. What happens is announced: said here too, it would be heard twice. */}
+      <Pressable hasTVPreferredFocus role="button" aria-label={sentences('Player', s.title)} accessibilityHint="Left and right move through the video. Up and down go to its buttons" style={StyleSheet.absoluteFill}><View /></Pressable>
       <KeplerVideoSurfaceView style={StyleSheet.absoluteFill} scalingmode="fit" onSurfaceViewCreated={(made: string) => surface.resolve(made)} />
       {s.phase === 'failed' ? <Failed s={s} /> : s.phase === 'ended' ? <Ended s={s} /> : (
         <>
@@ -62,12 +90,11 @@ export function PlayerScreen({ id, fromStart, on, handle, closed }: { id: string
   );
 }
 
-const nextLabel = (s: PlayerState) => (s.channel ? 'Next on this channel' : 'Next episode');
 /** Looks like a button of the pages, and has the ring when the viewer stands on it. */
 const Choice = ({ on, icon, label, primary = false }: { on: boolean; icon?: IconName; label: string; primary?: boolean }) => {
   const ink = primary ? color.onPrimary : color.text;
   return (
-    <View accessibilityLabel={label} style={[styles.choice, primary && styles.primary]}>
+    <View style={[styles.choice, primary && styles.primary]}>
       {icon && <Icon name={icon} size={16} color={ink} fill={icon === 'play' || icon === 'next'} />}
       <Text style={[type.title, { color: ink }]}>{label}</Text>
       {on && <View style={styles.ring} />}
@@ -137,7 +164,7 @@ const Tracks = ({ menu }: { menu: Menu }) => (
 const Failed = ({ s }: { s: PlayerState }) => (
   <View style={[styles.middle, styles.solid]}>
     {s.title !== '' && <Text style={type.large} numberOfLines={1}>{facts(s.title, s.subtitle)}</Text>}
-    <Text accessibilityRole="alert" style={[type.body, styles.problem]}>{s.problem}</Text>
+    <Text style={[type.body, styles.problem]}>{s.problem}</Text>
     <View style={styles.answers}>
       {s.mayRetry && <Choice on={s.spot === 'yes'} primary label="Try again" />}
       <Choice on={s.spot === 'no'} label="Back" />
@@ -158,7 +185,7 @@ function Ended({ s }: { s: PlayerState }) {
         <View style={styles.upNext}>
           <Art art={next.wide ?? next.poster} width={256} label={next.title} style={styles.still} />
           <View style={styles.about}>
-            <Text accessibilityRole="timer" style={[type.title, { color: color.primary }]}>{facts(s.channel ? `Next on ${s.channel}` : seconds === undefined && 'Up next', seconds !== undefined && `Starts in ${seconds} s`)}</Text>
+            <Text style={[type.title, { color: color.primary }]}>{facts(s.channel ? `Next on ${s.channel}` : seconds === undefined && 'Up next', seconds !== undefined && `Starts in ${seconds} s`)}</Text>
             <Text style={type.large} numberOfLines={2}>{show ? next.seriesTitle : next.title}</Text>
             <Text style={type.body} numberOfLines={1}>{line}</Text>
             {alike && <View style={styles.why}><Icon name="spark" size={14} color={color.secondary} fill /><Text style={[type.small, { color: color.secondary }]} numberOfLines={2}>{s.subtitle ? `No episodes left. This show is like ${s.title}` : `Like ${s.title}`}</Text></View>}

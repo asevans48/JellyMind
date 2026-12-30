@@ -2,6 +2,7 @@ import { memo, useRef, type ReactElement, type Ref } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
 import type { Card, ListCard } from '@jellymind/app-logic';
+import { placeIn } from '../logic/spoken.ts';
 import type { HomeRow, TitleRow } from '../logic/viewer.ts';
 import { AllTile, Heading, ListTile, POSTER, PosterCard, useDesk, WIDE, WideCard } from './parts.tsx';
 import { PAGE, ROOM, screen, type } from './theme.ts';
@@ -74,6 +75,7 @@ export const Shelf = memo(function Shelf({ row, onFocus, first, hold }: ShelfPro
   if ('empty' in row) return <View style={{ height: EMPTY }}><Heading title={row.title} /><Text style={[type.body, styles.empty]} numberOfLines={1}>{row.empty}</Text></View>;
   const titles: TitleRow | undefined = 'cards' in row ? row : undefined;
   const wide = titles?.shape !== 'poster';
+  const tiles = tilesOf(row);
   const press = (card: Card) => {
     if (titles?.opens) go({ name: 'title', id: card.id });
     else if (wide && card.type !== 'Series') play(card.id);
@@ -83,12 +85,13 @@ export const Shelf = memo(function Shelf({ row, onFocus, first, hold }: ShelfPro
     <View style={{ height: SHELF }}>
       <Heading title={row.title} reason={row.reason} ai={titles?.ai ?? false} />
       <Track
-        items={tilesOf(row)} width={wide ? WIDE.width : POSTER.width} height={POSTER.height} from={first ?? 0} keyOf={(t) => t.id} onFocus={onFocus}
+        items={tiles} width={wide ? WIDE.width : POSTER.width} height={POSTER.height} from={first ?? 0} keyOf={(t) => t.id} onFocus={onFocus}
         draw={(t, i, focused) => {
           const common = { first: i === first, onFocus: focused, handle: hold?.(t.id) };
-          if (isAll(t)) return <AllTile size={wide ? WIDE : POSTER} count={t.count} onPress={() => go({ name: 'row', id: row.id })} {...common} />;
-          if (isList(t)) return <ListTile list={t} onPress={() => go({ name: 'list', id: t.id })} {...common} />;
-          return wide ? <WideCard card={t} {...(titles?.lines?.[t.id] ? { title: t.title, line: titles.lines[t.id] } : {})} onPress={() => press(t)} {...common} /> : <PosterCard card={t} onPress={() => press(t)} {...common} />;
+          const where = placeIn(i, titles?.all ?? tiles.length, row.title);
+          if (isAll(t)) return <AllTile of={row.title} size={wide ? WIDE : POSTER} count={t.count} onPress={() => go({ name: 'row', id: row.id })} {...common} />;
+          if (isList(t)) return <ListTile list={t} where={where} onPress={() => go({ name: 'list', id: t.id })} {...common} />;
+          return wide ? <WideCard card={t} where={where} opens={titles?.opens} {...(titles?.lines?.[t.id] ? { title: t.title, line: titles.lines[t.id] } : {})} onPress={() => press(t)} {...common} /> : <PosterCard card={t} where={where} onPress={() => press(t)} {...common} />;
         }}
       />
     </View>

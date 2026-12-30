@@ -165,7 +165,7 @@ describe('My list', () => {
       lists: [list('playlist', ['a']), list('playlist', []), list('collection', ['a', 'b'])],
     });
     expect(rows).toMatchObject([
-      { id: 'mine', reason: '2 saved, 1 not watched yet', cards: [{ id: 'a' }, { id: 'b' }] },
+      { id: 'mine', reason: '3 saved, 2 not watched yet', cards: [{ id: 'a' }, { id: 'b' }, { id: 'd' }] },
       { id: 'queue', opens: true, cards: [{ id: 'show' }, { id: 'a' }], lines: { show: 'Next: S1 E2 · s1e2 · 2 episodes left', a: '1999' } },
       { id: 'playlists', lists: [{ id: 'playlist1' }] }, { id: 'collections', lists: [{ id: 'collection2' }] },
     ]);

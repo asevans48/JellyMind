@@ -2,16 +2,20 @@ import { createContext, memo, useContext, useState, type ReactNode, type Ref } f
 import { Image, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from '@amazon-devices/react-native-svg';
 import { progress, type Card, type ListCard } from '@jellymind/app-logic';
+import { aloud, spokenCard, withPlace } from '../logic/spoken.ts';
 import { caption } from '../logic/title.ts';
 import type { OnAir } from '../logic/film.ts';
 import type { Viewer } from '../logic/viewer.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { Focusable } from './remote.tsx';
+import { useAnnounced } from './speaker.tsx';
 import { color, ROOM, type } from './theme.ts';
 
 export type Page =
   /** `id` can be an episode, which then has a page of its own. */
   | { name: 'title'; id: string } | { name: 'list'; id: string }
+  /** Its rating, and what else one seldom needs. */
+  | { name: 'more'; id: string }
   /** Everything in a row of Home or of My list. */
   | { name: 'row'; id: string }
   /** The guide, with the focus on that channel. */
@@ -56,20 +60,21 @@ export const Progress = ({ value, style }: { value: number; style?: StyleProp<Vi
 export const POSTER = { width: 104, height: 156 };
 export const WIDE = { width: 208, height: 117 };
 
-export interface CardProps { card: Card; onPress(): void; onFocus?: (() => void) | undefined; first?: boolean | undefined; handle?: Ref<{ focus(): void }> | undefined }
-export const PosterCard = memo(function PosterCard({ card, onPress, onFocus, first, handle }: CardProps) {
+/** `where` says how far along its row a card is, for those who do not see that. `opens` is for one that does not do the usual. */
+export interface CardProps { card: Card; where?: string | undefined; opens?: boolean | undefined; onPress(): void; onFocus?: (() => void) | undefined; first?: boolean | undefined; handle?: Ref<{ focus(): void }> | undefined }
+export const PosterCard = memo(function PosterCard({ card, where, onPress, onFocus, first, handle }: CardProps) {
   return (
-    <Focusable grows label={card.title} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
+    <Focusable grows label={withPlace(spokenCard(card), where)} hint="Opens its page" onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
       <Art art={card.poster ?? card.wide} width={POSTER.width} label={card.title} style={POSTER} />
       {card.played && <View style={styles.seen}><Icon name="check" size={12} color={color.text} /></View>}
       <Bar value={progress(card)} />
     </Focusable>
   );
 });
-export const WideCard = memo(function WideCard({ card, onPress, onFocus, first, handle, title, line }: CardProps & { title?: string; line?: string | undefined }) {
+export const WideCard = memo(function WideCard({ card, where, opens = false, onPress, onFocus, first, handle, title, line }: CardProps & { title?: string; line?: string | undefined }) {
   return (
     <View style={{ width: WIDE.width }}>
-      <Focusable grows label={card.seriesTitle ? `${card.seriesTitle}, ${card.title}` : card.title} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
+      <Focusable grows label={withPlace(spokenCard(card), where)} hint={opens || card.type === 'Series' ? 'Opens its page' : 'Plays it. The menu button opens its page'} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
         <Art art={card.wide ?? card.poster} width={WIDE.width} label={card.title} style={WIDE} />
         {card.played && <View style={styles.seen}><Icon name="check" size={12} color={color.text} /></View>}
         <Bar value={progress(card)} />
@@ -81,11 +86,11 @@ export const WideCard = memo(function WideCard({ card, onPress, onFocus, first, 
 });
 export const titlesOf = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'title' : 'titles'}`;
 export const titles = (list: ListCard) => titlesOf(list.items.length);
-export const ListTile = memo(function ListTile({ list, onPress, onFocus, first, handle }: { list: ListCard } & Omit<CardProps, 'card'>) {
+export const ListTile = memo(function ListTile({ list, where, onPress, onFocus, first, handle }: { list: ListCard } & Omit<CardProps, 'card'>) {
   const art = list.art.slice(0, 4);
   return (
     <View style={{ width: WIDE.width }}>
-      <Focusable grows label={list.title} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
+      <Focusable grows label={withPlace(`${list.title}, ${list.kind}, ${titles(list)}`, where)} hint="Opens it" onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
         <View style={[styles.art, WIDE, styles.collage]}>{art.map((a) => <Art key={a} art={a} width={WIDE.width / art.length} label="" style={styles.piece} />)}</View>
       </Focusable>
       <Text style={[type.title, styles.under]} numberOfLines={1}>{list.title}</Text>
@@ -95,18 +100,18 @@ export const ListTile = memo(function ListTile({ list, onPress, onFocus, first, 
 });
 
 /** The last of a row that goes on elsewhere. */
-export const AllTile = ({ size, count, ...rest }: { size: { width: number; height: number }; count: number } & Omit<CardProps, 'card'>) => (
-  <Focusable grows label={`See all ${count}`} {...rest} style={[styles.all, size]}>
+export const AllTile = ({ size, count, of, ...rest }: { of: string; size: { width: number; height: number }; count: number } & Omit<CardProps, 'card' | 'where' | 'opens'>) => (
+  <Focusable grows label={`See all ${count} of ${of}`} {...rest} style={[styles.all, size]}>
     <Text style={[type.title, styles.centred]}>See all</Text>
     <Text style={[type.small, styles.centred]}>{count.toLocaleString()}</Text>
   </Focusable>
 );
 
-export interface ButtonProps { icon?: IconName; label: string; primary?: boolean; on?: boolean; first?: boolean | undefined; onPress(): void; onFocus?: (() => void) | undefined }
-export const Button = ({ icon, label, primary = false, on = false, first, onPress, onFocus }: ButtonProps) => {
+export interface ButtonProps { icon?: IconName; label: string; /** For a screen reader, where the label alone does not say enough. */ spoken?: string | undefined; hint?: string | undefined; about?: string | undefined; chosen?: boolean | undefined; primary?: boolean; on?: boolean; first?: boolean | undefined; onPress(): void; onFocus?: (() => void) | undefined }
+export const Button = ({ icon, label, spoken = aloud(label), hint, about, chosen, primary = false, on = false, first, onPress, onFocus }: ButtonProps) => {
   const ink = primary ? color.onPrimary : on ? color.primary : color.text;
   return (
-    <Focusable label={label} first={first} onPress={onPress} onFocus={onFocus} style={[styles.button, primary && styles.primary]}>
+    <Focusable label={spoken} hint={hint} about={about} chosen={chosen} first={first} onPress={onPress} onFocus={onFocus} style={[styles.button, primary && styles.primary]}>
       <View style={styles.inButton}>
         {icon && <Icon name={icon} size={16} color={ink} fill={icon === 'play' || (icon === 'heart' && on)} />}
         <Text style={[type.title, { color: ink }]}>{label}</Text>
@@ -119,9 +124,9 @@ export function Keep({ card, onFocus }: { card: Card; onFocus?: () => void }) {
   const { viewer, attempt } = useDesk();
   return (
     <>
-      <Button icon={card.favourite ? 'heart' : 'plus'} on={card.favourite} label={card.favourite ? 'On my list' : 'My list'} onFocus={onFocus}
+      <Button icon={card.favourite ? 'heart' : 'plus'} on={card.favourite} label={card.favourite ? 'On my list' : 'My list'} spoken={card.favourite ? 'On my list' : 'Not on my list'} hint={card.favourite ? 'Takes it off' : 'Adds it'} onFocus={onFocus}
         onPress={() => attempt(() => viewer.setFavourite(card.id, !card.favourite), card.favourite ? `${card.title} removed from your list` : `${card.title} added to your list`)} />
-      <Button icon={card.later ? 'check' : 'plus'} on={!!card.later} label="Watch later" onFocus={onFocus}
+      <Button icon={card.later ? 'check' : 'plus'} on={!!card.later} label="Watch later" spoken={card.later ? 'In Watch later' : 'Watch later'} hint={card.later ? 'Takes it out' : 'Puts it in the queue'} onFocus={onFocus}
         onPress={() => attempt(() => viewer.setLater(card.id, !card.later), card.later ? `${card.title} removed from Watch later` : `${card.title} added to Watch later`)} />
     </>
   );
@@ -169,7 +174,12 @@ export const Heading = ({ title, reason, ai = false }: { title: string; reason?:
     {reason && <Text style={[type.small, styles.reason]} numberOfLines={1}>{reason}</Text>}
   </View>
 );
-export const Message = ({ children }: { children: ReactNode }) => <View style={styles.message}><Text style={[type.body, styles.centred]}>{children}</Text></View>;
+/** In place of a page. Nothing on it can have the focus, so it is announced. */
+export const Message = ({ children }: { children: ReactNode }) => {
+  // What is only passing is not worth a word.
+  useAnnounced(typeof children === 'string' && !children.endsWith('…') ? children : undefined);
+  return <View style={styles.message}><Text style={[type.body, styles.centred]}>{children}</Text></View>;
+};
 
 const styles = StyleSheet.create({
   art: { backgroundColor: color.surface, borderRadius: 8, overflow: 'hidden', justifyContent: 'center' },

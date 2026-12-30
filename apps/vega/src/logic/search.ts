@@ -1,3 +1,5 @@
+import type { QueryPlan } from '@jellymind/contracts';
+import { chipsOf } from '@jellymind/app-logic';
 import type { Answer, IndexState, Match } from '@jellymind/viewer';
 
 /** Where a search looks. */
@@ -6,7 +8,8 @@ export interface Seeker {
   here(text: string): Match[];
   /** What the index on the JellyMind server can do at this moment. Fails when it cannot be asked. */
   able(): Promise<IndexState>;
-  ask(text: string, signal: AbortSignal): Promise<Answer>;
+  /** With `plan` that is what is looked for, and the text is not read again. */
+  ask(text: string, signal: AbortSignal, plan?: QueryPlan): Promise<Answer>;
   /** Reads a longer request with the language model. Undefined when that changes nothing. */
   think(text: string, signal: AbortSignal): Promise<Answer | undefined>;
 }
@@ -18,6 +21,8 @@ export interface SearchState {
   episodes: readonly Match[];
   /** Which kind of search it was, in words. */
   how: string;
+  /** What the text was understood as, each to be taken away by itself. */
+  chips: ReturnType<typeof chipsOf>;
   /** The language model is still reading. */
   thinking: boolean;
   /** Named to be played, such as "play Cold Pier". */
@@ -25,7 +30,7 @@ export interface SearchState {
   /** A command for a player, and nothing is playing. */
   command: boolean;
 }
-const NOTHING: SearchState = { text: '', phase: 'idle', titles: [], episodes: [], how: '', thinking: false, command: false };
+const NOTHING: SearchState = { text: '', phase: 'idle', titles: [], episodes: [], how: '', chips: [], thinking: false, command: false };
 
 /** A letter can follow at any moment. */
 const PAUSE_MS = 400;
@@ -47,6 +52,8 @@ export class Search {
   readonly #listeners = new Set<() => void>();
   #state = NOTHING;
   #running = new AbortController();
+  /** Something was taken away from what was understood, so the same text again is another search. */
+  #narrowed = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   constructor(seeker: Seeker) {
     this.#seeker = seeker;
@@ -65,18 +72,27 @@ export class Search {
   look(words: string, now = false): void {
     const text = words.trim();
     const same = text === this.#state.text;
-    if (same && (!now || this.#state.phase !== 'quick')) return;
+    if (same && !(now && (this.#state.phase === 'quick' || this.#narrowed))) return;
     this.close();
+    this.#narrowed = false;
     if (!text) return this.#set(NOTHING);
     const quick = this.#seeker.here(text);
     // Until the server has answered, what was found before is better than an empty page.
-    this.#set({ text, phase: 'quick', titles: quick.length ? quick : this.#state.titles, episodes: [], how: 'Searching…', thinking: false, start: undefined, command: false });
+    this.#set({ text, phase: 'quick', titles: quick.length ? quick : this.#state.titles, episodes: [], how: 'Searching…', chips: [], thinking: false, start: undefined, command: false });
     const { signal } = (this.#running = new AbortController());
     this.#timer = setTimeout(() => void this.#run(text, signal, now ? 0 : THINK_MS), now ? 0 : PAUSE_MS);
   }
-  async #run(text: string, signal: AbortSignal, pause: number): Promise<void> {
+  /** Once more without one of its chips. What was found stays until there is an answer. */
+  without(plan: QueryPlan): void {
+    this.close();
+    this.#narrowed = true;
+    this.#set({ how: 'Searching…', thinking: false });
+    const { signal } = (this.#running = new AbortController());
+    void this.#run(this.#state.text, signal, 0, plan);
+  }
+  async #run(text: string, signal: AbortSignal, pause: number, plan?: QueryPlan): Promise<void> {
     const instead = (why: string) => {
-      if (!signal.aborted) this.#set({ phase: 'done', titles: this.#seeker.here(text), episodes: [], how: `${why}, ${HERE}`, thinking: false });
+      if (!signal.aborted) this.#set({ phase: 'done', titles: this.#seeker.here(text), episodes: [], how: `${why}, ${HERE}`, chips: [], thinking: false });
     };
     let found: Answer;
     let able: IndexState;
@@ -84,7 +100,7 @@ export class Search {
       able = await this.#seeker.able();
       if (signal.aborted) return;
       if (!able.items) return instead('Your JellyMind server has not read your library yet');
-      found = await this.#seeker.ask(text, signal);
+      found = await this.#seeker.ask(text, signal, plan);
     } catch (e) {
       return instead(whyNot(e));
     }
@@ -102,7 +118,7 @@ export class Search {
     }, pause);
   }
   #show(found: Answer, able: IndexState): void {
-    this.#set({ phase: 'done', titles: found.titles, episodes: found.episodes, how: kindOf(able, found), thinking: false, start: found.start, command: found.plan.intent === 'control' });
+    this.#set({ phase: 'done', titles: found.titles, episodes: found.episodes, how: kindOf(able, found), chips: chipsOf(found.plan), thinking: false, start: found.start, command: found.plan.intent === 'control' });
   }
   /** Gives up what is running. What was found stays. */
   close(): void {
