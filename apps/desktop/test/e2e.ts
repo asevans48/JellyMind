@@ -25,7 +25,8 @@ const step = async (name: string, f: () => Promise<unknown>) => {
     console.log(`ok    ${name}`);
   } catch (e) {
     console.log(`FAIL  ${name}`);
-    if (shots) await page.screenshot({ path: join(shots, 'failure.png') });
+    // A window that has closed cannot be pictured, and that must not hide what went wrong.
+    if (shots) await page.screenshot({ path: join(shots, 'failure.png') }).catch(() => console.log('      no picture: the window could not be pictured'));
     throw e;
   }
 };

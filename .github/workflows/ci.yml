@@ -43,13 +43,24 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       # Settings in a folder with a space; start, stop, copies, a hard end and restoring, against the mock Jellyfin.
+      # What a failed run said is also put in a note on the run, which can be read without opening the log.
       - name: Run the server as its owner does
         if: ${{ !cancelled() }}
-        run: node apps/server/test/smoke.ts
+        shell: bash
+        run: |
+          node apps/server/test/smoke.ts > smoke.log 2>&1 && cat smoke.log && exit 0
+          cat smoke.log
+          echo "::error title=Server start test::$(tail -n 60 smoke.log | tr -d '\r' | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
       # The runner's account is an administrator, so the task is really registered, started, ended, held and removed.
       - name: Install it as a startup task, and remove it
         if: ${{ !cancelled() }}
-        run: node apps/server/test/smoke.ts --task
+        shell: bash
+        run: |
+          node apps/server/test/smoke.ts --task > task.log 2>&1 && cat task.log && exit 0
+          cat task.log
+          echo "::error title=Startup task test::$(tail -n 60 task.log | tr -d '\r' | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
   image:
     runs-on: ubuntu-latest
     steps:

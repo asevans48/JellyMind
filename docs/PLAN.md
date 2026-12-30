@@ -967,6 +967,11 @@ role of its own (`media`), with a stream kept on the machine that started it. Wh
 this already: sign-in that is tied to no process, the index on Postgres, and places at the AI
 server that processes share through Postgres (item 1). Items 2 and 3 work the same on both
 databases.
+One thing a single process already settles and several would not: on Postgres each write takes whichever
+connection is free, so two writes of one viewer could arrive in the other order and the older value would
+stay. The store now sends one viewer's writes, and those to one channel, one after another in the order they
+were asked for. Between processes nothing keeps that order yet. Found by the first CI run against a real
+Postgres server, 2026-12-30.
 
 Two limits this cannot remove: Jellyfin is one server, and stays the ceiling for how many streams
 are served; and the owner's AI server answers so many questions at a time and no more.
