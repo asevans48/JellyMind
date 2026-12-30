@@ -889,9 +889,16 @@ if wrong, and is to be tried on a real stick: no HEVC inside HLS, stereo at most
 only (so no HDR), no interlaced H.264 or HEVC, HEVC in MP4 labelled `hvc1` only, and only a file's
 first sound track without repackaging. A chosen subtitle is drawn into the picture.
 
-Not checked: anything against a real Jellyfin or a real stick. `apps/desktop/test/convert-check.ts`
-asks a server to convert the beginning of one title and stops it again; it refuses to run without
-`--may-start-a-conversion`, and has only been run against the mock.
+Checked once against the owner's Jellyfin, with the owner's agreement, on 2026-12-30:
+`apps/desktop/test/convert-check.ts` asks a server to convert the beginning of one title and stops
+it again; it refuses to run without `--may-start-a-conversion`, and `--episode` picks among episodes
+only. For one DVD episode Jellyfin answered in 48 ms with a full conversion (container, picture and
+sound not supported), gave both playlists in 44 ms and the first piece of video, 213 KB, in under
+a second, and accepted the stop. So the question, the playlists, the pieces and the stop work on
+the real server as on the mock. One run says nothing about a whole episode, a film, a jump, two
+viewers at once, or how busy the PC gets.
+
+Not checked: anything on a real stick.
 
 **6. A load test.** Built, for one process. `pnpm load` starts the mock Jellyfin with an invented library,
 a stand-in AI server that takes four at a time and lines the rest up, and the real server in a process of
@@ -1113,7 +1120,9 @@ it back. Titles chosen by hand and channels from rules are not held to the bound
 
 What is on a channel is worked out each time, so new titles join by themselves and deleted ones leave.
 Titles marked Not interested stay off, unless chosen by hand. Only movies and regular episodes play:
-specials are left out, and so is a show that has nothing else.
+specials are left out, and so is a show that has nothing else. An episode without a season number counts as
+a special beside numbered seasons, and as a regular episode in a show that has none: one such show in the
+owner's library never had a turn before.
 
 **Rotation.** Every title has one turn before any comes again, and each time round has a new order. A
 show gives its next episode and starts again after the last. A channel remembers its place, and only

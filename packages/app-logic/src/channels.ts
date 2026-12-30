@@ -153,10 +153,12 @@ export function likeness(titles: readonly Card[]): (to: Card, atLeast: number) =
 const latest = (cards: readonly Card[]) => cards.map((c) => (c.played || c.position ? (c.lastPlayed ?? '') : '')).toSorted().at(-1) ?? '';
 /**
  * All episodes of a show once, from the one that is next: one that is half-watched, or else the one after
- * the last watched. Specials have no place on a channel. `all` are in order.
+ * the last watched. Specials have no place on a channel. Neither have episodes without a season number, unless the
+ * show has no numbered season: then they are the show, which would never get a turn. `all` are in order.
  */
 export function episodesFrom(all: readonly Card[], unwatched = false): Card[] {
-  const episodes = all.filter((e) => e.season);
+  const numbered = all.filter((e) => e.season);
+  const episodes = numbered.length ? numbered : all.filter((e) => e.season === undefined);
   const watched = episodes.findLastIndex((e) => e.played);
   const recent = latest(episodes);
   const next = episodes.find((e) => e.position > 0 && !e.played && (e.lastPlayed ?? '') === recent)

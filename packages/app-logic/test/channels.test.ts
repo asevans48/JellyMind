@@ -55,6 +55,15 @@ describe('the episodes of a show', () => {
       expect(from(withSpecials(a), true)).toEqual(from(a, true));
     }
   });
+  it('take what there is when no episode has a numbered season, so the show still gets its turn', () => {
+    const loose = (id: string, over: Partial<Card> = {}) => card(id, { type: 'Episode', seriesId: 'a', ...over });
+    expect(from({ card: card('a', { type: 'Series' }), episodes: [loose('x1')] })).toEqual(['x1']);
+    expect(from({ card: card('a', { type: 'Series' }), episodes: [loose('x1', { played: true, lastPlayed: day(3) }), loose('x2'), loose('s', { season: 0 })] })).toEqual(['x2', 'x1']);
+    expect(from({ card: card('a', { type: 'Series' }), episodes: [loose('s', { season: 0 })] })).toEqual([]);
+    expect(from({ card: card('a', { type: 'Series' }), episodes: [loose('x1', { played: true })] }, true)).toEqual([]);
+    const a = { card: card('a', { type: 'Series' }), episodes: [loose('x1')] };
+    expect(lineupOf([a.card], new Map([['a', a.episodes]]), { seed: 1 }, START, 3).entries.map((e) => e.id)).toEqual(['x1', 'x1', 'x1']);
+  });
 });
 
 describe('a lineup', () => {
@@ -112,7 +121,7 @@ describe('a lineup', () => {
   });
   it('has no specials, and no turn for a show that has nothing else', () => {
     const all = [show('a', 3), show('b', 2), movie('m')];
-    const only = withSpecials(show('only', 0));
+    const only: Turn = { card: card('only', { type: 'Series' }), episodes: [card('s', { type: 'Episode', seriesId: 'only', season: 0 })] };
     expect(ids(lineup([withSpecials(all[0] as Turn), withSpecials(all[1] as Turn), all[2] as Turn, only], START, 30))).toEqual(ids(lineup(all, START, 30)));
     expect(lineup([only])).toEqual([]);
   });
