@@ -42,6 +42,8 @@ export interface ItemQuery {
   sortOrder?: 'Ascending' | 'Descending';
   minDateLastSaved?: string;
   favourite?: boolean;
+  /** False leaves out what the user watched, which spares the server work for long lists. */
+  userData?: boolean;
 }
 
 export interface Segment {
@@ -271,7 +273,7 @@ export class JellyfinClient {
         startIndex: q.startIndex, limit: q.limit ?? 100, fields: q.fields,
         // Genre names can contain commas, so the server splits this one on pipes.
         genres: q.genres?.join('|'),
-        sortBy: q.sortBy, sortOrder: q.sortOrder, minDateLastSaved: q.minDateLastSaved, enableUserData: true,
+        sortBy: q.sortBy, sortOrder: q.sortOrder, minDateLastSaved: q.minDateLastSaved, enableUserData: q.userData ?? true,
         isFavorite: q.favourite, collapseBoxSetItems: false,
       }),
     );

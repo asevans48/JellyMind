@@ -86,6 +86,18 @@ describe.skipIf(!existsSync(ftsExtension))('duckdb', () => {
     await copy.upsert([item(1)]);
     await copy.close();
   }));
+  it('saves what a viewer does without waiting for the searches of others', async () => {
+    const store = await DuckDbStore.open({ path: ':memory:', ftsExtension });
+    await store.upsert(Array.from({ length: 2000 }, (_, i) => item(i)));
+    await store.finish();
+    const from = performance.now();
+    const searches = Promise.all(Array.from({ length: 60 }, () => store.lexical('extra', {}, 1000))).then(() => performance.now() - from);
+    await store.viewers.put(kept, [rating]);
+    const saved = performance.now() - from;
+    // Each search takes one of the few threads there are, so without a limit the write is done when they nearly all are.
+    expect(saved).toBeLessThan((await searches) / 3);
+    await store.close();
+  });
   it('leaves no half a copy when it is closed meanwhile', async () => inFolder(async (path) => {
     const store = await DuckDbStore.open({ path, ftsExtension });
     await store.upsert(Array.from({ length: 1500 }, (_, i) => item(i)));

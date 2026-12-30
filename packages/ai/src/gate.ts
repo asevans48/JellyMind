@@ -83,7 +83,7 @@ export class Gate {
       places: options.places, state: options.state, now: options.now ?? Date.now, after: options.after ?? later,
       longest: (kind) => options.waits?.[kind] ?? KINDS[kind].longest,
       machine: options.machine ?? (() => ({ cores: availableParallelism(), free: freemem() })),
-      closed: new AbortController(), changed: () => this.onChange?.(), measured: Promise.resolve(),
+      closed: new AbortController(), hurried: false, changed: () => this.onChange?.(), measured: Promise.resolve(),
     };
   }
   /** Starts finding out what a model can take. Nothing waits for that. */
@@ -107,6 +107,11 @@ export class Gate {
   status(): QueueStatus[] {
     return [...this.#lines.values()].map((l) => l.status());
   }
+  /** What has its turn is finished. Nobody waits for one at another machine any more. */
+  hurry(): void {
+    this.#tools.hurried = true;
+    for (const l of this.#lines.values()) l.hurry();
+  }
   /** Ends all waiting, and gives shared places back once what is running has stopped. */
   async close(): Promise<void> {
     this.#tools.closed.abort();
@@ -117,6 +122,7 @@ export class Gate {
 interface Tools extends Required<Pick<GateOptions, 'now' | 'after' | 'machine'>>, Pick<GateOptions, 'places' | 'state'> {
   longest(kind: Kind): number;
   closed: AbortController;
+  hurried: boolean;
   changed(): void;
   /** One model is measured at a time: they may be on the same machine. */
   measured: Promise<unknown>;
@@ -232,6 +238,7 @@ class Line {
       this.#waiting.push(job);
       if (!KINDS[kind].background) this.#measuring?.abort();
       this.#next();
+      if (this.#t.hurried) this.hurry();
       if (this.#waiting.includes(job)) this.#t.changed();
     });
   }
@@ -469,6 +476,9 @@ class Line {
     }
   }
 
+  hurry(): void {
+    if (this.#r.at !== 'here') while (this.#waiting[0]) this.#waiting[0].no(busy());
+  }
   async close(): Promise<void> {
     this.#wake?.();
     this.#poll?.();

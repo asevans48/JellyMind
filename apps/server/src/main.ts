@@ -6,8 +6,7 @@
  */
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { openBuiltIn } from '@jellymind/ai/local';
-import { builtInSpeech } from '@jellymind/ai/speech-local';
+import { builtInSpeechBeside, closeModels, openBuiltInBeside } from '@jellymind/ai/beside';
 import { Control } from './control.ts';
 import { logToFile } from './log-file.ts';
 import { run } from './run.ts';
@@ -24,7 +23,7 @@ try {
   for (const w of warnings) log(w);
 
   const starting = run({
-    config, host, port, file: index, copies, jellyfinForApps, vendor: join(root, 'vendor'), builtIn: () => openBuiltIn(join(root, 'models')), speech: builtInSpeech(join(root, 'models')), log,
+    config, host, port, file: index, copies, jellyfinForApps, vendor: join(root, 'vendor'), builtIn: () => openBuiltInBeside(join(root, 'models')), speech: builtInSpeechBeside(join(root, 'models')), log,
   });
   let stopping = false;
   /** Asked twice, it does not wait. */
@@ -32,7 +31,7 @@ try {
     if (stopping) process.exit(1);
     stopping = true;
     log('JellyMind is stopping');
-    starting.then((running) => running.close(waitMs)).then(() => {
+    starting.then((running) => running.close(waitMs)).then(closeModels).then(() => {
       control?.done();
       log('JellyMind has stopped');
       process.exit(0);
@@ -52,5 +51,6 @@ try {
   // The message only. The rest of an HTTP error holds the request, with its key.
   for (const line of e instanceof SettingsError ? e.problems : [(e as Error).message]) console.error(`JellyMind did not start: ${line}`);
   control?.done();
+  await closeModels();
   process.exit(1);
 }

@@ -3,7 +3,7 @@ import { EMPTY_PLAN, loadConfig, type QueryPlan } from '@jellymind/contracts';
 import type { Found, Home, IndexStatus, PlanAnswer, Reading } from '@jellymind/core';
 import { LIBRARY, MOCK_API_KEY, MOCK_CHILD, MOCK_USER, MockJellyfin, RESTRICTED, USER_ID, CHILD_USER_ID } from '@jellymind/jellyfin-mock';
 import { PostgresStore } from '@jellymind/store-postgres';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pglite } from '../../../packages/store-postgres/test/pglite.ts';
 import { addressFor, isLoopback } from '../src/address.ts';
 import { run, type Running } from '../src/run.ts';
@@ -211,4 +211,34 @@ it('asks Jellyfin again after a while, and sooner when refused or unanswered', a
   mode = 'yes';
   expect(await viewers.find('t', undefined)).toBeDefined();
   expect(asked).toBe(4);
+});
+
+it('looks up a viewer who stays before their time is over, so they never wait for it', async () => {
+  let now = 0;
+  let asked = 0;
+  let allowed = true;
+  let answer = () => {};
+  const viewers = new Viewers(async () => {
+    const mine = { userId: `u${++asked}`, administrator: false, visible: new Set<string>() };
+    if (asked > 1) await new Promise<void>((r) => (answer = r));
+    return allowed ? mine : undefined;
+  }, () => now);
+  const who = async () => (await viewers.find('t', undefined))?.userId;
+  expect(await who()).toBe('u1');
+  now = 3 * 60_000;
+  expect(await who()).toBe('u1');
+  expect(asked).toBe(1);
+  now = 4 * 60_000;
+  // Answered at once, although the new lookup is not done. Asking again starts no other.
+  expect([await who(), await who()]).toEqual(['u1', 'u1']);
+  await vi.waitFor(() => expect(asked).toBe(2));
+  answer();
+  await vi.waitFor(async () => expect(await who()).toBe('u2'));
+  now = 8 * 60_000;
+  allowed = false;
+  expect(await who()).toBe('u2');
+  await vi.waitFor(() => expect(asked).toBe(3));
+  answer();
+  // A token that was taken away stops counting as soon as that is known.
+  await vi.waitFor(async () => expect(await who()).toBeUndefined());
 });

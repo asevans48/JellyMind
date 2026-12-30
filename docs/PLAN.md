@@ -666,16 +666,16 @@ Built on the same embeddings as search. Full design in
 
 ### 4.11 Many viewers: the server at scale
 
-Items 1 to 4 are built, the fourth not yet tried on Windows. The rest is the design, in the order it will be built: what a small home
+Items 1 to 4 and 6 are built, the fourth not yet tried on Windows. The rest is the design, in the order it will be built: what a small home
 server needs first, more than one process last. The owner settled the open questions on 2026-12-29
 (section 8, decisions 17 to 22).
 
-**Where it stands.** Read from the code, not load-tested.
+**Where it stands.** One process is load-tested (item 6). The rest is read from the code.
 
 | Area | Today | With many viewers |
 |---|---|---|
 | Sign-in | Every request carries the viewer's Jellyfin token. Nothing is tied to one process | Ready for a load balancer as it is |
-| Search and recommendations | Per viewer, and only what that viewer may see | Fine on one process. Not measured under load |
+| Search and recommendations | Per viewer, and only what that viewer may see | Fine on one process on a fast machine: 50 viewers with 2,000 titles, about 20 with 20,000 (item 6) |
 | Background work | The process that answers requests also reads the library, makes embeddings and sorts genres | Two processes would each do that work again, and each would hold its own copy of the library |
 | Database | A DuckDB file unless a Postgres address is set | DuckDB is for one process. More than one needs Postgres |
 | Ratings, playlists, channels | Kept by the server for each viewer (items 2 and 3). Files on the desktop without one | The same on all of a viewer's devices. Channels can be for everyone |
@@ -828,10 +828,56 @@ streams it converts at once is measured when it starts, like the AI server's lim
 only what Jellyfin leaves free. When all are taken the answer is a plain "all converters are
 busy", not a worse picture for everyone.
 
-**6. A load test.** Against the mock Jellyfin and a stand-in AI server that takes four at a time:
-many viewers searching, rating and opening channels at once. It reports how long a plain search
-takes while the language model is full, and what the server needs in memory and processor, so
-"scales" is a number. First on one process, later on several.
+**6. A load test.** Built, for one process. `pnpm load` starts the mock Jellyfin with an invented library,
+a stand-in AI server that takes four at a time and lines the rest up, and the real server in a process of
+its own. Each viewer is signed in as somebody else, sees a different part of the library, and searches, asks, opens Home and
+channels, rates and saves, with pauses of a few seconds. The same seed gives the same viewers. It takes no
+address and refuses any that is not this machine. CI runs a short form that fails on an error or a slow
+search. The README says how to run it.
+
+Measured on 2026-12-29 on the development Mac (Apple M5, 10 processors, 32 GB), which is far faster than the
+owner's PC. Times in ms: the middle one, and what 95 of 100 stayed within. "First" is the first request after signing in,
+when Jellyfin is asked what the viewer may see. "Held back" is the same Mac on its slow cores with slowed disk access,
+and the server told that it has four processors.
+
+| Titles | Viewers | Requests a second | Plain search | Home | First | Rating | Memory at most | Processors busy |
+|---|---|---|---|---|---|---|---|---|
+| 2,000 | 1 | 0.4 | 9 / 66 | 24 / 24 | 46 / 46 | none | 750 MB | 0.02 |
+| 2,000 | 5 | 2.0 | 47 / 64 | 33 / 45 | 39 / 43 | 9 / 10 | 664 MB | 0.07 |
+| 2,000 | 20 | 7.7 | 41 / 63 | 27 / 53 | 22 / 39 | 9 / 10 | 748 MB | 0.27 |
+| 2,000 | 50 | 18.8 | 36 / 65 | 25 / 47 | 20 / 76 | 5 / 13 | 758 MB | 0.56 |
+| 20,000 | 1 | 0.4 | 80 / 86 | 115 / 115 | 249 / 249 | none | 1,169 MB | 0.03 |
+| 20,000 | 5 | 1.9 | 54 / 81 | 75 / 173 | 167 / 232 | 3 / 3 | 1,036 MB | 0.08 |
+| 20,000 | 20 | 7.6 | 52 / 160 | 108 / 168 | 618 / 1,053 | 3 / 8 | 1,231 MB | 0.32 |
+| 20,000 | 50 | 18.0 | 56 / 1,923 | 146 / 564 | 2,756 / 5,256 | 3 / 89 | 1,535 MB | 0.72 |
+| 2,000, held back | 5 | 2.0 | 121 / 190 | 105 / 189 | 29 / 46 | 11 / 11 | 622 MB | 0.17 |
+| 2,000, held back | 20 | 7.7 | 120 / 405 | 122 / 174 | 173 / 282 | 12 / 122 | 723 MB | 0.68 |
+| 2,000, held back | 50 | 17.9 | 128 / 3,213 | 158 / 564 | 934 / 1,680 | 11 / 157 | 789 MB | 1.55 |
+
+- *How many viewers.* The limits are 300 ms for 95 of 100 plain searches and 1 second for everything else but the language
+  model. With 2,000 titles the server kept to them with 50 viewers, held back with 5. With 20,000 titles it did
+  with 5, and missed with 20 by 53 ms on the first request.
+- *What is slow is everybody arriving at once.* All viewers of a step open the app within 5 seconds. From 10
+  seconds on, 95 of 100 searches with 50 viewers were within 62, 131 and 302 ms (2,000 titles, 20,000, held back).
+- *While the language model is full*, plain searches are not slower: 24 / 31 ms, against 25 / 41 with it idle
+  (20,000 titles: 52 / 73 against 52 / 76; held back: 116 / 199 against 120 / 192). Those who asked it waited 6.8 seconds.
+- *The first index* took 98 seconds for 2,000 titles, 408 held back, and 761 for 20,000. Searches work meanwhile.
+- *The daily copy.* With 20 viewers and a copy every 3 seconds, a copy took at most 0.1 s (20,000 titles: 0.6). What was
+  asked meanwhile took at most 35 ms (178), about as long as without one.
+- *Stopping* with about 20 viewers waiting ended with exit code 0 within 2 seconds, and no confirmed change was
+  lost. In one of these three runs, a request that had arrived but was not yet read was cut off; that is fixed since.
+
+What it found, now fixed: grouping the library into themes stopped everything for up to 26 seconds with 20,000 titles, and
+now goes on in small parts. The built-in models worked on the server's only thread, so everybody waited for each text that was
+learned; on the server they have threads of their own now. One viewer's write waited for the searches of others, which now
+have two connections to the database apart from it. What a viewer may see is looked up again before it runs out, and not
+after every reading of an unchanged library. Stopping let questions wait for a turn until they were cut off after 8 seconds; now they
+are answered without the language model.
+
+What it does not show: how fast the owner's PC is. Held back is not an old i5, and there is no factor between the two.
+Memory was not limited, Jellyfin and ripping were not running beside it, Windows was not tried, and no video was played.
+The mock's own time is in the first request. The figures for the PC come from running `pnpm load` there. What limits one process
+is its one thread for everything but models and database: more viewers at the same moment need item 7.
 
 **7. More than one process, last.** For setups larger than one machine. `JELLYMIND_SERVER_ROLE` is
 `api`, `worker`, or both (today's behaviour, and the default). Any number of `api` processes answer

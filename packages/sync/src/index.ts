@@ -65,7 +65,7 @@ export async function visibleIds(client: JellyfinClient): Promise<Set<string>> {
   const seen = new Set<string>();
   for (const lib of watchable(await client.libraries())) {
     for (let startIndex = 0; ; ) {
-      const page = await client.items({ libraryId: lib.id, types: ['Movie', 'Series', 'Episode'], startIndex, limit: 1000, sortBy: 'SortName' });
+      const page = await client.items({ libraryId: lib.id, types: ['Movie', 'Series', 'Episode'], startIndex, limit: 1000, sortBy: 'SortName', userData: false });
       for (const i of page.items) if (i.Id) seen.add(i.Id);
       startIndex += page.items.length;
       if (!page.items.length || startIndex >= page.total) break;

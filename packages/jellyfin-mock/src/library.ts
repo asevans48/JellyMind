@@ -42,6 +42,17 @@ export interface MockList {
   items: string[];
 }
 
+/** Somebody who can sign in. */
+export interface MockUser {
+  id: string;
+  username: string;
+  password: string;
+  /** Titles this user may not see, episodes of a hidden series included. */
+  hidden: ReadonlySet<string>;
+  /** Libraries this user may open. All of them without it. */
+  libraries?: readonly string[] | undefined;
+}
+
 export interface UserData {
   PlaybackPositionTicks: number;
   PlayCount: number;

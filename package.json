@@ -24,6 +24,7 @@
     "app:mock": "pnpm build && node apps/desktop/test/play-mock.ts",
     "package": "scripts/build-ffmpeg.sh && pnpm build && node apps/desktop/package.ts",
     "package:check": "scripts/build-ffmpeg.sh && pnpm build && node apps/desktop/package.ts --test && JELLYMIND_TEST_APP=out/test/JellyMind.app node apps/desktop/test/e2e.ts",
+    "load": "node apps/server/test/load/load.ts",
     "e2e": "pnpm build && node apps/desktop/test/e2e.ts",
     "live:app": "pnpm build && scripts/with-env.sh node apps/desktop/test/live.ts",
     "model": "node scripts/fetch-model.ts && node packages/store-duckdb/scripts/fetch-fts.ts",

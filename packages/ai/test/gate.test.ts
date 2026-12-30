@@ -44,6 +44,25 @@ describe('whose turn it is', () => {
     expect(most).toBe(3);
     expect(gate.status()).toMatchObject([{ limit: 3, how: 'set', running: 0, waiting: 0 }]);
   });
+  it('finishes what is running when it has to hurry, and lets nobody wait for another machine', async () => {
+    const b = bench();
+    const here = { ...BUILT_IN_MODELS };
+    for (const name of ['a', 'b', 'c']) void b.ask(name);
+    for (const name of ['d', 'e', 'f', 'g', 'h']) void b.ask(name, 'query', name, undefined, here);
+    await tick();
+    const waiting = () => b.gate.status().find((q) => q.job === 'built-in')?.waiting;
+    const before = waiting();
+    b.gate.hurry();
+    void b.ask('i');
+    await tick();
+    expect(b.failed).toEqual(['c: busy', 'i: busy']);
+    // These take a moment, and the search is better with them.
+    expect(waiting()).toBe(before);
+    await b.finish('a');
+    void b.ask('j');
+    await tick();
+    expect(b.started).toContain('j');
+  });
   it('puts viewers before background work, which leaves a place free', async () => {
     const b = bench();
     void b.ask('background 1', 'genres');

@@ -25,6 +25,9 @@ jobs:
       # Plain node, which refuses syntax that the tests let through.
       - name: Run the server as its owner does
         run: node apps/server/test/smoke.ts
+      # Small numbers against stand-ins on this machine. Fails when a request does, or when a plain search is very slow.
+      - name: Use the server with several viewers at once
+        run: node apps/server/test/load/load.ts --short
   windows:
     runs-on: windows-latest
     timeout-minutes: 30

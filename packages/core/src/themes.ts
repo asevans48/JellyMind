@@ -2,7 +2,7 @@ import { isBusy, refused, type Asks } from '@jellymind/ai';
 import type { IndexItem } from '@jellymind/store';
 import { z } from 'zod';
 import { plain } from './text.ts';
-import { cluster, dot } from './vectors.ts';
+import { cluster, clustering, dot, type InParts } from './vectors.ts';
 
 /** A group of titles about the same sort of thing, found by JellyMind. */
 export interface Theme {
@@ -19,15 +19,15 @@ export interface ThemeState { fingerprint: string; titles: number; themes: Theme
 const SMALLEST = 6;
 const PER_THEME = 18;
 
-/** Groups the library. Themes that match an earlier one keep its id and name. */
-export function findThemes(items: ReadonlyMap<string, IndexItem>, vectors: ReadonlyMap<string, number[]>, earlier: readonly Theme[] = []): Theme[] {
+/** Groups the library, which takes seconds for a large one. Themes that match an earlier one keep its id and name. */
+export function* findThemes(items: ReadonlyMap<string, IndexItem>, vectors: ReadonlyMap<string, number[]>, earlier: readonly Theme[] = []): InParts<Theme[]> {
   const ids = [...vectors.keys()].filter((id) => items.has(id)).toSorted();
   if (ids.length < SMALLEST * 2) return [];
   const all = ids.map((id) => vectors.get(id) as number[]);
   const [whole] = cluster(all, 1);
   const spread = all.reduce((s, v) => s + dot(v, whole?.centre ?? v), 0) / all.length;
   const k = Math.max(2, Math.min(60, Math.round(ids.length / PER_THEME)));
-  const groups = cluster(all, k)
+  const groups = (yield* clustering(all, k))
     .map(({ centre, members }) => {
       const near = members.map((i) => ({ id: ids[i] as string, s: dot(all[i] as number[], centre) })).toSorted((a, b) => b.s - a.s);
       return { tight: near.reduce((s, n) => s + n.s, 0) / near.length, items: near.map((n) => n.id) };
@@ -38,7 +38,14 @@ export function findThemes(items: ReadonlyMap<string, IndexItem>, vectors: Reado
 
   const names = new Set<string>();
   const taken = new Set<string>();
-  return groups.map((g) => {
+  const out: Theme[] = [];
+  for (const g of groups) {
+    yield;
+    out.push(themeOf(g));
+  }
+  return out;
+
+  function themeOf(g: { items: string[] }): Theme {
     const same = earlier
       .filter((t) => !taken.has(t.id))
       .map((t) => ({ t, shared: t.items.filter((i) => g.items.includes(i)).length / Math.max(t.items.length, g.items.length) }))
@@ -51,7 +58,7 @@ export function findThemes(items: ReadonlyMap<string, IndexItem>, vectors: Reado
     const name = plainName(g.items.flatMap((i) => items.get(i) ?? []), items, names);
     names.add(name);
     return { id: `t${g.items[0]}`, name, items: g.items, written: false };
-  });
+  }
 }
 
 /** Without a language model: the genres this group has more of than the library does, and its decade. */

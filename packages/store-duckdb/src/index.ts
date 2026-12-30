@@ -86,10 +86,18 @@ async function dropUnusableIndex(c: DuckDBConnection): Promise<boolean> {
   return true;
 }
 
+/**
+ * How many questions to the index DuckDB works on at once. Each one takes up one of the four threads that node has for
+ * such work, also while it only waits for its connection. The others are for viewers' own rows and the built-in model.
+ */
+const READERS = 2;
+
 /** One file on this machine. One process may write to it. */
 export class DuckDbStore implements SearchStore {
   readonly #db: DuckDBInstance;
-  readonly #reader: DuckDBConnection;
+  readonly #readers: readonly DuckDBConnection[];
+  readonly #free: DuckDBConnection[];
+  readonly #line: ((c: DuckDBConnection) => void)[] = [];
   readonly #writer: DuckDBConnection;
   /** Fingerprint to table and length. Vectors of different lengths cannot share a column. */
   readonly #tables = new Map<string, { table: string; size: number }>();
@@ -100,20 +108,22 @@ export class DuckDbStore implements SearchStore {
   #copier: DuckDBConnection | undefined;
   #closing = false;
 
-  private constructor(path: string, db: DuckDBInstance, reader: DuckDBConnection, writer: DuckDBConnection) {
+  private constructor(path: string, db: DuckDBInstance, readers: readonly DuckDBConnection[], writer: DuckDBConnection) {
     this.#path = path;
     this.#db = db;
     this.viewers = new DuckDbViewers(db);
-    this.#reader = reader;
+    this.#readers = readers;
+    this.#free = [...readers];
     this.#writer = writer;
   }
 
   static async open({ path, ftsExtension, log }: DuckDbOptions): Promise<DuckDbStore> {
     const db = await DuckDBInstance.create(path, { autoinstall_known_extensions: 'false', autoload_known_extensions: 'false', threads: '4' });
-    const [reader, writer] = [await db.connect(), await db.connect()];
+    const writer = await db.connect();
+    const readers = await Promise.all(Array.from({ length: READERS }, () => db.connect()));
     await writer.run(`LOAD ${quoted(ftsExtension)}`);
     if (await dropUnusableIndex(writer)) log?.('The index in the database does not fit this version, so it is made again. What belongs to viewers stays.');
-    const store = new DuckDbStore(path, db, reader, writer);
+    const store = new DuckDbStore(path, db, readers, writer);
     await writer.run(`CREATE TABLE IF NOT EXISTS items (${COLUMNS.map(([n, sql]) => `${n} ${sql}`).join(', ')})`);
     await writer.run('CREATE TABLE IF NOT EXISTS embedders (fingerprint VARCHAR PRIMARY KEY, tbl VARCHAR, size INTEGER)');
     await writer.run('CREATE TABLE IF NOT EXISTS state (key VARCHAR PRIMARY KEY, value VARCHAR)');
@@ -169,13 +179,20 @@ export class DuckDbStore implements SearchStore {
     this.#closing = true;
     this.#copier?.interrupt();
     await Promise.all([this.#writing, this.viewers.idle(), this.#copying?.catch(() => {})]);
-    this.#reader.closeSync();
+    for (const c of this.#readers) c.closeSync();
     this.#writer.closeSync();
     this.#db.closeSync();
   }
 
   async #rows(sql: string, values: DuckDBValue[] = [], types?: DuckDBType[]): Promise<Record<string, DuckDBValue>[]> {
-    return (await this.#reader.runAndReadAll(sql, values, types)).getRowObjects();
+    const c = this.#free.pop() ?? (await new Promise<DuckDBConnection>((r) => this.#line.push(r)));
+    try {
+      return (await c.runAndReadAll(sql, values, types)).getRowObjects();
+    } finally {
+      const next = this.#line.shift();
+      if (next) next(c);
+      else this.#free.push(c);
+    }
   }
   /** Writes happen one after another, each all or nothing. */
   #write<T>(f: (c: DuckDBConnection) => Promise<T>): Promise<T> {

@@ -99,3 +99,17 @@ pnpm check      # types, lint, tests
 pnpm e2e        # drives the app against the mock server
 pnpm live:app   # drives the app against your server, reading only; prints counts, never titles
 ```
+
+How many viewers the server can take:
+
+```sh
+pnpm load                                  # 2,000 invented titles; 1, 5, 20 and 50 viewers; about 8 minutes
+pnpm load --titles 20000                   # about 20 minutes, most of it learning the library
+pnpm load --small                          # held back as far as this machine allows. It says what that means
+pnpm load --short                          # a minute, as in CI
+pnpm load --help                           # the rest: viewers, time, the speed of the AI server, keeping the database
+```
+
+It starts the mock Jellyfin, a stand-in for the AI server and the real server by itself, with everything in a temporary folder, and takes no
+address, so it cannot reach your servers. The figures are printed and written to `out/load.json`. It ends with an error when a request failed,
+a confirmed change was lost, or a viewer was shown a title they may not see. The results so far are in [docs/PLAN.md](docs/PLAN.md), section 4.11, item 6.

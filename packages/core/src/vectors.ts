@@ -1,8 +1,39 @@
-export const dot = (a: readonly number[], b: readonly number[]): number => {
-  let s = 0;
-  for (let i = 0; i < a.length; i++) s += (a[i] as number) * (b[i] as number);
-  return s;
-};
+/** Four sums side by side, which a processor does in about half the time of one. */
+export function dot(a: readonly number[], b: readonly number[]): number {
+  let [s, t, u, v] = [0, 0, 0, 0];
+  const whole = a.length - (a.length % 4);
+  for (let i = 0; i < whole; i += 4) {
+    s += (a[i] as number) * (b[i] as number);
+    t += (a[i + 1] as number) * (b[i + 1] as number);
+    u += (a[i + 2] as number) * (b[i + 2] as number);
+    v += (a[i + 3] as number) * (b[i + 3] as number);
+  }
+  for (let i = whole; i < a.length; i++) s += (a[i] as number) * (b[i] as number);
+  return s + t + u + v;
+}
+
+/** Work that can take seconds. It says when it can be left alone for a moment, and goes on from there. */
+export type InParts<T> = Generator<undefined, T>;
+/** All of it now. For what is small. */
+export function atOnce<T>(work: InParts<T>): T {
+  for (;;) {
+    const { done, value } = work.next();
+    if (done) return value;
+  }
+}
+/** Lets everything else that waits have a turn every few milliseconds. */
+export async function between<T>(work: InParts<T>, signal: AbortSignal, turnMs = 8): Promise<T> {
+  for (;;) {
+    const until = performance.now() + turnMs;
+    do {
+      const { done, value } = work.next();
+      if (done) return value;
+    } while (performance.now() < until);
+    // A timer and not `setImmediate`: requests that arrived meanwhile are read before it.
+    await new Promise((r) => setTimeout(r, 1));
+    signal.throwIfAborted();
+  }
+}
 
 /** How far each value is above the average of all, in standard deviations. All 0 when they are the same. */
 export function standardised(values: readonly number[]): number[] {
@@ -57,17 +88,20 @@ export interface Cluster { centre: number[]; members: number[] }
  * K-means on directions. Vectors must have length 1. Empty clusters are left out.
  * One run can settle badly, depending on where it starts, so the best of several is kept.
  */
-export function cluster(vectors: readonly (readonly number[])[], k: number, weights?: readonly number[], tries = 4): Cluster[] {
+export const cluster = (vectors: readonly (readonly number[])[], k: number, weights?: readonly number[]): Cluster[] => atOnce(clustering(vectors, k, weights));
+export function* clustering(vectors: readonly (readonly number[])[], k: number, weights?: readonly number[], tries = 4): InParts<Cluster[]> {
   let best: Cluster[] = [];
   let top = -Infinity;
   for (let i = 0; i < (k > 1 ? tries : 1); i++) {
-    const found = attempt(vectors, k, weights, i);
+    const found = yield* attempt(vectors, k, weights, i);
     const fit = found.reduce((s, c) => s + c.members.reduce((m, j) => m + dot(vectors[j] as number[], c.centre) * (weights?.[j] ?? 1), 0), 0);
     if (fit > top) [top, best] = [fit, found];
   }
   return best;
 }
-function attempt(vectors: readonly (readonly number[])[], k: number, weights: readonly number[] | undefined, seed: number): Cluster[] {
+/** After this many vectors have been compared with one centre or with all of them, others may have a turn. */
+const SOME = 64;
+function* attempt(vectors: readonly (readonly number[])[], k: number, weights: readonly number[] | undefined, seed: number): InParts<Cluster[]> {
   const size = vectors[0]?.length ?? 0;
   const count = Math.min(k, vectors.length);
   if (!count) return [];
@@ -79,6 +113,7 @@ function attempt(vectors: readonly (readonly number[])[], k: number, weights: re
   while (centres.length < count) {
     const last = centres.at(-1) as number[];
     vectors.forEach((v, i) => (far[i] = Math.min(far[i] as number, Math.max(0, 1 - dot(v, last)) * weight(i))));
+    yield;
     let at = next() * far.reduce((a, b) => a + b, 0);
     let pick = far.findIndex((f) => (at -= f) <= 0);
     if (pick < 0) pick = far.indexOf(Math.max(...far));
@@ -86,18 +121,20 @@ function attempt(vectors: readonly (readonly number[])[], k: number, weights: re
   }
   let belongs = vectors.map(() => -1);
   for (let round = 0; round < 30; round++) {
-    const now = vectors.map((v) => {
+    const now: number[] = [];
+    for (const v of vectors) {
       let best = 0;
       let top = -Infinity;
       centres.forEach((c, i) => {
         const s = dot(v, c);
         if (s > top) [top, best] = [s, i];
       });
-      return best;
-    });
+      now.push(best);
+      if (now.length % SOME === 0) yield;
+    }
     if (now.every((c, i) => c === belongs[i])) break;
     belongs = now;
-    centres.forEach((_, c) => {
+    for (const c of centres.keys()) {
       const sum = Array.from({ length: size }, () => 0);
       let any = false;
       vectors.forEach((v, i) => {
@@ -107,7 +144,8 @@ function attempt(vectors: readonly (readonly number[])[], k: number, weights: re
       });
       const length = Math.hypot(...sum);
       if (any && length) centres[c] = sum.map((x) => x / length);
-    });
+      yield;
+    }
   }
   return centres.map((centre, c) => ({ centre, members: belongs.flatMap((b, i) => (b === c ? [i] : [])) })).filter((c) => c.members.length);
 }

@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { connect } from 'node:net';
 import { FakeEmbedder, Gate } from '@jellymind/ai';
 import { EMPTY_PLAN, loadConfig, type QueryPlan } from '@jellymind/contracts';
 import type { IndexStatus } from '@jellymind/core';
@@ -36,7 +38,6 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
-  await server.close();
   await mock.stop();
   ai.stop();
 });
@@ -83,4 +84,30 @@ it('forgets a question when its viewer goes away', async () => {
   await expect(gone).rejects.toThrow();
   await vi.waitFor(() => expect(waiting()).toBe(0), { timeout: 300 });
   await Promise.all(running);
+});
+// Last, since the server is gone after it.
+it('lets everything in flight end when it stops, without waiting for turns at the language model', async () => {
+  const line = () => server.core.status().queues?.find((q) => q.job === 'llm');
+  const questions = Array.from({ length: 6 }, (_, i) => call<QueryPlan | null>(i % 2, 'plan', { text: `one more thing, number ${i}` }));
+  await vi.waitFor(() => expect(line()).toMatchObject({ running: 2, waiting: 4 }), { timeout: 450, interval: 10 });
+  // A connection that was used before and is kept open, on which a request is sent just before the stop.
+  const kept = connect(Number(new URL(server.url).port), '127.0.0.1').setEncoding('utf8');
+  const ask = () => kept.write('GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+  ask();
+  await once(kept, 'data');
+  let late = '';
+  kept.on('data', (d: string) => (late += d)).on('error', () => {});
+  ask();
+  const from = performance.now();
+  const closed = server.close();
+  // `call` fails on anything but an answer.
+  const answers = await Promise.all(questions);
+  await closed;
+  expect(late).toContain('200 OK');
+  expect(answers.filter((a) => a.ok?.semanticQuery === 'thought about')).toHaveLength(2);
+  const without = answers.filter((a) => a.ok === null);
+  expect(without).toHaveLength(4);
+  // Sooner than the half second they would wait for a turn.
+  expect(Math.max(...without.map((a) => a.ms))).toBeLessThan(450);
+  expect(performance.now() - from).toBeLessThan(THINKING_MS * 2);
 });

@@ -39,6 +39,8 @@ const EVERY_MS = 15 * 60_000;
 const SOON_MS = 5000;
 /** Docker ends a container 10 seconds after asking it to stop. */
 const FINISH_MS = 8000;
+/** How long a request that has just arrived gets to be read, once the server is told to stop. */
+const UNREAD_MS = 100;
 
 const identity = { deviceId: 'jellymind-server', deviceName: 'JellyMind server', version: '0.1.0' };
 
@@ -109,8 +111,10 @@ export async function run(options: RunOptions): Promise<Running> {
         changed += await core.put(items);
         ids.push(...items.map((i) => i.id));
       }
+      // Looking up every viewer again is a lot of work for Jellyfin, so only when there is a reason.
+      const different = changed > 0 || core.items.size !== new Set(ids).size;
       await core.settle(ids);
-      viewers.forget();
+      if (different) viewers.forget();
       log(`Read ${ids.length} titles, ${changed} new or different`);
     } while (again && !closed.signal.aborted);
   };
@@ -153,6 +157,9 @@ export async function run(options: RunOptions): Promise<Running> {
       clearInterval(timer);
       clearTimeout(soon);
       unwatch();
+      core.hurry();
+      // Closing drops every connection that looks idle, also one whose request has arrived and is not read yet.
+      await new Promise((r) => setTimeout(r, UNREAD_MS));
       const cut = setTimeout(() => server.closeAllConnections(), waitMs);
       await new Promise<void>((done) => server.close(() => done()));
       clearTimeout(cut);

@@ -3,7 +3,7 @@ import { FakeAiProvider, FakeEmbedder } from '@jellymind/ai';
 import { DuckDbStore } from '@jellymind/store-duckdb';
 import { describe, expect, it, vi } from 'vitest';
 import { Core, type IndexItem, type Taste } from '../src/index.ts';
-import { cluster } from '../src/vectors.ts';
+import { between, cluster, clustering, dot } from '../src/vectors.ts';
 import { ftsExtension, item } from './library.ts';
 
 const KINDS: [string, string[], string][] = [
@@ -31,6 +31,26 @@ it('groups directions the same way every time', () => {
   expect(groups).toEqual(['0,1', '2,3']);
   expect(cluster(v, 2)).toEqual(cluster(v, 2));
   expect(cluster([], 3)).toEqual([]);
+});
+
+it('groups thousands of titles without holding everybody else up', async () => {
+  const size = 96;
+  // Any numbers do, as long as they are the same on every run.
+  const vectors = Array.from({ length: 1500 }, (_, i) => {
+    const v = Array.from({ length: size }, (_x, j) => Math.sin(i * 12.9898 + j * 78.233 + (i % 7) * j));
+    const length = Math.sqrt(dot(v, v));
+    return v.map((x) => x / length);
+  });
+  let turns = 0;
+  const others = setInterval(() => turns++, 1);
+  const groups = await between(clustering(vectors, 30), new AbortController().signal, 2);
+  clearInterval(others);
+  expect(turns).toBeGreaterThan(5);
+  expect(groups).toEqual(cluster(vectors, 30));
+  await expect(between(clustering(vectors, 30), AbortSignal.abort(new Error('closing')), 1)).rejects.toThrow('closing');
+});
+it('multiplies vectors of any length', () => {
+  for (const n of [0, 1, 3, 4, 7]) expect(dot(Array.from({ length: n }, (_, i) => i + 1), Array.from({ length: n }, () => 2))).toBe(n * (n + 1));
 });
 
 describe.skipIf(!existsSync(ftsExtension))('recommendations', () => {
@@ -79,6 +99,35 @@ describe.skipIf(!existsSync(ftsExtension))('recommendations', () => {
     await c.settle([...LIBRARY.map((i) => i.id), 'space99']);
     await c.embedded();
     expect(await c.themes()).toEqual(themes);
+    await c.close();
+  });
+  it('groups the library once it is learned, before anyone asks', async () => {
+    const store = await DuckDbStore.open({ path: ':memory:', ftsExtension });
+    const c = await Core.open({ store, embedders: [new FakeEmbedder()] });
+    await c.put(LIBRARY);
+    await c.settle(LIBRARY.map((i) => i.id));
+    await c.embedded();
+    await vi.waitFor(async () => expect(JSON.parse((await store.getState('themes')) ?? '{}')).toMatchObject({ titles: LIBRARY.length }));
+    await c.close();
+  });
+  it('reads the vectors once, and adds what is learned later', async () => {
+    const store = await DuckDbStore.open({ path: ':memory:', ftsExtension });
+    const read = vi.spyOn(store, 'vectors');
+    const c = await Core.open({ store, embedders: [new FakeEmbedder()] });
+    await c.put(LIBRARY);
+    await c.settle(LIBRARY.map((i) => i.id));
+    await c.embedded();
+    await c.themes();
+    // Many more episodes than are learned at a time, and one movie.
+    const more = [...Array.from({ length: 40 }, (_, i) => item(`e${i}`, `episode ${i}`, { type: 'Episode', seriesId: 'space1' })), item('space99', 'space 99', { overview: 'rocket orbit' })];
+    await c.put(more);
+    await c.settle([...LIBRARY, ...more].map((i) => i.id));
+    await c.titleVectors();
+    read.mockClear();
+    await c.embedded();
+    expect([...((await c.titleVectors())?.map.keys() ?? [])].toSorted()).toEqual([...LIBRARY.map((i) => i.id), 'space99'].toSorted());
+    expect((await c.similar('space99')).length).toBeGreaterThan(0);
+    expect(read).not.toHaveBeenCalled();
     await c.close();
   });
   it('lets a language model name them, and refuses a name that is only a genre', async () => {

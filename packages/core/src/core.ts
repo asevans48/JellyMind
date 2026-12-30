@@ -7,7 +7,7 @@ import { planPrompt, readPrompt, type Reading, type Vocabulary } from './prompt.
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
 import { TitleIndex, toStored } from './text.ts';
 import { findThemes, nameTheme, type Theme, type ThemeState } from './themes.ts';
-import { diversify, dot, standardised } from './vectors.ts';
+import { between, diversify, dot, standardised } from './vectors.ts';
 
 export interface CoreOptions {
   store: SearchStore;
@@ -72,6 +72,8 @@ const BATCH = 8;
 const RETRY_MS = 30_000;
 /** The queues change with every request. Nobody needs to hear of each. */
 const REPORT_MS = 1000;
+/** Home comes without themes when the library is still being grouped after this, or with the earlier ones after less. */
+const groupingWait = (earlier: unknown): number => (earlier ? 500 : 3000);
 /** Work nobody waits for stays off the language model this long after somebody asked it something. */
 const QUIET_MS = 60_000;
 
@@ -95,6 +97,8 @@ export class Core {
   /** Vectors of movies and series, kept while they do not change. */
   #vectors: { key: string; map: Promise<Map<string, number[]>> } | undefined;
   #themes: ThemeState | undefined;
+  #grouping: Promise<void> | undefined;
+  #groupingFrom = 0;
   #naming: Promise<void> | undefined;
   /** Themes the model could not name, not to be asked again until the next start. */
   readonly #tried = new Set<string>();
@@ -134,11 +138,15 @@ export class Core {
     core.#gate.know([...(core.llm ? [placeOf(core.llm)] : []), ...core.#embedders.map(placeOf), ...(core.#recogniser?.resources ?? [])]);
     return core;
   }
+  /** Before closing: questions still waiting for their turn go on without the language model, so that nobody is cut off. */
+  hurry(): void {
+    this.#gate.hurry();
+  }
   async close(): Promise<void> {
     this.#stop.abort();
     clearTimeout(this.#reporting);
     await this.#gate.close();
-    await Promise.allSettled([...this.#working.values(), this.#naming, this.#sorting]);
+    await Promise.allSettled([...this.#working.values(), this.#grouping, this.#naming, this.#sorting]);
     await this.#store.close();
   }
 
@@ -233,6 +241,8 @@ export class Core {
       const { done } = await this.#store.coverage(e.fingerprint);
       this.#done.set(e.fingerprint, done);
       this.#report();
+      // Before anyone opens Home, since it can take a while.
+      if (!this.#themes && this.#ready()[0] === e) void this.titleVectors().then((v) => v && this.#regroup(v.fingerprint, v.map), () => {});
       if (!todo.length) return;
       try {
         const texts = todo.map((t) => t.text);
@@ -241,7 +251,7 @@ export class Core {
         if (placeOf(e).at === 'here') for (const t of texts) vectors.push(...(await model.embed([t], 'document', signal)));
         else vectors.push(...(await model.embed(texts, 'document', signal)));
         await this.#store.putVectors(e.fingerprint, todo.map((t, i) => ({ ...t, vector: vectors[i] ?? [] })));
-        this.#vectors = undefined;
+        await this.#learned(e.fingerprint, new Map(todo.map((t, i) => [t.id, vectors[i] ?? []])));
       } catch {
         // Closing ends the request too, and the signal does not come a second time.
         if (signal.aborted) return;
@@ -255,6 +265,14 @@ export class Core {
         });
       }
     }
+  }
+  /** Adds to the vectors that are kept. Reading all of them again after every few episodes would hold everybody up. */
+  async #learned(fingerprint: string, vectors: ReadonlyMap<string, number[]>): Promise<void> {
+    const kept = this.#vectors;
+    if (kept?.key !== fingerprint) return;
+    const map = await kept.map.catch(() => undefined);
+    if (!map) this.#vectors = undefined;
+    else for (const [id, v] of vectors) if (TITLES.includes(this.#items.get(id)?.type ?? 'Episode')) map.set(id, v);
   }
   #titlesOnly(): IndexItem[] {
     return [...this.#items.values()].filter((i) => i.type !== 'Episode');
@@ -347,7 +365,10 @@ export class Core {
 
   // ---- Themes and recommendations ----
 
-  /** Groups the library again when there is no grouping, or when more than 5% of it has changed. */
+  /**
+   * Groups the library again when there is no grouping, or when more than 5% of it has changed. Until that is done the
+   * earlier themes are given, or none when it takes long.
+   */
   async themes(): Promise<Theme[]> {
     const vectors = await this.titleVectors();
     if (!vectors) return [];
@@ -357,11 +378,28 @@ export class Core {
     const gone = [...known].filter((id) => !map.has(id)).length;
     const change = old ? Math.abs(map.size - old.titles) + gone : Infinity;
     if (!old || old.fingerprint !== fingerprint || change > Math.max(1, map.size * 0.05)) {
-      this.#themes = { fingerprint, titles: map.size, themes: findThemes(this.#items, map, old?.themes) };
-      await this.#store.setState('themes', JSON.stringify(this.#themes));
+      const grouped = this.#regroup(fingerprint, map);
+      let timer: NodeJS.Timeout | undefined;
+      // Counted from its start, so that Home does not take this long again and again.
+      const left = groupingWait(old) - (performance.now() - this.#groupingFrom);
+      await Promise.race([grouped, new Promise((r) => (timer = setTimeout(r, Math.max(0, left))))]);
+      clearTimeout(timer);
     }
-    this.#naming ??= this.#nameThemes().catch(() => {}).finally(() => (this.#naming = undefined));
+    if (!this.#grouping) this.#naming ??= this.#nameThemes().catch(() => {}).finally(() => (this.#naming = undefined));
     return (this.#themes?.themes ?? []).map((t) => ({ ...t, items: t.items.filter((id) => this.#items.has(id)) }));
+  }
+  #regroup(fingerprint: string, map: ReadonlyMap<string, number[]>): Promise<void> {
+    return (this.#grouping ??= this.#group(fingerprint, map).catch(() => {}).finally(() => (this.#grouping = undefined)));
+  }
+  async #group(fingerprint: string, map: ReadonlyMap<string, number[]>): Promise<void> {
+    this.#groupingFrom = performance.now();
+    const old = this.#themes;
+    // As they are now, since the library may change meanwhile.
+    const themes = await between(findThemes(new Map(this.#items), new Map(map), old?.themes), this.#stop.signal);
+    this.#themes = { fingerprint, titles: map.size, themes };
+    await this.#store.setState('themes', JSON.stringify(this.#themes));
+    // Whoever asked meanwhile got the earlier ones, or none.
+    if (performance.now() - this.#groupingFrom > groupingWait(old)) this.#onThemes?.();
   }
   /** One at a time, since the model is slow and nobody is waiting. */
   async #nameThemes(): Promise<void> {
