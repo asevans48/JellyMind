@@ -24,9 +24,11 @@ jobs:
       - run: pnpm check
       # Plain node, which refuses syntax that the tests let through.
       - name: Run the server as its owner does
+        if: ${{ !cancelled() }}
         run: node apps/server/test/smoke.ts
       # Small numbers against stand-ins on this machine. Fails when a request does, or when a plain search is very slow.
       - name: Use the server with several viewers at once
+        if: ${{ !cancelled() }}
         run: node apps/server/test/load/load.ts --short
   windows:
     runs-on: windows-latest
@@ -42,9 +44,11 @@ jobs:
       - run: pnpm test
       # Settings in a folder with a space; start, stop, copies, a hard end and restoring, against the mock Jellyfin.
       - name: Run the server as its owner does
+        if: ${{ !cancelled() }}
         run: node apps/server/test/smoke.ts
       # The runner's account is an administrator, so the task is really registered, started, ended, held and removed.
       - name: Install it as a startup task, and remove it
+        if: ${{ !cancelled() }}
         run: node apps/server/test/smoke.ts --task
   image:
     runs-on: ubuntu-latest

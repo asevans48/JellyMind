@@ -59,7 +59,9 @@ describe.skipIf(!existsSync(join(models, BUILT_IN.name)))('the built-in models i
       model.embed(Array(50).fill('space '.repeat(5000)), 'document').catch(() => {});
       setTimeout(() => closeModels().then(() => { console.log('ended'); process.exit(0); }), 100);`);
     const { status, stdout, stderr } = spawnSync(process.execPath, [file], { encoding: 'utf8' });
-    expect({ status, stdout: stdout.trim(), stderr }).toEqual({ status: 0, stdout: 'ended', stderr: '' });
+    // On some machines the model's library warns about hardware it looked for. That is not this program failing.
+    const said = stderr.split('\n').filter((line) => line.trim() && !line.includes('[W:onnxruntime')).join('\n');
+    expect({ status, stdout: stdout.trim(), stderr: said }).toEqual({ status: 0, stdout: 'ended', stderr: '' });
   });
   it('hears silence as silence', async () => {
     const speech = await builtInSpeechBeside(models)?.();
