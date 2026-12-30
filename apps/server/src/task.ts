@@ -86,9 +86,13 @@ export const scripts = {
 };
 
 export type Shell = (script: string) => Promise<string>;
+/**
+ * Ends with a plain 0. Left to itself PowerShell ends with 1 when the last command found nothing, such as a task that
+ * was never installed, even though that was asked to pass quietly.
+ */
 export const powershellArgs = (script: string): string[] => [
   '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-  `$ErrorActionPreference = 'Stop'; try { ${script} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`,
+  `$ErrorActionPreference = 'Stop'; try { ${script} } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }; exit 0`,
 ];
 export const powershell: Shell = (script) => new Promise((ok, no) => {
   // Started from the newer PowerShell, this would tell the older one to load the newer one's modules.

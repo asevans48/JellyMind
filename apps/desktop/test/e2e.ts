@@ -13,6 +13,14 @@ import { MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
 import { launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 
+/** For the JellyMind server of the remote part. A free one each time, so that two copies of this test can run on one machine. */
+const SERVER_PORT = await new Promise<number>((found, failed) => {
+  const probe = createServer().once('error', failed).listen(0, '127.0.0.1', () => {
+    const { port } = probe.address() as AddressInfo;
+    probe.close(() => found(port));
+  });
+});
+
 const [, , part = 'all', shots] = process.argv;
 assert(['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
@@ -1150,7 +1158,7 @@ try {
     /** Another device: an app of its own, with this server from the start. */
     const onAnother = async (user: string, f: () => Promise<void>) => {
       const here = { app, page, problems };
-      ({ app, page, problems } = await launch({ JELLYMIND_SERVER_URL: 'http://127.0.0.1:18765' }));
+      ({ app, page, problems } = await launch({ JELLYMIND_SERVER_URL: `http://127.0.0.1:${SERVER_PORT}` }));
       try {
         await page.getByLabel('Server address').fill(mock.url);
         await page.getByRole('switch').click();
@@ -1187,7 +1195,7 @@ try {
     const server = spawn(process.execPath, [join(import.meta.dirname, '../../server/src/main.ts')], {
       env: {
         PATH: process.env['PATH'], JELLYMIND_JELLYFIN_URL: mock.url, JELLYMIND_JELLYFIN_API_KEY: 'mock-api-key', JELLYMIND_JELLYFIN_USERNAME: 'demo',
-        JELLYMIND_SERVER_PORT: '18765', JELLYMIND_INDEX_FILE: join(data, 'server.duckdb'),
+        JELLYMIND_SERVER_PORT: String(SERVER_PORT), JELLYMIND_INDEX_FILE: join(data, 'server.duckdb'),
       },
     });
     const stopped = new Promise<number | null>((done) => server.once('exit', done));
@@ -1196,7 +1204,7 @@ try {
     try {
       await step('moves to a JellyMind server and finds things there', async () => {
         for (let i = 0; i < 100 && !said.includes('listening'); i++) await page.waitForTimeout(100);
-        assert(said.includes('listening on http://127.0.0.1:18765'), said);
+        assert(said.includes(`listening on http://127.0.0.1:${SERVER_PORT}`), said);
         await button('Settings').click();
         await button('Use a JellyMind server').click();
         await page.getByLabel('JellyMind server address').fill(mock.url);
@@ -1205,10 +1213,10 @@ try {
         await page.getByLabel('JellyMind server address').fill('http://127.0.0.1:1');
         await button('Use this server').click();
         await page.getByRole('alert').filter({ hasText: 'could not be reached' }).waitFor();
-        await page.getByLabel('JellyMind server address').fill('http://127.0.0.1:18765/');
+        await page.getByLabel('JellyMind server address').fill(`http://127.0.0.1:${SERVER_PORT}/`);
         await shot('server-form');
         await button('Use this server').click();
-        await page.getByText('The index is on the JellyMind server at 127.0.0.1:18765').waitFor();
+        await page.getByText(`The index is on the JellyMind server at 127.0.0.1:${SERVER_PORT}`).waitFor();
         await page.getByText(/can be found by name or by what they are about/).waitFor({ timeout: 40_000 });
         await shot('server-in-use');
         await page.getByLabel('Search', { exact: true }).fill('an empty ship drifting with nobody on board');
@@ -1336,7 +1344,7 @@ try {
           await address.fill('http://127.0.0.1:1');
           await button('Continue').click();
           await page.getByRole('alert').filter({ hasText: 'could not be reached' }).waitFor();
-          await address.fill('127.0.0.1:18765');
+          await address.fill(`127.0.0.1:${SERVER_PORT}`);
           await shot('one-address');
           await button('Continue').click();
           const found = page.getByRole('group', { name: 'Jellyfin server' });
@@ -1355,7 +1363,7 @@ try {
           await movie('Night Ferry');
           await rated(5);
           await button('Settings').click();
-          await page.getByText('The index is on the JellyMind server at 127.0.0.1:18765').waitFor();
+          await page.getByText(`The index is on the JellyMind server at 127.0.0.1:${SERVER_PORT}`).waitFor();
           all.push(...problems);
         } catch (e) {
           if (shots) await page.screenshot({ path: join(shots, 'failure-elsewhere.png') });

@@ -30,6 +30,9 @@ describe('the task that starts with Windows', () => {
     expect(scripts.install({ file: 'x', node: 'y' })).not.toContain('New-NetFirewallRule');
     for (const s of [script, scripts.who, scripts.hold, scripts.start, scripts.remove]) expect(powershellArgs(s).join('')).not.toContain('"');
   });
+  it('ends with success unless something went wrong, also when a task or rule that was looked for is not there', () => {
+    expect(powershellArgs(scripts.hold).at(-1)).toMatch(/^\$ErrorActionPreference = 'Stop'; try \{ .* \} catch \{ .*; exit 1 \}; exit 0$/);
+  });
 
   const windows = (over: Partial<Machine> = {}) => {
     const [ran, said]: [string[], string[]] = [[], []];
