@@ -671,7 +671,7 @@ Built on the same embeddings as search. Full design in
 
 ### 4.11 Many viewers: the server at scale
 
-Items 1 to 4 and 6 are built, the fourth not yet tried on Windows. The rest is the design, in the order it will be built: what a small home
+All seven items are built, the fourth not yet tried on the owner's PC. They are in the order they were built: what a small home
 server needs first, more than one process last. The owner settled the open questions on 2026-12-29
 (section 8, decisions 17 to 22).
 
@@ -968,8 +968,8 @@ the one before it. Exactly one `worker` reads the library, makes embeddings, sor
 themes. It is the one that holds a lock in Postgres, so when it dies another takes over. The others
 read the library again from the database when the worker says it changed. Stopping a process lets
 its requests finish first. A process told to be only `api` or only `worker` will not start without
-a Postgres address; a DuckDB file stays the default for one process. Converting video becomes a
-role of its own (`media`), with a stream kept on the machine that started it. What is in place for
+a Postgres address; a DuckDB file stays the default for one process. There is no role for converting
+video: Jellyfin does that (item 5). What is in place for
 this already: sign-in that is tied to no process, the index on Postgres, and places at the AI
 server that processes share through Postgres (item 1). Items 2 and 3 work the same on both
 databases.
@@ -978,6 +978,38 @@ connection is free, so two writes of one viewer could arrive in the other order 
 stay. The store now sends one viewer's writes, and those to one channel, one after another in the order they
 were asked for. Between processes nothing keeps that order yet. Found by the first CI run against a real
 Postgres server, 2026-12-30.
+
+Built 2026-12-31. On GitHub's machines, against a real Postgres server, the first run passed: one
+worker and two `api` processes behind a round-robin stand-in, the worker killed and frozen, a change in
+the library, a stop with requests under way, and the short load test with two processes.
+
+- *The lock* is one row, good for 20 seconds by the database's clock and renewed every 5. Its holder
+  stops itself 15 seconds after the last renewal that worked. The others look every 2 seconds, so a
+  worker that died is replaced within 25 seconds, and one that was stopped properly within about 2.
+- *A worker that lost the lock without noticing* cannot write: every takeover raises a number, and each
+  write to the index checks its own number in the same transaction. A takeover waits for a write that
+  is under way.
+- *Noticing a change.* Titles, vectors, themes and genres each have a version, raised with the change
+  and looked at every 2 seconds. A notice that is missed would be lost; a look that is missed is made
+  up for by the next. A change in the library showed at both `api` processes after 6 to 9 seconds.
+- *The order of writes.* Each write of a viewer or to a channel takes a number from the database when
+  it arrives and replaces only what has a lower one; deleting goes by the same rule. One case is left:
+  the very first write of a row, numbered before a "delete all" and carried out after it, stays.
+- *Both roles on Postgres* takes the lock too and works only when nobody else does, so after a crash a
+  single process may wait up to 20 seconds before its background work goes on. It answers meanwhile.
+- *A worker* opens its port for `/health` and `/v1/status` only. On Postgres it finds and names themes
+  by itself. `/v1/status` says the role and who holds the lock; the machine's name only to administrators.
+- *Kept by each process:* who a token is and what they may see (5 minutes), the pace and pauses at
+  the AI server, usage figures, the log and the stop request, so each process on one machine has a
+  settings folder of its own. Limits for a viewer are counted in the database and can be passed by a
+  little when requests arrive together, as before.
+- *Take a process out of the balancer before stopping it.* Stopping one that still gets requests was
+  not tried. The README has the setup, with a few lines for nginx that were not run.
+- *Faults this found*, fixed: a failed reading of the vectors was remembered until the library was read
+  next; a database connection that hung was waited for without end; opening the store locked a table
+  even with nothing to make; two processes writing and deleting rows of one viewer could block each other
+  for good. Not fixed: a change in the library between the start of a reading and the opening of
+  Jellyfin's socket is not noticed until the next reading, up to 15 minutes later, also with one process.
 
 Two limits this cannot remove: Jellyfin is one server, and stays the ceiling for how many streams
 are served; and the owner's AI server answers so many questions at a time and no more.

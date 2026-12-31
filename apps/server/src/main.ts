@@ -19,11 +19,11 @@ try {
   const { values: { settings: named, service = false } } = parseArgs({ options: { settings: { type: 'string' }, service: { type: 'boolean' } } });
   // First of all, so that a mistake in the settings is in the log too.
   if (service) logToFile(join(dirname(named ?? defaultSettingsFile()), 'logs', 'server.log'));
-  const { config, host, port, index, copies, jellyfinForApps, folder, warnings } = settingsFrom(readSettings(process.env, named));
+  const { config, host, port, role, index, copies, jellyfinForApps, folder, warnings } = settingsFrom(readSettings(process.env, named));
   for (const w of warnings) log(w);
 
   const starting = run({
-    config, host, port, file: index, copies, jellyfinForApps, vendor: join(root, 'vendor'), builtIn: () => openBuiltInBeside(join(root, 'models')), speech: builtInSpeechBeside(join(root, 'models')), log,
+    config, host, port, role, file: index, copies, jellyfinForApps, vendor: join(root, 'vendor'), builtIn: () => openBuiltInBeside(join(root, 'models')), speech: builtInSpeechBeside(join(root, 'models')), log,
   });
   let stopping = false;
   /** Asked twice, it does not wait. */
@@ -46,7 +46,8 @@ try {
   }
   if (folder) control = new Control(folder, service, () => stop());
   const running = await starting;
-  log(`JellyMind is listening on ${running.url}, with the index in ${config.databaseUrl ? 'Postgres' : 'a file'}`);
+  const does = role === 'api' ? '. It answers requests, and another process does the background work' : role === 'worker' ? '. It only does the background work' : '';
+  log(`JellyMind is listening on ${running.url}, with the index in ${config.databaseUrl ? 'Postgres' : 'a file'}${does}`);
 } catch (e) {
   // The message only. The rest of an HTTP error holds the request, with its key.
   for (const line of e instanceof SettingsError ? e.problems : [(e as Error).message]) console.error(`JellyMind did not start: ${line}`);

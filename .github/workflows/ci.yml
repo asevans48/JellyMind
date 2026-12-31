@@ -1,6 +1,7 @@
 name: CI
 on:
-  push: { branches: [main] }
+  # try/** is for changes that need a machine like these before they can go to main.
+  push: { branches: [main, 'try/**'] }
   pull_request:
 permissions: { contents: read }
 jobs:
@@ -36,6 +37,22 @@ jobs:
       - name: Use the server with several viewers at once
         if: ${{ !cancelled() }}
         run: node apps/server/test/load/load.ts --short
+      # On the Postgres above: one that is killed, one that freezes, a change to the library, a stop with requests under way.
+      # What a failed run said is also put in a note on the run, as below.
+      - name: Run several server processes on one database
+        if: ${{ !cancelled() }}
+        run: |
+          node apps/server/test/several.ts > several.log 2>&1 && cat several.log && exit 0
+          cat several.log
+          echo "::error title=Several processes test::$(tail -n 60 several.log | tr -d '\r' | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
+      - name: Use several server processes with several viewers at once
+        if: ${{ !cancelled() }}
+        run: |
+          node apps/server/test/load/load.ts --short --processes 2 > several-load.log 2>&1 && cat several-load.log && exit 0
+          cat several-load.log
+          echo "::error title=Load test with several processes::$(tail -n 60 several-load.log | tr -d '\r' | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
   windows:
     runs-on: windows-latest
     timeout-minutes: 30

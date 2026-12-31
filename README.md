@@ -94,6 +94,50 @@ beside it, with `before-restore` in its name.
 
 **To update**, run `stop`, replace the folder's contents with the new version, run the first three commands of step 3 again, and then `start`.
 
+## More viewers than one process can take
+
+For a home, one server process with its database in a file is the default and the right choice. It needs nothing else, and
+[docs/PLAN.md](docs/PLAN.md), section 4.11, says how many viewers it was measured with. This section is for when that is not enough.
+
+Several processes, on one machine or on many, can share a Postgres database with the pgvector extension. `JELLYMIND_SERVER_ROLE` says what each is for:
+
+| Role | What it does | What it needs |
+|---|---|---|
+| `api` | Answers apps, and finds out about changes to the library within seconds of the worker. Start as many as you like | Postgres, Jellyfin, and the AI server if you use one. Gets requests from the load balancer |
+| `worker` | Reads the library, learns it for the search, sorts genres and names the themes. One at a time does this, and any others stand by | The same. Answers only `/health` and `/v1/status`, so keep it out of the load balancer |
+| `both` | The default: answers, and does the background work when no other process does | For one process, nothing more. With Postgres, several of these work too |
+
+`api` and `worker` do not start without `JELLYMIND_DATABASE_URL`. Give every process the same version and the same settings, apart from the role, the host and the
+port. Several on one machine need a folder each for their settings files, since the log and the way to stop them are there too.
+With one worker and two that answer:
+
+```sh
+# On each machine, with JELLYMIND_DATABASE_URL, JELLYMIND_JELLYFIN_URL and the rest set as for one process
+JELLYMIND_SERVER_ROLE=worker JELLYMIND_SERVER_PORT=8765 node apps/server/src/main.ts                              # machine 1
+JELLYMIND_SERVER_ROLE=api JELLYMIND_SERVER_HOST=0.0.0.0 JELLYMIND_SERVER_PORT=8765 node apps/server/src/main.ts   # machines 2 and 3
+```
+
+In front of the two goes any load balancer that passes on HTTP. Apps are given its address. Each request may go to either process, in turn, so
+nobody has to stay with one. It should ask `/health` now and then, leave out a process that does not answer, try the next one when a connection is refused, pass on the `Host`
+header, let through bodies of 4 MB, and wait a minute for an answer. For nginx, where an app's address is `http://media.example:8765`:
+
+```nginx
+upstream jellymind { server 192.0.2.12:8765; server 192.0.2.13:8765; }
+server {
+  listen 8765;
+  client_max_body_size 4m;
+  location / { proxy_pass http://jellymind; proxy_set_header Host $http_host; }
+}
+```
+
+**When the worker dies**, searches, ratings, lists and channels go on. Only changes to the library are not noticed. A second process with the role `worker` (or
+`both`) takes over within 25 seconds, and within a few seconds when the first one is stopped properly. Without a second one, start it again; nothing is lost. The log of each
+process says who does the background work, and so does `/v1/status`.
+
+**To update or stop one that answers**, take it out of the load balancer first and then stop it. It ends the requests it has, for up to 8 seconds.
+
+**Copies** of a Postgres database are not made by JellyMind. Ratings, lists and channels are in it, so back it up as you do your others.
+
 ## Try it on your Fire TV stick
 
 For a stick with Vega OS, Amazon's newer system. Older ones run Fire OS and cannot start this app. You need a Mac with
@@ -210,9 +254,13 @@ pnpm load                                  # 2,000 invented titles; 1, 5, 20 and
 pnpm load --titles 20000                   # about 20 minutes, most of it learning the library
 pnpm load --small                          # held back as far as this machine allows. It says what that means
 pnpm load --short                          # a minute, as in CI
+pnpm load --processes 2                    # two processes that answer and one for the background work, on the Postgres server in JELLYMIND_TEST_DATABASE_URL
 pnpm load --help                           # the rest: viewers, time, the speed of the AI server, keeping the database
 ```
 
 It starts the mock Jellyfin, a stand-in for the AI server and the real server by itself, with everything in a temporary folder, and takes no
 address, so it cannot reach your servers. The figures are printed and written to `out/load.json`. It ends with an error when a request failed,
 a confirmed change was lost, or a viewer was shown a title they may not see. The results so far are in [docs/PLAN.md](docs/PLAN.md), section 4.11, item 6.
+
+Several server processes on one database, one of which is killed and one frozen: `node apps/server/test/several.ts`, also with a Postgres server for tests in
+`JELLYMIND_TEST_DATABASE_URL`. It makes a database of its own there and drops it again. Without that address it is skipped, and CI runs it.

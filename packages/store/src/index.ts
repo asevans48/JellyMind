@@ -68,6 +68,46 @@ export interface Places {
   leave(ticket: string): Promise<void>;
 }
 
+/** The parts of the index. Each has a number that goes up with every change to it. */
+export type Part = 'items' | 'vectors' | 'themes' | 'genres';
+/** How things stand, read in one question to the database. */
+export interface Look {
+  versions: Readonly<Record<Part, number>>;
+  /** Who does the background work, or did it last. Missing before anybody ever did. */
+  worker?: { name: string; /** Its time is not over yet. */ holds: boolean; /** It is this process. */ mine: boolean; /** ISO date. */ since: string } | undefined;
+  /** The clock of the database, in milliseconds. Those of the processes may differ. */
+  now: number;
+}
+/** What several processes that use one index tell each other through it. */
+export interface Shared {
+  look(): Promise<Look>;
+  /** Titles by id, with the mark that changes when they do. */
+  items(ids: readonly string[]): Promise<{ item: IndexItem; hash: string }[]>;
+  /** Vectors written after the version that `look` told. */
+  vectorsSince(fingerprint: string, types: readonly ItemType[], version: number): Promise<Map<string, number[]>>;
+  readonly lock: WorkerLock;
+}
+/**
+ * Whoever has it, and nobody else, fills the index. It runs out unless it is renewed, so one that dies gives it up. A
+ * process that lost it without noticing cannot write any more: the index refuses that with a `LockLost`.
+ */
+export interface WorkerLock {
+  /** It lasts this long after it was taken or renewed. */
+  readonly forMs: number;
+  /** From here on this process writes to the index only while it has the lock. */
+  required(): void;
+  /** Answers false while somebody else has it. */
+  take(name: string): Promise<boolean>;
+  /** Answers false when it is gone. */
+  renew(): Promise<boolean>;
+  leave(): Promise<void>;
+}
+export class LockLost extends Error {
+  constructor() {
+    super('Another process does the background work now');
+  }
+}
+
 /** Somebody with an account on a media server. Both ids are only ever compared. */
 export interface Who { source: string; viewer: string }
 /** One thing kept for a viewer. What `value` holds is up to whoever writes it. */
@@ -134,6 +174,7 @@ export interface SearchStore {
   readonly viewers: ViewerStore;
   /** Only where several processes can use the index at once. */
   readonly places?: Places | undefined;
+  readonly shared?: Shared | undefined;
   /** Only where the store is a file: a copy of everything as it is at one moment, made while the store is in use. */
   copyTo?(path: string): Promise<void>;
   /** Bytes on disk. Only where the store is a file. */

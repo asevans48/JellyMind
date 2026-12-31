@@ -1,6 +1,7 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { SPEC_VERSION } from '@jellymind/jellyfin/spec';
 import { createReadStream, statSync } from 'node:fs';
 import { artwork, paintedArtwork } from './artwork.ts';
@@ -122,11 +123,13 @@ export interface MockOptions {
   users?: readonly MockUser[];
   /** Artwork as PNG, for a device that shows no SVG. */
   png?: boolean;
+  /** Lets apps listen at /socket, as the real server does, and hear what `tell` says. Otherwise they have to ask. */
+  tells?: boolean;
 }
 
 /** Stands in for Jellyfin wherever JellyMind writes. State lives in memory and starts empty. */
 export class MockJellyfin {
-  /** Can be changed, as on a real server. It does not tell anyone. */
+  /** Can be changed, as on a real server. Nobody hears of it without `tell`. */
   readonly titles: MockItem[];
   /** Ids of users. Can be changed, as on a real server. */
   readonly administrators = new Set<string>();
@@ -153,7 +156,11 @@ export class MockJellyfin {
   #server: Server | undefined;
   url = '';
 
-  constructor({ media, ffmpeg, library, users = [], png = false }: MockOptions = {}) {
+  readonly #tells: boolean;
+  readonly #listeners = new Set<Duplex>();
+
+  constructor({ media, ffmpeg, library, users = [], png = false, tells = false }: MockOptions = {}) {
+    this.#tells = tells;
     this.#png = png;
     this.#media = media;
     this.#ffmpeg = ffmpeg;
@@ -176,6 +183,7 @@ export class MockJellyfin {
         res.end(body === undefined ? undefined : JSON.stringify(body));
       });
     });
+    if (this.#tells) this.#server.on('upgrade', (req, socket) => this.#listen(req, socket));
     // Loopback only, so nothing on the network can mistake this for a real server.
     await new Promise<void>((resolve, reject) => {
       this.#server?.once('error', reject).listen(port, '127.0.0.1', resolve);
@@ -188,7 +196,31 @@ export class MockJellyfin {
     const server = this.#server;
     this.#server = undefined;
     server?.closeAllConnections();
+    for (const s of this.#listeners) s.destroy();
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+  }
+
+  /** Just enough of a WebSocket to send short messages. Of what an app sends, only its goodbye is looked at. */
+  #listen(req: IncomingMessage, socket: Duplex): void {
+    const url = new URL(req.url ?? '/', this.url);
+    const key = req.headers['sec-websocket-key'];
+    const token = url.searchParams.get('api_key') ?? url.searchParams.get('ApiKey') ?? credentials(req.headers.authorization).Token ?? '';
+    if (url.pathname !== '/socket' || !key || !this.#tokens.has(token)) return void socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    this.#listeners.add(socket);
+    socket.on('error', () => {}).on('end', () => socket.end()).on('close', () => this.#listeners.delete(socket));
+    socket.on('data', (d: Buffer) => (((d[0] ?? 0) & 15) === 8 ? socket.end(Buffer.from([0x88, 0])) : undefined));
+  }
+  /** How many are listening now. */
+  get listening(): number {
+    return this.#listeners.size;
+  }
+  /** Says that titles came or went, as the real server does a while after they did. */
+  tell({ added = [], removed = [] }: { added?: string[]; removed?: string[] }): void {
+    const text = Buffer.from(JSON.stringify({ MessageType: 'LibraryChanged', MessageId: randomUUID(), Data: { ItemsAdded: added, ItemsUpdated: [], ItemsRemoved: removed } }));
+    const length = text.length < 126 ? [text.length] : [126, text.length >> 8, text.length & 255];
+    for (const s of this.#listeners) s.write(Buffer.concat([Buffer.from([0x81, ...length]), text]));
   }
 
   /** What the user would do in their own Jellyfin app to approve a Quick Connect code. */

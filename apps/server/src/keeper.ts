@@ -22,7 +22,10 @@ export class Keeper {
   readonly #store: ViewerStore;
   /** The media server that the viewers belong to. */
   readonly #source: string;
-  constructor(store: ViewerStore, source: string) {
+  /** One clock for every process, where there are several. */
+  readonly #now: () => Date;
+  constructor(store: ViewerStore, source: string, now: () => Date = () => new Date()) {
+    this.#now = now;
     this.#store = store;
     this.#source = source;
   }
@@ -44,7 +47,7 @@ export class Keeper {
       const limit = LIMITS[kind];
       if ((await this.#store.count(who, kind, ids)) + ids.length > limit[0]) throw full(limit);
     }
-    const at = new Date().toISOString();
+    const at = this.#now().toISOString();
     const dated = rows.map((r) => (DATED.has(r.kind) ? ({ ...r, value: { ...r.value, at } } as MineRow) : r));
     await this.#store.put(who, dated);
     return dated;
@@ -55,7 +58,7 @@ export class Keeper {
   /** From a device with files of its own: only what was never here. Answers how much there was no room for. */
   async add(viewer: Viewer, rows: readonly MineRow[], channels: readonly SentChannel[]): Promise<{ left: number }> {
     const who = this.#who(viewer);
-    const now = new Date().toISOString();
+    const now = this.#now().toISOString();
     const fits: MineRow[] = [];
     for (const kind of new Set(rows.map((r) => r.kind))) {
       const all = rows.filter((r) => r.kind === kind);

@@ -13,7 +13,7 @@ const ids = (c: { run: Command[]; byHand: Command[] }) => [...c.run, ...c.byHand
 const partsIn = (c: { run: Command[] }) => c.run.filter((x) => x.id.startsWith('part ')).map((x) => x.id.slice(5)).toSorted();
 /** What vitest is given. Empty for all of it. */
 const units = (c: { run: Command[] }) => c.run.find((x) => x.id === 'units')?.argv.slice(3);
-const EVERYTHING = ['build', 'installer', 'lint', 'live', 'load', ...facts.parts.map((p) => `part ${p}`), 'start', 'survey', 'tv', 'tv types', 'types', 'units'].toSorted();
+const EVERYTHING = ['build', 'installer', 'lint', 'live', 'load', 'several', 'several under load', ...facts.parts.map((p) => `part ${p}`), 'start', 'survey', 'tv', 'tv types', 'types', 'units'].toSorted();
 const OWN = 'scripts/test/pick-tests.test.ts';
 
 describe('the rules and the repository', () => {
@@ -81,6 +81,7 @@ describe('what is picked', () => {
     expect(partsIn(c)).toEqual(['remote']);
     expect(ids(c)).toContain('start');
     expect(ids(c)).not.toContain('load');
+    expect(ids(c)).toEqual(expect.arrayContaining(['several', 'several under load']));
   });
   it('follows what only the tests of a package use, declared or not', () => {
     // core's tests use DuckDB, and nothing built on core gets it that way.
@@ -126,11 +127,12 @@ describe('what is picked', () => {
     const standIn = pick('packages/ai/test/stand-in.ts');
     expect(units(standIn)).toEqual(['apps/server/test/', 'packages/ai/test/', OWN]);
     // The Fire TV run starts the server the way the load test does.
-    expect(ids(standIn)).toEqual(['lint', 'load', 'tv', 'types', 'units']);
+    expect(ids(standIn)).toEqual(['lint', 'load', 'several', 'several under load', 'tv', 'types', 'units']);
     expect(units(pick('packages/store-postgres/test/pglite.ts'))).toEqual(['apps/desktop/test/', 'apps/server/test/', 'apps/vega/test/', 'packages/store-postgres/test/', OWN]);
     expect(ids(pick('apps/server/test/smoke.ts'))).toEqual(['lint', 'start', 'types', 'units']);
     expect(units(pick('apps/server/test/smoke.ts'))).toEqual([OWN]);
-    expect(ids(pick('apps/server/test/load/viewer.ts'))).toEqual(['lint', 'load', 'types', 'units']);
+    expect(ids(pick('apps/server/test/load/viewer.ts'))).toEqual(['lint', 'load', 'several under load', 'types', 'units']);
+    expect(ids(pick('apps/server/test/several.ts'))).toEqual(['lint', 'several', 'types', 'units']);
     expect(partsIn(pick('apps/desktop/test/e2e.ts'))).toEqual([...facts.parts].toSorted());
     expect(ids(pick('apps/desktop/test/live.ts'))).toEqual(['build', 'lint', 'live', 'types', 'units']);
     expect(ids(pick('apps/desktop/test/survey.ts'))).toEqual(['lint', 'survey', 'types', 'units']);
@@ -179,8 +181,8 @@ describe('what is picked', () => {
   it('puts the cheap ones first, and the build before what needs it', () => {
     const order = choose([], facts, 'asked for').run.map((c) => c.id);
     expect(order.slice(0, 2).toSorted()).toEqual(['lint', 'types']);
-    expect(order.indexOf('build')).toBe(6);
-    expect(order.slice(7).every((id) => id.startsWith('part '))).toBe(true);
+    expect(order.indexOf('build')).toBe(8);
+    expect(order.slice(9).every((id) => id.startsWith('part '))).toBe(true);
   });
   it('leaves speaking out where it does not work, and says so', () => {
     const c = choose(['packages/ai/src/speech.ts'], { ...facts, platform: 'linux' });
@@ -288,6 +290,12 @@ describe('running', () => {
     expect(said.join('\n')).toContain('ended with 3');
     expect(said.join('\n')).toContain('line 99');
     expect(said.join('\n')).not.toContain('line 50');
+  });
+  it('says of what this machine lacks something for that it was skipped', async () => {
+    const said: string[] = [];
+    const results = await runAll([node('several', 'process.exit(1)', { needs: 'JELLYMIND_NOT_SET_ANYWHERE' }), node('units', '', { needs: 'PATH' })], logs, logs, (l) => said.push(l));
+    expect(results.map((r) => r.state)).toEqual(['skipped', 'passed']);
+    expect(said[0]).toBe('skipped   several, as JELLYMIND_NOT_SET_ANYWHERE is not set');
   });
   it('has two parts running at a time and never three', async () => {
     let now = 0;

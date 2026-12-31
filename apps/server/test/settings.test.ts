@@ -54,6 +54,18 @@ describe('the settings files', () => {
     expect(s.warnings.join()).toContain('JELLYMIND_TYPO is not a setting');
     expect(s.warnings.join()).toContain('JELLYMIND_JELLYFIN_API_KEY belongs in');
   });
+  it('say what a process is for, and that several need Postgres', () => {
+    const base = { JELLYMIND_JELLYFIN_URL: 'http://jf.test', JELLYMIND_JELLYFIN_API_KEY: 'k', JELLYMIND_JELLYFIN_USERNAME: 'demo' };
+    const role = (more: object) => settingsFrom(readSettings({ ...base, ...more })).role;
+    expect([role({}), role({ JELLYMIND_SERVER_ROLE: '' }), role({ JELLYMIND_SERVER_ROLE: 'both' })]).toEqual(['both', 'both', 'both']);
+    for (const r of ['api', 'worker']) {
+      expect(role({ JELLYMIND_SERVER_ROLE: r, JELLYMIND_DATABASE_URL: 'postgres://db.test/x' })).toBe(r);
+      expect(problems(() => role({ JELLYMIND_SERVER_ROLE: r }))).toEqual([
+        `JELLYMIND_SERVER_ROLE is ${r}, and several processes can only share a Postgres database. Set JELLYMIND_DATABASE_URL in the environment, or take the role away for one process that does everything`,
+      ]);
+    }
+    expect(problems(() => role({ JELLYMIND_SERVER_ROLE: 'media' }))).toEqual(['JELLYMIND_SERVER_ROLE has to be api, worker or both. Correct it']);
+  });
   it('are not looked at when the environment has the settings', () => {
     const read = readSettings({ JELLYMIND_JELLYFIN_URL: 'http://jf.test', JELLYMIND_INDEX_FILE: ':memory:' });
     expect(read.file).toBeUndefined();

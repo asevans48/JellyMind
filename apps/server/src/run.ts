@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { hostname } from 'node:os';
 import { dirname } from 'node:path';
 import { embeddersFor, OpenAiCompatibleProvider, recogniserFor, type Embedder, type Gate, type Recogniser } from '@jellymind/ai';
 import type { AppConfig } from '@jellymind/contracts';
@@ -8,11 +9,13 @@ import { JellyfinClient, JellyfinError } from '@jellymind/jellyfin';
 import type { SearchStore } from '@jellymind/store';
 import { DuckDbStore, ftsExtensionIn, isInUse } from '@jellymind/store-duckdb';
 import { connect, PostgresStore } from '@jellymind/store-postgres';
-import { indexPages, readCollections, visibleIds } from '@jellymind/sync';
+import { visibleIds } from '@jellymind/sync';
 import { addressFor, isLoopback } from './address.ts';
 import { createApi } from './api.ts';
 import { Copies, copiesIn } from './copies.ts';
 import { Keeper } from './keeper.ts';
+import { Reading } from './reading.ts';
+import { Shift, type Role } from './shift.ts';
 import { Meter } from './usage.ts';
 import { Viewers, type Lookup } from './viewers.ts';
 
@@ -20,6 +23,8 @@ export interface RunOptions {
   config: AppConfig;
   host: string;
   port: number;
+  /** `api` answers, `worker` fills the index, and `both` answers and fills the index when no other process does. */
+  role?: Role | undefined;
   /** Used unless the settings name a database. */
   file: string;
   vendor: string;
@@ -35,8 +40,8 @@ export interface RunOptions {
   gate?: Gate;
   log?: (line: string) => void;
 }
-const EVERY_MS = 15 * 60_000;
-const SOON_MS = 5000;
+/** Questions about who works and what changed have a right to a quick answer. Without one, a process that works must stop in time. */
+const QUICK_MS = 4000;
 /** Docker ends a container 10 seconds after asking it to stop. */
 const FINISH_MS = 8000;
 /** How long a request that has just arrived gets to be read, once the server is told to stop. */
@@ -49,7 +54,7 @@ const identity = { deviceId: 'jellymind-server', deviceName: 'JellyMind server',
  * does not open, or that is gone while there are copies of it, stops the start instead.
  */
 async function openStore({ config, file, vendor, copies, log }: RunOptions): Promise<SearchStore> {
-  if (config.databaseUrl) return PostgresStore.open({ db: connect(config.databaseUrl) });
+  if (config.databaseUrl) return PostgresStore.open({ db: connect(config.databaseUrl), quick: connect(config.databaseUrl, { most: 2, answerMs: QUICK_MS }) });
   const ftsExtension = ftsExtensionIn(vendor);
   if (!existsSync(ftsExtension)) throw new Error(`${ftsExtension} is missing. "node packages/store-duckdb/scripts/fetch-fts.ts" fetches it`);
   if (file !== ':memory:') {
@@ -82,57 +87,67 @@ const lookupIn = (config: AppConfig): Lookup => async (token, user) => {
   }
 };
 
-export interface Running { url: string; core: Core; synced: Promise<void>; /** Lets requests finish for this long. */ close(waitMs?: number): Promise<void> }
+export interface Running {
+  url: string;
+  core: Core;
+  /** The library was read once, or another process does that. */
+  synced: Promise<void>;
+  /** Lets requests finish for this long. */
+  close(waitMs?: number): Promise<void>;
+}
 
 export async function run(options: RunOptions): Promise<Running> {
-  const { config, log = () => {} } = options;
+  const { config, role = 'both', log = () => {} } = options;
   // It has no reason to change anything on Jellyfin, so it cannot, whatever the settings say.
   const client = new JellyfinClient({ ...config.jellyfin, readOnly: true, allowTranscode: false, allowSignIn: false }, identity);
   await client.connect();
   const { Id: source, ServerName: name = 'Jellyfin' } = await client.serverInfo();
   if (!source) throw new Error('The Jellyfin server did not say which one it is');
   const store = options.store ?? (await openStore(options));
+  const { shared } = store;
+  if (role !== 'both' && !shared) throw new Error(`A process that is only ${role} needs a Postgres database`);
   const embedders = await embeddersFor(config, options.builtIn);
   const ai = config.ai && new OpenAiCompatibleProvider(config.ai);
-  const core = await Core.open({ store, embedders, llm: config.ai?.llm ? ai : undefined, recogniser: recogniserFor(ai?.recogniser, options.speech), gate: options.gate });
+  const core = await Core.open({ store, embedders, llm: config.ai?.llm ? ai : undefined, recogniser: recogniserFor(ai?.recogniser, options.speech), gate: options.gate, follows: shared !== undefined });
   const viewers = new Viewers(lookupIn(config));
 
-  const closed = new AbortController();
-  let syncing: Promise<void> | undefined;
-  let again = false;
-  const read = async () => {
-    do {
-      again = false;
-      const libraries = await client.libraries();
-      const ids: string[] = [];
-      let changed = 0;
-      for await (const items of indexPages(client, libraries, await readCollections(client, libraries))) {
-        if (closed.signal.aborted) return;
-        changed += await core.put(items);
-        ids.push(...items.map((i) => i.id));
-      }
-      // Looking up every viewer again is a lot of work for Jellyfin, so only when there is a reason.
-      const different = changed > 0 || core.items.size !== new Set(ids).size;
-      await core.settle(ids);
-      if (different) viewers.forget();
-      log(`Read ${ids.length} titles, ${changed} new or different`);
-    } while (again && !closed.signal.aborted);
-  };
-  const sync = () => {
-    if (syncing) again = true;
-    return (syncing ??= read().finally(() => (syncing = undefined)));
-  };
-  const quietly = () => void sync().catch((e: unknown) => log(`Reading the library failed: ${(e as Error).message}`));
-  const synced = sync();
-  synced.catch((e: unknown) => log(`Reading the library failed: ${(e as Error).message}`));
-  const timer = setInterval(quietly, EVERY_MS);
-  let soon: NodeJS.Timeout | undefined;
-  const unwatch = client.watch({
-    onLibraryChanged: () => {
-      clearTimeout(soon);
-      soon = setTimeout(quietly, SOON_MS);
-    },
-  });
+  const read = () => new Reading({ client, core, changed: () => viewers.forget(), log });
+  let reading: Reading | undefined;
+  let shift: Shift | undefined;
+  let synced: Promise<void>;
+  if (shared) {
+    let ready!: () => void;
+    synced = new Promise((r) => (ready = r));
+    let titles = false;
+    shift = new Shift({
+      shared, role, name: `${hostname()} (process ${process.pid})`, log,
+      work: async (signal) => {
+        const over = new Promise<void>((done) => (signal.aborted ? done() : signal.addEventListener('abort', () => done(), { once: true })));
+        await core.lead();
+        const mine = signal.aborted ? undefined : read();
+        mine?.first.then(ready, ready);
+        await over;
+        mine?.stop();
+        await Promise.all([mine?.ended(), core.follow()]);
+      },
+      catchUp: async (look) => {
+        const changed = await core.catchUp(look);
+        // While the library is being read there is something new at each look. What viewers may see is asked again after the last of it.
+        if (titles && !changed) viewers.forget();
+        titles = changed;
+        if (look.worker?.holds) ready();
+      },
+    });
+    if (role === 'api') ready();
+    await shift.start().catch(async (e: unknown) => {
+      await core.close();
+      throw e;
+    });
+  } else {
+    reading = read();
+    synced = reading.first;
+    synced.catch(() => {});
+  }
 
   const jellyfin = options.jellyfinForApps ?? config.jellyfin.url;
   if (isLoopback(jellyfin)) {
@@ -143,27 +158,30 @@ export async function run(options: RunOptions): Promise<Running> {
   const meter = new Meter();
   const copies = options.copies && options.file !== ':memory:' ? new Copies({ store, ...options.copies, log }) : undefined;
   const server = createApi({
-    ready: () => core, viewers, keeper: new Keeper(store.viewers, source), usage: () => meter.usage(store.size?.()),
+    ready: () => core, viewers, answers: role !== 'worker', shift: () => shift?.status(), keeper: new Keeper(store.viewers, source, shift?.now), usage: () => meter.usage(store.size?.()),
     jellyfin: (host) => ({ address: addressFor(jellyfin, host), id: source, name }),
   });
-  await new Promise<void>((ok, no) => server.once('error', no).listen(options.port, options.host, ok));
+  await new Promise<void>((ok, no) => server.once('error', no).listen(options.port, options.host, ok)).catch(async (e: unknown) => {
+    // Or nobody could do the background work until the lock runs out.
+    await shift?.close();
+    throw e;
+  });
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://${options.host.includes(':') ? `[${options.host}]` : options.host}:${port}`, core, synced,
     close: async (waitMs = FINISH_MS) => {
-      closed.abort();
       copies?.stop();
       meter.close();
-      clearInterval(timer);
-      clearTimeout(soon);
-      unwatch();
+      reading?.stop();
+      // First of all, so that another process can go on with the work while this one still answers.
+      const left = shift?.close();
       core.hurry();
       // Closing drops every connection that looks idle, also one whose request has arrived and is not read yet.
       await new Promise((r) => setTimeout(r, UNREAD_MS));
       const cut = setTimeout(() => server.closeAllConnections(), waitMs);
       await new Promise<void>((done) => server.close(() => done()));
       clearTimeout(cut);
-      await syncing?.catch(() => {});
+      await Promise.all([left, reading?.ended()]);
       await core.close();
     },
   };

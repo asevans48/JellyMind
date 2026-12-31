@@ -16,10 +16,13 @@ const UPSTREAM = 'origin/main';
 export const DESKTOP = 'apps/desktop';
 const TV = 'apps/vega';
 export const PROGRAMS = {
-  start: 'apps/server/test/smoke.ts', load: 'apps/server/test/load/load.ts',
+  start: 'apps/server/test/smoke.ts', load: 'apps/server/test/load/load.ts', several: 'apps/server/test/several.ts',
   parts: 'apps/desktop/test/e2e.ts', live: 'apps/desktop/test/live.ts', survey: 'apps/desktop/test/survey.ts',
   tv: 'apps/vega/test/device.ts',
 } as const;
+/** Those that run more than one server process. */
+const SEVERAL = ['several', 'several under load'];
+const DATABASE = 'JELLYMIND_TEST_DATABASE_URL';
 const RULES_TEST = 'scripts/test/pick-tests.test.ts';
 const PARTS_AT_ONCE = 2;
 /** Nothing here takes near as long. What hangs must not keep the rest from running. */
@@ -106,6 +109,8 @@ export interface Command {
   /** The flag without which it is only listed. */
   by?: 'live' | 'package' | 'tv';
   needsBuild?: boolean;
+  /** Something in the environment without which it is skipped, and said to be. */
+  needs?: string;
 }
 export interface Choice {
   run: Command[];
@@ -154,6 +159,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     const files = reach([program], (f) => facts.refs.get(f) ?? []);
     return usesOf([...files].flatMap((f) => [...(facts.names.get(f) ?? []), ...(owner(f) ? [owner(f) as string] : [])]));
   };
+  const several = madeOf(PROGRAMS.several);
   const [start, load, parts, shipped, tv] = [madeOf(PROGRAMS.start), madeOf(PROGRAMS.load), madeOf(PROGRAMS.parts), usesOf([DESKTOP]), usesOf([TV])];
   const gaps: Choice['gaps'] = [];
 
@@ -162,7 +168,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
   const everything = (r: Reason) => {
     code(r);
     installer(r);
-    for (const id of ['start', 'load', 'live', 'survey', 'tv types', 'tv', ...facts.parts.map((p) => `part ${p}`)]) add(reasons, id, r);
+    for (const id of ['start', 'load', ...SEVERAL, 'live', 'survey', 'tv types', 'tv', ...facts.parts.map((p) => `part ${p}`)]) add(reasons, id, r);
     for (const dir of tested) add(units, folderOf(dir), r);
   };
   const gap = (file: string) => {
@@ -179,6 +185,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     for (const [id] of programs) {
       const r = { file, why: 'part of this check' };
       if (id === 'parts') for (const p of facts.parts) add(reasons, `part ${p}`, r);
+      else if (id === 'load') ['load', 'several under load'].forEach((x) => add(reasons, x, r));
       else add(reasons, id, r);
     }
     const users = [...facts.refs.keys()].filter((f) => isUnit(f) && reach([f], (x) => facts.refs.get(x) ?? []).has(file));
@@ -194,6 +201,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     if (parts.has(dir)) for (const p of facts.parts) add(reasons, `part ${p}`, r);
     if (start.has(dir)) add(reasons, 'start', r);
     if (load.has(dir)) add(reasons, 'load', r);
+    if (several.has(dir)) SEVERAL.forEach((id) => add(reasons, id, r));
     if (dir === DESKTOP) ['live', 'survey'].forEach((id) => add(reasons, id, r));
     if (dir === TV) add(reasons, 'tv', r);
   };
@@ -211,6 +219,8 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     const built = dir === 'apps/server' ? 'the server itself' : `the server or its test is built on ${dir}`;
     if (start.has(dir)) add(reasons, 'start', { file, why: built });
     if (load.has(dir) && !first(NOT_UNDER_LOAD, file)) add(reasons, 'load', { file, why: built });
+    // Those keep their index in Postgres, so what the other load test cannot notice there counts here.
+    if (several.has(dir) && (dir === 'packages/store-postgres' || !first(NOT_UNDER_LOAD, file))) SEVERAL.forEach((id) => add(reasons, id, { file, why: built }));
     if (tv.has(dir)) {
       const r = { file, why: dir === TV ? 'the Fire TV app itself' : `the Fire TV app is built on ${dir}` };
       ['tv types', 'tv'].forEach((id) => add(reasons, id, r));
@@ -269,6 +279,8 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
     { id: 'units', title: wide ? 'Unit tests: all' : `Unit tests: ${names.join(', ')}`, argv: ['npx', 'vitest', 'run', ...(wide ? [] : paths)], seconds: slowest(paths) },
     { id: 'start', title: 'Server start test', argv: ['node', PROGRAMS.start], seconds: SECONDS.start },
     { id: 'load', title: 'Short load test', argv: ['node', PROGRAMS.load, '--short'], seconds: SECONDS.load },
+    { id: 'several', title: 'Several server processes on one database', argv: ['node', PROGRAMS.several], seconds: SECONDS.several, needs: DATABASE },
+    { id: 'several under load', title: 'Short load test with several processes', argv: ['node', PROGRAMS.load, '--short', '--processes', '2'], seconds: SECONDS.severalLoad, needs: DATABASE },
     { id: 'build', title: 'Desktop build', argv: ['node', 'apps/desktop/build.ts'], seconds: SECONDS.build },
     ...facts.parts.map((p) => ({ id: `part ${p}`, title: `End to end: ${p}`, argv: ['node', PROGRAMS.parts, p], seconds: SECONDS.part[p] ?? 90, needsBuild: true })),
     { id: 'live', title: 'The app on the real library, reading only', argv: ['scripts/with-env.sh', 'node', PROGRAMS.live], by: 'live' as const, needsBuild: true },
@@ -284,6 +296,7 @@ export function choose(changed: readonly string[], facts: Facts, forced?: string
   const nothing = !changed.length && !forced ? 'nothing changed' : documents === new Set(changed).size && !forced ? 'only documents and files that no test reads changed' : undefined;
   const WHY: Record<string, string> = {
     start: 'nothing changed in the server, what it is built on or the mock Jellyfin', load: 'nothing changed that a server under load would notice',
+    several: 'nothing changed that several servers on one database would notice', 'several under load': 'nothing changed that several servers on one database would notice',
     build: 'nothing changed in the desktop app or what is built into it',
     live: 'nothing changed in what is sent to Jellyfin', survey: 'nothing changed in what it counts', installer: 'nothing changed in what is shipped',
     'tv types': 'nothing changed in the Fire TV app or what it is built on', tv: 'nothing changed in the Fire TV app or what it is built on',
@@ -354,7 +367,8 @@ class Problem extends Error {}
 
 export interface Result {
   title: string;
-  state: 'passed' | 'failed' | 'not run';
+  /** Skipped is what this machine lacks something for. It is no failure, and no success either. */
+  state: 'passed' | 'failed' | 'not run' | 'skipped';
   seconds: number;
 }
 const time = (s: number) => (s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
@@ -369,6 +383,10 @@ export async function runAll(commands: readonly Command[], root: string, logs: s
     if (c.needsBuild && unbuilt) {
       say(`not run   ${c.title}, as the build failed`);
       return void results.set(c, { title: c.title, state: 'not run', seconds: 0 });
+    }
+    if (c.needs && !process.env[c.needs]) {
+      say(`skipped   ${c.title}, as ${c.needs} is not set`);
+      return void results.set(c, { title: c.title, state: 'skipped', seconds: 0 });
     }
     const log = join(logs, `${c.id.replaceAll(/[^a-z-]+/g, '-')}.log`);
     const from = Date.now();
@@ -469,12 +487,15 @@ async function main(root: string): Promise<number> {
   const waiting = choice.byHand.filter((c) => !commands.includes(c));
   console.log('');
   const results = await runAll(commands, root, join(root, 'out/pick-tests'), console.log);
-  console.log(['', ...results.map((r) => `${r.state.padEnd(8)}  ${r.title}${r.state === 'not run' ? '' : `, ${time(r.seconds)}`}`), ''].join('\n'));
+  console.log(['', ...results.map((r) => `${r.state.padEnd(8)}  ${r.title}${r.state === 'not run' || r.state === 'skipped' ? '' : `, ${time(r.seconds)}`}`), ''].join('\n'));
   if (waiting.length) console.log(`Still to run by hand: ${waiting.map((c) => c.argv.join(' ')).join('; ')}`);
-  if (results.some((r) => r.state !== 'passed')) return console.log('Not everything passed.'), 1;
+  const skipped = results.filter((r) => r.state === 'skipped').length;
+  if (skipped) console.log(`${skipped} skipped, for want of a Postgres server with pgvector in ${DATABASE}. CI has one.`);
+  if (results.some((r) => r.state !== 'passed' && r.state !== 'skipped')) return console.log('Not everything passed.'), 1;
+  const passed = skipped ? 'The rest passed.' : 'All passed.';
   // A list or another start may leave out changes that nobody has tested.
-  console.log(o.files || o.since !== undefined ? 'All passed. This was for the changes you named, so do not --mark it: others since the last tested state may not have been tested.'
-    : `All passed. ${waiting.length ? 'After those by hand, commit' : 'Commit'} what was tested, and then: node scripts/pick-tests.ts --mark`);
+  console.log(o.files || o.since !== undefined ? `${passed} This was for the changes you named, so do not --mark it: others since the last tested state may not have been tested.`
+    : `${passed} ${waiting.length ? 'After those by hand, commit' : 'Commit'} what was tested, and then: node scripts/pick-tests.ts --mark`);
   return 0;
 }
 

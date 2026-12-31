@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { JellyfinForApps } from './address.ts';
 import type { Keeper } from './keeper.ts';
 import { Refused } from './refused.ts';
+import type { ShiftStatus } from './shift.ts';
 import type { Usage } from './usage.ts';
 import type { Viewer, Viewers } from './viewers.ts';
 
@@ -52,9 +53,13 @@ function limitIn(issues: readonly z.core.$ZodIssue[]): string | undefined {
   return undefined;
 }
 
-interface Call { core: Core; keeper: Keeper; usage: () => Usage; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
+interface Call { core: Core; keeper: Keeper; usage: () => Usage; shift: () => ShiftStatus | undefined; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
 const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
-  'GET /v1/status': async ({ core, usage }) => ({ ...core.status(), usage: usage() }),
+  'GET /v1/status': async ({ core, usage, shift, viewer }) => {
+    const { worker, ...process } = shift() ?? { role: 'both', working: true };
+    // What the owner's computers are called is nobody else's business.
+    return { ...core.status(), usage: usage(), process: { ...process, ...(worker ? { worker: viewer.administrator ? worker : { since: worker.since } } : {}) } };
+  },
   'POST /v1/read': async ({ core, body }) => {
     const { text, lists } = Prompt.parse(await body());
     return core.read(text, lists);
@@ -107,17 +112,22 @@ export interface ApiOptions {
   /** Told to anyone. `host` is where the caller reached this server. */
   jellyfin: (host: string | undefined) => JellyfinForApps;
   usage: () => Usage;
+  /** Who does the background work, where several processes can. */
+  shift?: () => ShiftStatus | undefined;
+  /** False for a process that only does the background work. It says how it is, and nothing else. */
+  answers?: boolean;
 }
 
 /**
  * JellyMind's index over HTTP, and what it keeps for each viewer. It answers with ids only, and only ones the caller
  * may see or gave it. The app reads the titles themselves from Jellyfin with its own sign-in.
  */
-export function createApi({ ready, viewers, keeper, jellyfin, usage }: ApiOptions): Server {
+export function createApi({ ready, viewers, keeper, jellyfin, usage, shift = () => undefined, answers = true }: ApiOptions): Server {
   const answer = async (req: IncomingMessage, signal: AbortSignal): Promise<unknown> => {
     const url = new URL(req.url ?? '/', 'http://here');
     const route = `${req.method} ${url.pathname}`;
     if (route === 'GET /health') return true;
+    if (!answers && route !== 'GET /v1/status') throw new Refused(404, 'This process only does the background work. Ask one that answers requests');
     // For an app that knows only this server's address and has yet to sign in.
     if (route === 'GET /v1/jellyfin') return jellyfin(req.headers.host);
     const handler = Object.hasOwn(ROUTES, route) ? ROUTES[route] : undefined;
@@ -131,7 +141,7 @@ export function createApi({ ready, viewers, keeper, jellyfin, usage }: ApiOption
     if (!handler) throw new Refused(404, 'No such route');
     const core = ready();
     if (!core) throw new Refused(503, 'The index is still opening');
-    return handler({ core, keeper, usage, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
+    return handler({ core, keeper, usage, shift, viewer, url, body: () => bodyOf(req), bytes: () => bytesOf(req), signal });
   };
   const server = createServer((req, res) => {
     const gone = new AbortController();

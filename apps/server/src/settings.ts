@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { EOL, homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { ROLES, type Role } from './shift.ts';
 import { type AppConfig, CONFIG_KEYS, ConfigError, loadConfig } from '@jellymind/contracts';
 
 type Env = Record<string, string | undefined>;
@@ -11,7 +12,7 @@ const SECRETS = new Set([
   'JELLYMIND_JELLYFIN_API_KEY', 'JELLYMIND_JELLYFIN_USERNAME', 'JELLYMIND_JELLYFIN_USER_ID', 'JELLYMIND_JELLYFIN_PASSWORD', 'JELLYMIND_AI_API_KEY', 'JELLYMIND_DATABASE_URL',
 ]);
 const OWN_KEYS = [
-  'JELLYMIND_SERVER_HOST', 'JELLYMIND_SERVER_PORT', 'JELLYMIND_INDEX_FILE', 'JELLYMIND_JELLYFIN_PUBLIC_URL',
+  'JELLYMIND_SERVER_HOST', 'JELLYMIND_SERVER_PORT', 'JELLYMIND_INDEX_FILE', 'JELLYMIND_JELLYFIN_PUBLIC_URL', 'JELLYMIND_SERVER_ROLE',
   'JELLYMIND_COPY_EVERY_HOURS', 'JELLYMIND_COPIES_KEPT', 'JELLYMIND_COPIES_FOLDER',
 ];
 
@@ -89,6 +90,7 @@ export interface ServerSettings {
   config: AppConfig;
   host: string;
   port: number;
+  role: Role;
   index: string;
   /** Without a schedule when copies are off. */
   copies: { folder: string; everyHours: number; keep: number };
@@ -131,15 +133,22 @@ export function settingsFrom(read: Read): ServerSettings {
   if (!values['JELLYMIND_JELLYFIN_API_KEY']) missing.push('JELLYMIND_JELLYFIN_API_KEY');
   if (!values['JELLYMIND_JELLYFIN_USERNAME'] && !values['JELLYMIND_JELLYFIN_USER_ID']) missing.push('JELLYMIND_JELLYFIN_USERNAME');
   const where = (key: string) => (read.file ? ` in ${SECRETS.has(key) ? read.secrets : read.file}` : '');
+  const asked = values['JELLYMIND_SERVER_ROLE'] || 'both';
+  const role = ROLES.find((r) => r === asked);
+  const [here, there] = [where('JELLYMIND_SERVER_ROLE'), where('JELLYMIND_DATABASE_URL') || ' in the environment'];
+  if (!role) others.push(`JELLYMIND_SERVER_ROLE has to be api, worker or both. Correct it${here}`);
+  else if (role !== 'both' && !values['JELLYMIND_DATABASE_URL']) {
+    others.push(`JELLYMIND_SERVER_ROLE is ${role}, and several processes can only share a Postgres database. Set JELLYMIND_DATABASE_URL${there}, or take the role away${here} for one process that does everything`);
+  }
   const problems = [
     ...missing.map((k) => `${k} is missing. Set it${where(k) || ' in the environment'}`),
     ...invalid.map((k) => `${k} is not in the expected form. Correct it${where(k)}`),
     ...others,
   ];
-  if (problems.length || !config) throw new SettingsError(problems);
+  if (problems.length || !config || !role) throw new SettingsError(problems);
   const { index, copies } = pathsIn(read);
   return {
-    config, host: values['JELLYMIND_SERVER_HOST'] || '127.0.0.1', port, index, copies: { folder: copies, everyHours, keep }, jellyfinForApps,
+    config, host: values['JELLYMIND_SERVER_HOST'] || '127.0.0.1', port, role, index, copies: { folder: copies, everyHours, keep }, jellyfinForApps,
     folder: read.file && dirname(read.file), warnings: [...read.warnings, ...config.warnings],
   };
 }

@@ -1,6 +1,7 @@
-import type { Filter, Hit, IndexItem, ItemType, SearchStore, StoredItem } from '@jellymind/store';
+import type { Filter, Hit, IndexItem, ItemType, Part, SearchStore, StoredItem } from '@jellymind/store';
 import pg from 'pg';
 import { createPlaces, PostgresPlaces } from './places.ts';
+import { createSharing, PostgresShared } from './shared.ts';
 import { createViewerTables, PostgresViewers } from './viewers.ts';
 
 type Row = Record<string, unknown>;
@@ -13,9 +14,11 @@ export interface Database {
   close(): Promise<void>;
 }
 
+/** Longer than any question takes. A connection that went quiet, as when a cable is pulled, would otherwise be waited for without end. */
+const ANSWER_MS = 120_000;
 /** A connection pool to a Postgres server. The address holds the password, so it is never put in an error. */
-export function connect(url: string): Database {
-  const pool = new pg.Pool({ connectionString: url, max: 6, connectionTimeoutMillis: 10_000 });
+export function connect(url: string, { most = 6, answerMs = ANSWER_MS }: { most?: number; answerMs?: number } = {}): Database {
+  const pool = new pg.Pool({ connectionString: url, max: most, connectionTimeoutMillis: Math.min(10_000, answerMs), query_timeout: answerMs, keepAlive: true });
   // A server that restarts drops idle connections. The next question opens a new one.
   pool.on('error', () => {});
   return {
@@ -57,23 +60,43 @@ function record({ item: i, hash, text }: StoredItem): Row {
     genres: i.genres.map((g) => g.toLowerCase()), people: i.people.join('\n').toLowerCase(), source: text, hash, item: i,
   };
 }
+/** What is worked out about the library, by the one that does the background work. Other small values are any process's own. */
+const WORKED_OUT: Record<string, Part> = { themes: 'themes', genres: 'genres' };
+/** For a table that an earlier version made. Altering one waits for everybody who uses it, so only when it has to be. */
+export async function addColumn(run: Run, schema: string, table: string, column: string, type: string): Promise<void> {
+  const there = await run('SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name = $3', [schema, table, column]);
+  if (!there.length) await run(`ALTER TABLE ${schema}.${table} ADD COLUMN ${column} ${type}`);
+}
 export const json = (value: unknown) => JSON.stringify(value, (_, v: unknown) => (typeof v === 'string' ? clean(v) : v));
 
+export interface PostgresOptions {
+  db: Database;
+  /** Connections of their own for short questions that must not wait behind long ones: who does the work, and what changed. */
+  quick?: Database | undefined;
+  schema?: string;
+  placeMs?: number;
+  lockMs?: number;
+}
 /** Any Postgres with the pgvector extension. Everything is kept in one schema of its own. */
 export class PostgresStore implements SearchStore {
   readonly #db: Database;
   readonly #s: string;
   readonly places: PostgresPlaces;
   readonly viewers: PostgresViewers;
+  readonly shared: PostgresShared;
+  readonly #quick: Database | undefined;
 
-  private constructor(db: Database, schema: string, placeMs?: number) {
+  private constructor({ db, quick, schema = 'jellymind', placeMs, lockMs }: PostgresOptions) {
+    this.shared = new PostgresShared(db, (quick ?? db).run, schema, lockMs);
+    this.#quick = quick;
     this.places = new PostgresPlaces(db, schema, placeMs);
     this.viewers = new PostgresViewers(db, schema);
     this.#db = db;
     this.#s = schema;
   }
 
-  static async open({ db, schema = 'jellymind', placeMs }: { db: Database; schema?: string; placeMs?: number }): Promise<PostgresStore> {
+  static async open(options: PostgresOptions): Promise<PostgresStore> {
+    const { db, quick, schema = 'jellymind' } = options;
     if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Not a usable schema name');
     try {
       await db.transaction(async (run) => {
@@ -82,23 +105,34 @@ export class PostgresStore implements SearchStore {
         if (!(await run(`SELECT 1 FROM pg_extension WHERE extname = 'vector'`)).length) await run('CREATE EXTENSION vector');
         await run(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
         await run(`CREATE TABLE IF NOT EXISTS ${schema}.items (${Object.entries(COLUMNS).map(([n, t]) => `${n} ${t}`).join(', ')}, ts tsvector, PRIMARY KEY (id))`);
-        await run(`CREATE INDEX IF NOT EXISTS items_ts ON ${schema}.items USING gin (ts)`);
+        // Asked first, because even an index that is there already makes this wait for everybody who writes.
+        if (!(await run('SELECT 1 FROM pg_indexes WHERE schemaname = $1 AND indexname = $2', [schema, 'items_ts'])).length) await run(`CREATE INDEX items_ts ON ${schema}.items USING gin (ts)`);
         // No length on the column, since each embedder has its own. Searches look at every row, which is fast enough at this size.
         await run(`CREATE TABLE IF NOT EXISTS ${schema}.vectors (
           fingerprint text, id text REFERENCES ${schema}.items ON DELETE CASCADE, v vector NOT NULL, PRIMARY KEY (fingerprint, id))`);
+        await addColumn(run, schema, 'vectors', 'written', 'bigint NOT NULL DEFAULT 0');
         await run(`CREATE TABLE IF NOT EXISTS ${schema}.state (key text PRIMARY KEY, value text NOT NULL)`);
         await createPlaces(run, schema);
+        await createSharing(run, schema);
         await createViewerTables(run, schema);
       });
     } catch (e) {
       await db.close().catch(() => {});
+      await quick?.close().catch(() => {});
       if (/extension/i.test((e as Error).message)) throw new Error('The database needs the pgvector extension, and this user may not add it', { cause: e });
       throw e;
     }
-    return new PostgresStore(db, schema, placeMs);
+    return new PostgresStore(options);
   }
-  close(): Promise<void> {
-    return this.#db.close();
+  async close(): Promise<void> {
+    await Promise.all([this.#db.close(), this.#quick?.close()]);
+  }
+  /** Every change to the index goes through here: all of it or nothing, only by whoever may, and with a new number for the others to notice. */
+  #write(part: Part, work: (run: Run, version: number) => Promise<unknown>): Promise<void> {
+    return this.#db.transaction(async (run) => {
+      await this.shared.lock.check(run);
+      await work(run, await this.shared.changed(run, part));
+    });
   }
 
   async hashes(): Promise<Map<string, string>> {
@@ -112,7 +146,7 @@ export class PostgresStore implements SearchStore {
     if (!records.length) return;
     const unique = [...new Map(records.map((r) => [r.item.id, record(r)])).values()];
     const names = Object.keys(COLUMNS);
-    await this.#db.transaction(async (run) => {
+    await this.#write('items', async (run) => {
       await run(`DELETE FROM ${this.#s}.vectors v USING ${this.#s}.items i, jsonb_to_recordset($1::jsonb) AS r(id text, source text)
         WHERE i.id = r.id AND v.id = r.id AND i.source <> r.source`, [json(unique.map(({ id, source }) => ({ id, source })))]);
       await run(
@@ -125,7 +159,7 @@ export class PostgresStore implements SearchStore {
     });
   }
   async remove(ids: readonly string[]): Promise<void> {
-    if (ids.length) await this.#db.run(`DELETE FROM ${this.#s}.items WHERE id = ANY($1::text[])`, [ids]);
+    if (ids.length) await this.#write('items', (run) => run(`DELETE FROM ${this.#s}.items WHERE id = ANY($1::text[])`, [ids]));
   }
   /** Postgres keeps its full-text index up to date by itself. */
   async finish(): Promise<void> {}
@@ -141,12 +175,12 @@ export class PostgresStore implements SearchStore {
     const size = vectors[0]?.vector.length;
     if (!size) return;
     if (vectors.some((v) => v.vector.length !== size)) throw new Error('Vectors from one embedder must have one length');
-    await this.#db.run(
-      `INSERT INTO ${this.#s}.vectors (fingerprint, id, v)
-       SELECT $1, i.id, r.v::vector FROM jsonb_to_recordset($2::jsonb) AS r(id text, source text, v text) JOIN ${this.#s}.items i ON i.id = r.id AND i.source = r.source
-       ON CONFLICT (fingerprint, id) DO UPDATE SET v = excluded.v`,
-      [fingerprint, json(vectors.map(({ id, text, vector }) => ({ id, source: text, v: `[${vector.join(',')}]` })))],
-    );
+    await this.#write('vectors', (run, version) => run(
+      `INSERT INTO ${this.#s}.vectors (fingerprint, id, v, written)
+       SELECT $1, i.id, r.v::vector, $3::bigint FROM jsonb_to_recordset($2::jsonb) AS r(id text, source text, v text) JOIN ${this.#s}.items i ON i.id = r.id AND i.source = r.source
+       ON CONFLICT (fingerprint, id) DO UPDATE SET v = excluded.v, written = excluded.written`,
+      [fingerprint, json(vectors.map(({ id, text, vector }) => ({ id, source: text, v: `[${vector.join(',')}]` }))), version],
+    ));
   }
   async coverage(fingerprint: string): Promise<{ done: number; total: number }> {
     const [r] = await this.#db.run(
@@ -162,7 +196,7 @@ export class PostgresStore implements SearchStore {
     return new Map(rows.map((r) => [String(r['id']), JSON.parse(String(r['v'])) as number[]]));
   }
   async keepOnly(fingerprints: readonly string[]): Promise<void> {
-    await this.#db.run(`DELETE FROM ${this.#s}.vectors WHERE fingerprint <> ALL($1::text[])`, [fingerprints]);
+    await this.#write('vectors', (run) => run(`DELETE FROM ${this.#s}.vectors WHERE fingerprint <> ALL($1::text[])`, [fingerprints]));
   }
 
   /** Conditions, with their values added to the ones given. */
@@ -209,6 +243,8 @@ export class PostgresStore implements SearchStore {
     return r && String(r['value']);
   }
   async setState(key: string, value: string): Promise<void> {
-    await this.#db.run(`INSERT INTO ${this.#s}.state VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [key, clean(value)]);
+    const set = (run: Run) => run(`INSERT INTO ${this.#s}.state VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [key, clean(value)]);
+    const part = Object.hasOwn(WORKED_OUT, key) ? WORKED_OUT[key] : undefined;
+    await (part ? this.#write(part, set) : set(this.#db.run));
   }
 }

@@ -141,7 +141,7 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
 
 /** Changes that the short load test cannot notice, though the server is built from them. The start test still runs. */
 export const NOT_UNDER_LOAD: readonly (readonly [pattern: string, why: string])[] = [
-  ['packages/store-postgres/', 'the load test keeps its index in DuckDB'],
+  ['packages/store-postgres/', 'the load test keeps its index in DuckDB, except with several processes, for which this line does not count'],
   ['apps/server/src/manage.ts', 'only for installing, restoring and stopping by hand'],
   ['apps/server/src/task.ts', 'only for the startup task on Windows'],
   ['packages/ai/src/speech*', 'nobody speaks in the load test'],
@@ -167,7 +167,7 @@ export const SURVEY: readonly (readonly [pattern: string, why: string])[] = [
 
 /** Roughly how long each takes, in seconds, on the Mac it was written on, while that was busy with other things. */
 export const SECONDS = {
-  types: 1, lint: 1, tv: 2, start: 16, load: 51, build: 2,
+  types: 1, lint: 1, tv: 2, start: 16, load: 51, several: 85, severalLoad: 75, build: 2,
   part: { 'signed-in': 25, 'read-only': 20, endings: 45, channels: 25, updates: 22, remote: 22, voice: 25, 'screen-reader': 25 } as Record<string, number>,
   /** The slowest folders. Folders are tested side by side, so the longest one counts and not the sum. */
   tests: { 'packages/ai': 17, 'packages/store-postgres': 17, 'packages/store-duckdb': 15, 'apps/server': 16, 'apps/desktop': 13, 'apps/vega': 6, 'packages/core': 7 } as Record<string, number>,

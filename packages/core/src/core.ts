@@ -1,5 +1,5 @@
 import { AiError, BUILT_IN_MODELS, embedQuery, Gate, isBusy, refused, type AiProvider, type Asks, type Embedder, type Hearing, type Kind, type QueueStatus, type Resource } from '@jellymind/ai';
-import type { Filter, Hit, IndexItem, ItemType, SearchStore } from '@jellymind/store';
+import type { Filter, Hit, IndexItem, ItemType, Look, SearchStore } from '@jellymind/store';
 import type { Found, PlanAnswer, Reading, SearchAnswer, Why } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import { keyOf, matchGenres, withMatched, type Matched } from './genres.ts';
@@ -19,6 +19,8 @@ export interface CoreOptions {
   /** What every request to a model waits at. Without one Core makes its own, on this store. */
   gate?: Gate | undefined;
   wordsWeight?: number;
+  /** Another process may be filling the index. This one only answers, until `lead` is called. */
+  follows?: boolean | undefined;
   onStatus?: (status: IndexStatus) => void;
   /** Themes were found again or got better names. */
   onThemes?: () => void;
@@ -55,6 +57,10 @@ const RANK = 60;
 export type Visible = ReadonlySet<string> | undefined;
 const TITLES: ItemType[] = ['Movie', 'Series'];
 const BATCH = 8;
+/** Titles that another process changed are read this many at a time. */
+const PAGE = 1000;
+/** Which titles are sorted is one large value that changes with every title. Whoever only follows reads it this often at most. */
+const GENRES_MS = 15_000;
 const RETRY_MS = 30_000;
 /** The queues change with every request. Nobody needs to hear of each. */
 const REPORT_MS = 1000;
@@ -95,6 +101,13 @@ export class Core {
   #aside: AbortController | undefined;
   #quietUntil = 0;
   readonly #stop = new AbortController();
+  /** Whether this process fills the index. */
+  #leads: boolean;
+  /** Ends what is done for the index, when this process closes or another one takes over. */
+  #work = new AbortController();
+  /** What was read of each part, for one that follows. Undefined when all of it has to be read again. */
+  #seen: Look['versions'] | undefined;
+  #genresAt = 0;
 
   private constructor(o: CoreOptions) {
     this.#store = o.store;
@@ -105,16 +118,13 @@ export class Core {
     this.#wordsWeight = o.wordsWeight ?? WORDS_WEIGHT;
     this.#onStatus = o.onStatus;
     this.#onThemes = o.onThemes;
+    this.#leads = !o.follows;
   }
 
   static async open(options: CoreOptions): Promise<Core> {
     const core = new Core(options);
-    await core.#store.keepOnly(core.#embedders.map((e) => e.fingerprint));
-    core.#hashes = await core.#store.hashes();
-    core.#items = new Map((await core.#store.all()).map((i) => [i.id, i]));
-    core.#themes = JSON.parse((await core.#store.getState('themes')) ?? 'null') as ThemeState | null ?? undefined;
-    core.#matched = new Map(Object.entries(JSON.parse((await core.#store.getState('genres')) ?? '{}') as Record<string, Matched>));
-    for (const e of core.#embedders) core.#done.set(e.fingerprint, (await core.#store.coverage(e.fingerprint)).done);
+    if (core.#leads) await core.#store.keepOnly(core.#embedders.map((e) => e.fingerprint));
+    if (!options.follows) await core.#load();
     core.#gate.onChange = () => {
       if (!core.#stop.signal.aborted) core.#reporting ??= setTimeout(() => {
         core.#reporting = undefined;
@@ -124,15 +134,115 @@ export class Core {
     core.#gate.know([...(core.llm ? [placeOf(core.llm)] : []), ...core.#embedders.map(placeOf), ...(core.#recogniser?.resources ?? [])]);
     return core;
   }
+  /** Everything there is in the index. What was known before counts until all of it is read. */
+  async #load(): Promise<void> {
+    const store = this.#store;
+    const hashes = await store.hashes();
+    const items = new Map((await store.all()).map((i) => [i.id, i]));
+    const [themes, matched] = [await this.#keptThemes(), await this.#keptGenres()];
+    for (const e of this.#embedders) this.#done.set(e.fingerprint, (await store.coverage(e.fingerprint)).done);
+    [this.#hashes, this.#items, this.#themes, this.#matched] = [hashes, items, themes, matched];
+    this.#names = this.#people = this.#genres = this.#vectors = undefined;
+  }
+  async #keptThemes(): Promise<ThemeState | undefined> {
+    return (JSON.parse((await this.#store.getState('themes')) ?? 'null') as ThemeState | null) ?? undefined;
+  }
+  async #keptGenres(): Promise<Map<string, Matched>> {
+    return new Map(Object.entries(JSON.parse((await this.#store.getState('genres')) ?? '{}') as Record<string, Matched>));
+  }
+
+  // ---- Several processes on one index ----
+
+  /** From here on this process fills the index. What the one before it left is read first. */
+  async lead(): Promise<void> {
+    await this.#load();
+    await this.#store.keepOnly(this.#embedders.map((e) => e.fingerprint));
+    // The vectors were counted before some were dropped.
+    for (const e of this.#embedders) this.#done.set(e.fingerprint, (await this.#store.coverage(e.fingerprint)).done);
+    this.#work = new AbortController();
+    this.#leads = true;
+  }
+  /** Another process does it now, or will. Resolves once nothing of this one is under way any more. */
+  async follow(): Promise<void> {
+    this.#leads = false;
+    this.#work.abort();
+    await this.#idle();
+    // Something may have been noted here that the index then refused.
+    this.#seen = undefined;
+  }
+  /** For one that follows: reads what changed since the last time. Answers whether titles did. */
+  async catchUp({ versions }: Look): Promise<boolean> {
+    const { shared } = this.#store;
+    if (this.#leads || !shared) return false;
+    const { signal } = this.#stop;
+    const seen = this.#seen;
+    // The numbers were read before what they stand for. So something may be read twice, and nothing is missed.
+    if (!seen) {
+      await this.#load();
+      this.#genresAt = performance.now();
+      this.#seen = versions;
+      this.#report();
+      return true;
+    }
+    const now = { ...seen };
+    // With several numbers a part that fails is read again, and those before it are not.
+    const done = (part: keyof typeof now) => {
+      now[part] = versions[part];
+      this.#seen = { ...now };
+    };
+    const titles = seen.items !== versions.items;
+    if (titles) {
+      const hashes = await this.#store.hashes();
+      const changed = [...hashes].flatMap(([id, hash]) => (this.#hashes.get(id) === hash ? [] : [id]));
+      const read = [];
+      for (let i = 0; i < changed.length && !signal.aborted; i += PAGE) read.push(...(await shared.items(changed.slice(i, i + PAGE))));
+      const gone = [...this.#items.keys()].filter((id) => !hashes.has(id));
+      const vectors = await this.#vectors?.map.catch(() => undefined);
+      for (const id of gone) for (const map of [this.#items, this.#hashes, this.#matched, vectors]) map?.delete(id);
+      for (const { item, hash } of read) {
+        this.#items.set(item.id, item);
+        this.#hashes.set(item.id, hash);
+      }
+      this.#names = this.#people = this.#genres = undefined;
+      done('items');
+    }
+    if (titles || seen.vectors !== versions.vectors) {
+      for (const e of this.#embedders) this.#done.set(e.fingerprint, (await this.#store.coverage(e.fingerprint)).done);
+      const kept = this.#vectors;
+      if (kept && seen.vectors !== versions.vectors) await this.#learned(kept.key, await shared.vectorsSince(kept.key, TITLES, seen.vectors));
+      done('vectors');
+    }
+    if (seen.themes !== versions.themes) {
+      this.#themes = await this.#keptThemes();
+      done('themes');
+      this.#onThemes?.();
+    }
+    if (seen.genres !== versions.genres && performance.now() - this.#genresAt > GENRES_MS) {
+      this.#genresAt = performance.now();
+      this.#matched = await this.#keptGenres();
+      done('genres');
+    }
+    this.#report();
+    return titles;
+  }
+  async #idle(): Promise<void> {
+    await Promise.allSettled([...this.#working.values(), this.#grouping, this.#naming, this.#sorting]);
+  }
+  /** Themes are found when somebody opens Home. Where viewers are answered by other processes, nobody ever does that here. */
+  #groupForOthers(): void {
+    if (this.#store.shared && this.#leads) void this.themes().catch(() => {});
+  }
+
   /** Before closing: questions still waiting for their turn go on without the language model, so that nobody is cut off. */
   hurry(): void {
     this.#gate.hurry();
   }
   async close(): Promise<void> {
     this.#stop.abort();
+    this.#work.abort();
     clearTimeout(this.#reporting);
     await this.#gate.close();
-    await Promise.allSettled([...this.#working.values(), this.#grouping, this.#naming, this.#sorting]);
+    await this.#idle();
     await this.#store.close();
   }
 
@@ -166,7 +276,9 @@ export class Core {
       ...(this.llm ? { sorted: { done: titles.filter((i) => this.#isSorted(i)).length, total: titles.length } } : {}),
       items: this.#items.size, llm: this.llm !== undefined, hears: this.#recogniser !== undefined, usable: this.#ready().length > 0,
       embedders: this.#embedders.map((e) => ({
-        name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0, working: this.#working.has(e.fingerprint),
+        name: e.fingerprint, done: this.#done.get(e.fingerprint) ?? 0,
+        // Another process does it, so all that is known here is whether something is left.
+        working: this.#leads ? this.#working.has(e.fingerprint) : (this.#done.get(e.fingerprint) ?? 0) < this.#items.size,
       })),
       queues: this.#gate.status(),
     };
@@ -205,6 +317,7 @@ export class Core {
     this.#vectors = undefined;
     this.#report();
     this.#embedAll();
+    this.#groupForOthers();
     this.#sorting ??= this.#sort().catch(() => {}).finally(() => (this.#sorting = undefined));
   }
 
@@ -220,7 +333,7 @@ export class Core {
     }
   }
   async #embed(e: Embedder): Promise<void> {
-    const { signal } = this.#stop;
+    const { signal } = this.#work;
     const model = this.#embedderFor(e, 'documents');
     while (!signal.aborted) {
       const todo = await this.#store.missing(e.fingerprint, BATCH);
@@ -229,7 +342,7 @@ export class Core {
       this.#report();
       // Before anyone opens Home, since it can take a while.
       if (!this.#themes && this.#ready()[0] === e) void this.titleVectors().then((v) => v && this.#regroup(v.fingerprint, v.map), () => {});
-      if (!todo.length) return;
+      if (!todo.length) return this.#groupForOthers();
       try {
         const texts = todo.map((t) => t.text);
         const vectors: number[][] = [];
@@ -267,7 +380,7 @@ export class Core {
     return this.#matched.get(i.id)?.key === keyOf(i);
   }
   #wait(ms: number): Promise<void> {
-    const { signal } = this.#stop;
+    const { signal } = this.#work;
     return new Promise((done) => {
       if (signal.aborted) return done();
       const end = () => {
@@ -281,7 +394,7 @@ export class Core {
   }
   /** Asks the language model about each title once, one at a time, and picks up where it stopped. */
   async #sort(): Promise<void> {
-    const { signal } = this.#stop;
+    const { signal } = this.#work;
     const skip = new Set<string>();
     const failed = new Set<string>();
     let unfinished = 0;
@@ -345,7 +458,11 @@ export class Core {
   async titleVectors(): Promise<{ fingerprint: string; map: Map<string, number[]> } | undefined> {
     const e = this.#ready()[0];
     if (!e) return undefined;
-    if (this.#vectors?.key !== e.fingerprint) this.#vectors = { key: e.fingerprint, map: this.#store.vectors(e.fingerprint, TITLES) };
+    if (this.#vectors?.key !== e.fingerprint) {
+      const read = (this.#vectors = { key: e.fingerprint, map: this.#store.vectors(e.fingerprint, TITLES) });
+      // One failure must not be the answer from then on.
+      read.map.catch(() => this.#vectors === read && (this.#vectors = undefined));
+    }
     return { fingerprint: e.fingerprint, map: await this.#vectors.map };
   }
 
@@ -363,7 +480,7 @@ export class Core {
     const known = new Set(old?.themes.flatMap((t) => t.items));
     const gone = [...known].filter((id) => !map.has(id)).length;
     const change = old ? Math.abs(map.size - old.titles) + gone : Infinity;
-    if (!old || old.fingerprint !== fingerprint || change > Math.max(1, map.size * 0.05)) {
+    if (this.#leads && (!old || old.fingerprint !== fingerprint || change > Math.max(1, map.size * 0.05))) {
       const grouped = this.#regroup(fingerprint, map);
       let timer: NodeJS.Timeout | undefined;
       // Counted from its start, so that Home does not take this long again and again.
@@ -371,7 +488,7 @@ export class Core {
       await Promise.race([grouped, new Promise((r) => (timer = setTimeout(r, Math.max(0, left))))]);
       clearTimeout(timer);
     }
-    if (!this.#grouping) this.#naming ??= this.#nameThemes().catch(() => {}).finally(() => (this.#naming = undefined));
+    if (this.#leads && !this.#grouping) this.#naming ??= this.#nameThemes().catch(() => {}).finally(() => (this.#naming = undefined));
     return (this.#themes?.themes ?? []).map((t) => ({ ...t, items: t.items.filter((id) => this.#items.has(id)) }));
   }
   #regroup(fingerprint: string, map: ReadonlyMap<string, number[]>): Promise<void> {
@@ -380,8 +497,11 @@ export class Core {
   async #group(fingerprint: string, map: ReadonlyMap<string, number[]>): Promise<void> {
     this.#groupingFrom = performance.now();
     const old = this.#themes;
+    const { signal } = this.#work;
+    signal.throwIfAborted();
     // As they are now, since the library may change meanwhile.
-    const themes = await between(findThemes(new Map(this.#items), new Map(map), old?.themes), this.#stop.signal);
+    const themes = await between(findThemes(new Map(this.#items), new Map(map), old?.themes), signal);
+    signal.throwIfAborted();
     this.#themes = { fingerprint, titles: map.size, themes };
     await this.#store.setState('themes', JSON.stringify(this.#themes));
     // Whoever asked meanwhile got the earlier ones, or none.
@@ -399,7 +519,7 @@ export class Core {
       const taken = state.themes.filter((t) => t.written).map((t) => t.name);
       let named: Theme | undefined;
       try {
-        named = await nameTheme(theme, this.#items, llm, taken, this.#stop.signal);
+        named = await nameTheme(theme, this.#items, llm, taken, this.#work.signal);
       } catch {
         // Too busy, so this one and the rest are asked about another time.
         this.#tried.delete(theme.id);

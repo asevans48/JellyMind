@@ -18,7 +18,7 @@ const THINKING_MS = 1500;
 
 beforeAll(async () => {
   mock = await new MockJellyfin().start();
-  ai = await new StandIn({ takes: 8, ms: THINKING_MS, reply: (body) => (body.includes('"name":"query_plan"') ? { ...EMPTY_PLAN, semanticQuery: 'thought about' } : { fits: [] }) }).start();
+  ai = await new StandIn({ takes: 8, ms: 5, reply: (body) => (body.includes('"name":"query_plan"') ? { ...EMPTY_PLAN, semanticQuery: 'thought about' } : { fits: [] }) }).start();
   const store = await PostgresStore.open({ db: await pglite() });
   server = await run({
     config: loadConfig({
@@ -36,7 +36,10 @@ beforeAll(async () => {
     });
     tokens.push(((await r.json()) as { AccessToken: string }).AccessToken);
   }
-});
+  // Genres and names for the themes are asked for by themselves on Postgres, and would be counted among the questions.
+  await vi.waitFor(() => expect(server.core.status().queues?.find((q) => q.job === 'llm')).toMatchObject({ running: 0, waiting: 0 }), { timeout: 20_000, interval: 50 });
+  ai.options.ms = THINKING_MS;
+}, 30_000);
 afterAll(async () => {
   await mock.stop();
   ai.stop();

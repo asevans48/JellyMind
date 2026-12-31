@@ -68,8 +68,9 @@ it('does not repeat the address when the server cannot be reached', async () => 
 it('sends the writes of one viewer one after another, as they were asked for, while others do not wait', async () => {
   // A pool hands each statement to whichever connection is free. Here the first asked for is the slowest to arrive.
   const arrived: string[] = [];
-  let [under, most, calls] = [0, 0, 0];
-  const run = async (_sql: string, values: unknown[] = []) => {
+  let [under, most, calls, numbers] = [0, 0, 0, 0];
+  const run = async (sql: string, values: unknown[] = []) => {
+    if (sql.includes('nextval')) return [{ number: String(++numbers) }];
     const wait = 40 - 10 * calls++;
     if (values[1] === 'ada') most = Math.max(most, ++under);
     await new Promise((done) => setTimeout(done, Math.max(wait, 0)));
@@ -87,7 +88,7 @@ it('sends the writes of one viewer one after another, as they were asked for, wh
   // Ben's was asked for second and is there before Ada's first has finished.
   expect(arrived[0]).toMatch(/^ben/);
   // One that fails does not hold up the next.
-  const failing = new PostgresViewers({ run: async (_sql, values = []) => (String(values[2]).includes('"value":1') ? Promise.reject(new Error('no')) : []), transaction: (work) => work(run), close: async () => {} }, 'jellymind');
+  const failing = new PostgresViewers({ run: async (sql, values = []) => sql.includes('nextval') ? [{ number: '1' }] : (String(values[2]).includes('"value":1') ? Promise.reject(new Error('no')) : []), transaction: (work) => work(run), close: async () => {} }, 'jellymind');
   const both = await Promise.allSettled([failing.put(ada, [{ kind: 'rating', id: 'a', value: 1 }]), failing.put(ada, [{ kind: 'rating', id: 'a', value: 2 }])]);
   expect(both.map((b) => b.status)).toEqual(['rejected', 'fulfilled']);
 });

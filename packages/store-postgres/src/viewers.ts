@@ -1,5 +1,5 @@
 import type { ChannelRow, ViewerRow, ViewerStore, Who } from '@jellymind/store';
-import { json, type Database, type Run } from './index.ts';
+import { addColumn, json, type Database, type Run } from './index.ts';
 
 /** Added to a database that an earlier version made, without touching what is in it. */
 export async function createViewerTables(run: Run, schema: string): Promise<void> {
@@ -8,6 +8,9 @@ export async function createViewerTables(run: Run, schema: string): Promise<void
     source text, viewer text, kind text, id text, value jsonb, changed timestamptz NOT NULL, PRIMARY KEY (source, viewer, kind, id))`);
   await run(`CREATE TABLE IF NOT EXISTS ${schema}.channels (
     source text, id text, viewer text NOT NULL, shared boolean NOT NULL, deleted boolean NOT NULL, value jsonb NOT NULL, changed timestamptz NOT NULL, PRIMARY KEY (source, id))`);
+  // Which write a row is from. The database hands the numbers out, so they count for every process alike.
+  await run(`CREATE SEQUENCE IF NOT EXISTS ${schema}.writes`);
+  for (const table of ['viewer_rows', 'channels']) await addColumn(run, schema, table, 'written', 'bigint NOT NULL DEFAULT 0');
 }
 
 const channelOf = (r: Record<string, unknown>): ChannelRow => ({
@@ -19,18 +22,20 @@ export class PostgresViewers implements ViewerStore {
   readonly #db: Database;
   readonly #rows: string;
   readonly #channels: string;
+  readonly #numbers: string;
   /** The last write asked for, for each viewer and each channel that has one under way. */
   readonly #turns = new Map<string, Promise<unknown>>();
   constructor(db: Database, schema: string) {
     this.#db = db;
     this.#rows = `${schema}.viewer_rows`;
     this.#channels = `${schema}.channels`;
+    this.#numbers = `${schema}.writes`;
   }
 
   /**
    * Writes for one viewer, or to one channel, go one after another in the order they were asked for. Each takes whichever
    * connection is free, so without this the second of two could arrive first, and the older value would stay. Others do
-   * not wait. This holds within one process.
+   * not wait.
    */
   #inTurn<T>(key: string, write: () => Promise<T>): Promise<T> {
     const done = (this.#turns.get(key) ?? Promise.resolve()).then(write, write);
@@ -38,6 +43,16 @@ export class PostgresViewers implements ViewerStore {
     this.#turns.set(key, turn);
     void turn.then(() => this.#turns.get(key) === turn && this.#turns.delete(key));
     return done;
+  }
+  /**
+   * The same between processes. Each write first gets a number from the database, and never goes over a row with a higher one.
+   * So one that was asked for earlier and held up on its way does not undo a later one that another process has done.
+   */
+  #numbered<T>(key: string, write: (number: string) => Promise<T>): Promise<T> {
+    // Before its turn, or whatever it waits for here would make it look later than it is.
+    const number = this.#inTurn(`number ${key}`, () => this.#db.run(`SELECT nextval('${this.#numbers}') AS number`));
+    number.catch(() => {});
+    return this.#inTurn(key, async () => write(String((await number)[0]?.['number'])));
   }
   #viewer = ({ source, viewer }: Who) => JSON.stringify(['viewer', source, viewer]);
 
@@ -54,20 +69,24 @@ export class PostgresViewers implements ViewerStore {
     // One statement may change a row only once, so of two for the same thing the last counts.
     const unique = [...new Map(rows.map(({ kind, id, value }) => [JSON.stringify([kind, id]), { kind, id, value }])).values()];
     // In one order, so that two devices of a viewer never wait for each other.
-    await this.#inTurn(this.#viewer(who), () => this.#db.run(
-      `INSERT INTO ${this.#rows} SELECT $1, $2, kind, id, value, clock_timestamp() FROM jsonb_to_recordset($3::jsonb) AS r(kind text, id text, value jsonb) ORDER BY kind, id
-       ON CONFLICT (source, viewer, kind, id) ${then}`, [who.source, who.viewer, json(unique)]));
+    await this.#numbered(this.#viewer(who), (number) => this.#db.run(
+      `INSERT INTO ${this.#rows} AS r (source, viewer, kind, id, value, changed, written) SELECT $1, $2, kind, id, value, clock_timestamp(), $4::bigint FROM jsonb_to_recordset($3::jsonb) AS n(kind text, id text, value jsonb) ORDER BY kind, id
+       ON CONFLICT (source, viewer, kind, id) ${then}`, [who.source, who.viewer, json(unique), number]));
   }
   put(who: Who, rows: readonly ViewerRow[]): Promise<void> {
-    return this.#insert(who, rows, 'DO UPDATE SET value = excluded.value, changed = excluded.changed');
+    return this.#insert(who, rows, 'DO UPDATE SET value = excluded.value, changed = excluded.changed, written = excluded.written WHERE r.written < excluded.written');
   }
   add(who: Who, rows: readonly ViewerRow[]): Promise<void> {
     return this.#insert(who, rows, 'DO NOTHING');
   }
   async remove(who: Who, kind: string, ids?: readonly string[]): Promise<void> {
-    await this.#inTurn(this.#viewer(who), () => this.#db.run(
-      `UPDATE ${this.#rows} SET value = NULL, changed = clock_timestamp() WHERE source = $1 AND viewer = $2 AND kind = $3 AND value IS NOT NULL${ids ? ' AND id = ANY($4::text[])' : ''}`,
-      [who.source, who.viewer, kind, ...(ids ? [ids] : [])]));
+    // Locked in the order in which `put` does, or the two could wait for each other. A row that is deleted already gets the
+    // number too, so that a write from before this one does not bring it back.
+    await this.#numbered(this.#viewer(who), (number) => this.#db.run(
+      `WITH these AS MATERIALIZED (SELECT id FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND kind = $3 AND written < $4::bigint${ids ? ' AND id = ANY($5::text[])' : ''} ORDER BY id FOR UPDATE)
+       UPDATE ${this.#rows} r SET value = NULL, changed = CASE WHEN r.value IS NULL THEN r.changed ELSE clock_timestamp() END, written = $4::bigint
+       FROM these WHERE r.source = $1 AND r.viewer = $2 AND r.kind = $3 AND r.id = these.id`,
+      [who.source, who.viewer, kind, number, ...(ids ? [ids] : [])]));
   }
 
   async channels({ source, viewer }: Who): Promise<ChannelRow[]> {
@@ -77,14 +96,15 @@ export class PostgresViewers implements ViewerStore {
     return (await this.#db.run(`SELECT * FROM ${this.#channels} WHERE source = $1 AND id = $2`, [source, id])).map(channelOf)[0];
   }
   #insertChannel(source: string, r: ChannelRow, then: string) {
-    return this.#inTurn(JSON.stringify(['channel', source, r.id]), () => this.#db.run(
-      `INSERT INTO ${this.#channels} AS c VALUES ($1, $2, $3, $4, $5, $6::jsonb, clock_timestamp()) ON CONFLICT (source, id) ${then} RETURNING id`,
-      [source, r.id, r.viewer, r.shared, r.deleted, json(r.value)]));
+    return this.#numbered(JSON.stringify(['channel', source, r.id]), (number) => this.#db.run(
+      `INSERT INTO ${this.#channels} AS c (source, id, viewer, shared, deleted, value, changed, written) VALUES ($1, $2, $3, $4, $5, $6::jsonb, clock_timestamp(), $7::bigint) ON CONFLICT (source, id) ${then} RETURNING id`,
+      [source, r.id, r.viewer, r.shared, r.deleted, json(r.value), number]));
   }
   async putChannel(source: string, row: ChannelRow): Promise<boolean> {
-    const kept = await this.#insertChannel(source, row, `DO UPDATE SET shared = excluded.shared, deleted = excluded.deleted, value = excluded.value, changed = excluded.changed
-      WHERE c.viewer = excluded.viewer`);
-    return kept.length > 0;
+    const kept = await this.#insertChannel(source, row, `DO UPDATE SET shared = excluded.shared, deleted = excluded.deleted, value = excluded.value, changed = excluded.changed, written = excluded.written
+      WHERE c.viewer = excluded.viewer AND c.written < excluded.written`);
+    // Not kept either when a later write was faster. That is no reason to refuse this one.
+    return kept.length > 0 || (await this.channel(source, row.id))?.viewer === row.viewer;
   }
   async addChannel(source: string, row: ChannelRow): Promise<void> {
     await this.#insertChannel(source, row, 'DO NOTHING');

@@ -68,6 +68,8 @@ export class ServerProcess {
   readonly exit: Promise<number | null>;
   readonly lines: { at: number; text: string }[] = [];
   peak = 0;
+  /** At the last look. */
+  memory = 0;
   processor: number | undefined;
   readonly #sampling: NodeJS.Timeout;
 
@@ -89,6 +91,7 @@ export class ServerProcess {
   async sample(): Promise<void> {
     const now = this.child.pid === undefined ? undefined : await measured(this.child.pid);
     if (!now?.memory) return;
+    this.memory = now.memory;
     this.peak = Math.max(this.peak, now.memory);
     this.processor = now.processor;
   }
@@ -104,6 +107,9 @@ export class ServerProcess {
     if (process.platform === 'win32') await stopServer(this.#folder);
     else this.child.kill('SIGTERM');
     return this.exit;
+  }
+  kill(): void {
+    this.child.kill('SIGKILL');
   }
   /** Whatever happened. */
   async end(): Promise<void> {
