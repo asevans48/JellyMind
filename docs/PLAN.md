@@ -1465,6 +1465,35 @@ Not verified: the new buttons by VoiceView (they have spoken names, and are not 
 part), and all of it on a real stick. Still not on the television: the rule editor, and narrowing lists
 by text.
 
+### Fire TV: a web browser inside the app, tried
+
+The owner asked on 2026-12-31 whether the Fire TV app could hold a browser, to watch YouTube and other
+sites without changing apps. Tried the same day in a throwaway branch (`worktree-agent-ae2ff709dff200fca`,
+commit 8384079, not merged), on the virtual device only. Pictures in `out/web-spike/`.
+
+- *It can be put in.* Amazon's `@amazon-devices/webview` 4.0.5 (Chrome 144) builds, installs and shows
+  pages inside JellyMind. The D-pad moves between links, Fire TV's keyboard types into a page, and Back
+  goes back in the page and then to the app, if the app calls it. Cookies survive a restart.
+- *YouTube* is not refused. It shows the phone layout stretched over the television, without a visible
+  focus mark; search works. `youtube.com/tv` is not given to this browser.
+- *Video is the open question.* On the virtual device every H.264 and VP9 video larger than a thumbnail
+  stops after 3 to 5 frames, on YouTube and on plain test clips alike, while JellyMind's own player plays
+  the same kind of file there. So it is the web view's decoder on the virtual device, and only a real
+  stick can say whether YouTube is watchable.
+- *A page can take the app down.* After one stalled video the app's picture froze until it was started
+  again (seen once), and a page that draws a video onto a canvas closed the app, twice out of two.
+- *What is missing* and would be ours: an address and search entry, site tiles and bookmarks, a bar
+  with back and reload, a script in each page for a focus mark, for "Go" to send a form and for larger
+  text, a pointer moved by the D-pad, media keys for the page's video, forgetting sign-ins (cookies are
+  shared by everyone on that television), parental limits. About 2 to 3 days. No popups, uploads or
+  downloads; some sign-ins use popups.
+- *Not tried:* any sign-in, any paid service, protected video (the docs name Widevine and PlayReady,
+  the virtual device has software Widevine only), the screen reader in pages, memory on a stick (the
+  app went from about 107 MB to over 200, with another 160 for the page).
+
+Next, when the owner has the stick in hand: install that branch's build, open Web, youtube.com, play one
+video. If it plays, a small version is worth building; if it stalls as here, the idea is dropped.
+
 ### 6.1 Phase 0 results
 
 | Item | Result |
