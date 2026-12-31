@@ -3,7 +3,7 @@ import { z } from 'zod';
 /** The most a JellyMind server keeps. Each limit has a sentence for whoever goes past it. */
 export const MOST = {
   /** Rows sent at once. */
-  rows: 5000, listTitles: 10_000, listName: 200, channelTitles: 2000, channelName: 100,
+  rows: 5000, listTitles: 10_000, listName: 200, channelTitles: 2000, channelName: 100, genres: 100, genreName: 200,
   /** For one viewer. */
   channels: 200, lists: 500, later: 2000, places: 1000, titles: 100_000,
 } as const;
@@ -11,6 +11,7 @@ const n = (x: number) => x.toLocaleString('en');
 
 const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
 export const ChannelIdSchema = z.union([Id, z.literal('now'), z.string().regex(/^like:[0-9a-f-]{32,36}$/i)]);
+const Genres = z.array(z.string().min(1).max(MOST.genreName)).max(MOST.genres);
 const At = z.iso.datetime().optional();
 
 const Place = z.object({
@@ -21,6 +22,8 @@ export const MineRowSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('rating'), id: Id, value: z.object({ stars: z.int().min(1).max(5) }) }),
   /** Not interested. */
   z.object({ kind: z.literal('hidden'), id: Id, value: z.object({}) }),
+  /** Genres the viewer put on a title and took off it. */
+  z.object({ kind: z.literal('genres'), id: Id, value: z.object({ added: Genres, removed: Genres }) }),
   /** The Watch later queue goes by `rank`, the lowest first. */
   z.object({ kind: z.literal('later'), id: Id, value: z.object({ rank: z.number(), again: z.array(Id).max(MOST.listTitles).optional() }) }),
   /** In read-only mode, what Jellyfin would otherwise be told. */
@@ -40,7 +43,7 @@ export const MineRowSchema = z.discriminatedUnion('kind', [
 export type MineRow = z.infer<typeof MineRowSchema>;
 export type MineKind = MineRow['kind'];
 export type MineValue<K extends MineKind> = Extract<MineRow, { kind: K }>['value'];
-const Kind = z.enum(['rating', 'hidden', 'later', 'watched', 'saved', 'list', 'made', 'place']);
+const Kind = z.enum(['rating', 'hidden', 'genres', 'later', 'watched', 'saved', 'list', 'made', 'place']);
 
 const Among = <T extends z.ZodType>(value: T) => z.array(value.nullable()).max(100).optional();
 /** What a channel is. `Runtime` differs, since JSON has no Infinity. */

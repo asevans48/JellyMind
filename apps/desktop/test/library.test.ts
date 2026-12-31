@@ -239,6 +239,54 @@ describe('titles under more than one genre', () => {
   });
 });
 
+describe('genres the viewer changed', () => {
+  const sun = async (lib: LibraryService) => (await lib.view()).titles.find((t) => t.title === 'Second Sun');
+  const second = id('Second Sun');
+  it('wins over the server, tags and the index, now and later', async () => {
+    const lib = await service(true);
+    await lib.setGenre(second, 'Western', false);
+    await lib.setGenre(second, 'Adventure', false);
+    await lib.setGenre(second, 'Comedy', true);
+    const change = { added: ['Comedy'], removed: ['Western', 'Adventure'] };
+    expect(await sun(lib)).toMatchObject({ genres: ['Sci-fi', 'Comedy'], byHand: change });
+    lib.setMatched({ [second]: ['Western', 'Drama', 'Adventure'] });
+    expect(await sun(lib)).toMatchObject({ genres: ['Sci-fi', 'Drama', 'Comedy'], matched: ['Drama'], byHand: change });
+    lib.setMatched({});
+    await lib.load();
+    expect(await sun(lib)).toMatchObject({ genres: ['Sci-fi', 'Comedy'], byHand: change });
+    // Jellyfin hears nothing of it.
+    expect(mock.writes).toEqual([]);
+  });
+  it('is put back step by step, for one title or for all', async () => {
+    const lib = await service(true);
+    const before = (await sun(lib))?.genres;
+    await lib.setGenre(second, 'Western', false);
+    await lib.setGenre(second, 'Western', true);
+    expect((await sun(lib))?.genres).toEqual(before);
+    expect((await sun(lib))?.byHand).toBeUndefined();
+    await lib.setGenre(second, 'Comedy', true);
+    await lib.setGenre(id('Low Tide'), 'Comedy', true);
+    await lib.setGenres(second, undefined);
+    expect((await sun(lib))?.genres).toEqual(before);
+    await lib.clearGenres();
+    expect((await lib.view()).titles.some((t) => t.byHand)).toBe(false);
+  });
+  it('takes only a genre that the library has', async () => {
+    const lib = await service(true);
+    await expect(lib.setGenre(second, 'Polka', true)).rejects.toThrow('Your library has no genre “Polka”');
+    expect((await sun(lib))?.byHand).toBeUndefined();
+  });
+  it('sends nothing to a server that may be written to either, and leaves the index alone', async () => {
+    const lib = await service(false);
+    await lib.setGenre(second, 'Comedy', true);
+    await lib.setGenre(second, 'Western', false);
+    const items = [];
+    for await (const page of indexItems(lib)) items.push(...page);
+    expect(items.find((i) => i.title === 'Second Sun')).toMatchObject({ genres: ['Sci-fi', 'Adventure', 'Western'] });
+    expect(mock.writes).toEqual([]);
+  });
+});
+
 describe('what goes into the index', () => {
   it('is every movie, series and episode, with nothing about the viewer', async () => {
     const lib = await service(true);

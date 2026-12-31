@@ -3,7 +3,7 @@ import { START, type Channel, type OverlayEntry, type Place } from '@jellymind/a
 import { LONGEST, PLACES, swapped } from './channel-store.ts';
 import type { Ask } from './ask.ts';
 import type { KeptFile } from './kept-file.ts';
-import type { Channels, Lists, Marks, Queue, Ratings, ViewerData } from './viewer-data.ts';
+import type { Channels, Genres, Lists, Marks, Queue, Ratings, ViewerData } from './viewer-data.ts';
 
 /** What the server was last known to have, for when it cannot be reached. */
 export interface Copy extends Mine {
@@ -40,6 +40,7 @@ export function rowsOf(local: ViewerData, now = Date.now()): { rows: MineRow[]; 
     ...local.marks.all().flatMap(([id, e]) => marked(id, e, e.at)),
     ...local.hidden.all().flatMap(([id, e]): MineRow[] => (e.hidden ? [{ kind: 'hidden', id, value: {} }] : [])),
     ...local.ratings.all().map(([id, stars]): MineRow => ({ kind: 'rating', id, value: { stars } })),
+    ...local.genres.all().map(([id, value]): MineRow => ({ kind: 'genres', id, value })),
     // Behind what is in the queue there already, in the order it has here.
     ...queue.map(({ id, again }, i): MineRow => ({ kind: 'later', id, value: { rank: now - queue.length + i, ...(again ? { again } : {}) } })),
     ...local.lists.all().map(({ id, kind, title, items }): MineRow => ({ kind: 'list', id, value: { kind, title: title.slice(0, MOST.listName), items } })),
@@ -125,6 +126,14 @@ export class ServerData implements ViewerData {
     const rows = [...this.#rows].flatMap(([kind, of]) => [...of].map(([id, value]) => ({ kind, id, value }) as MineRow));
     this.#o.file.write({ version: this.#version, rows, channels: this.#channels, merged: this.#merged });
   }
+  /**
+   * After a change of its own, this is not what the version stands for any more. Without this, a change that another
+   * device takes back again would never be heard of: the server then has exactly that version.
+   */
+  #changed(): void {
+    this.#version = '';
+    this.#save();
+  }
 
   #next<T>(work: () => Promise<T>): Promise<T> {
     const run = this.#turn.then(work);
@@ -188,7 +197,7 @@ export class ServerData implements ViewerData {
       for (const part of inParts(rows, MOST.rows)) {
         for (const r of await this.#o.ask<MineRow[]>('POST', 'mine/put', { rows: part })) this.#set(r);
       }
-      this.#save();
+      this.#changed();
     });
   }
   /** All of a kind, unless told which. */
@@ -200,7 +209,7 @@ export class ServerData implements ViewerData {
         if (part) for (const id of part) this.#rows.get(kind)?.delete(id);
         else this.#rows.delete(kind);
       }
-      this.#save();
+      this.#changed();
     });
   }
 
@@ -238,6 +247,12 @@ export class ServerData implements ViewerData {
     get: (id) => this.#of('rating').get(id)?.stars,
     all: () => [...this.#of('rating')].map(([id, { stars }]) => [id, stars]),
     set: (id, stars) => (stars === undefined ? this.#remove('rating', [id]) : this.#put([{ kind: 'rating', id, value: { stars } }])),
+  };
+  readonly genres: Genres = {
+    get: (id) => this.#of('genres').get(id),
+    all: () => [...this.#of('genres')],
+    set: (id, value) => (value ? this.#put([{ kind: 'genres', id, value }]) : this.#remove('genres', [id])),
+    clear: () => this.#remove('genres'),
   };
   readonly lists: Lists = ((mine: ServerData): Lists => ({
     all: () => [...mine.#of('list')].map(([id, l]) => ({ id, ...l })).toSorted((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }) || a.id.localeCompare(b.id)),
@@ -282,14 +297,14 @@ export class ServerData implements ViewerData {
       await this.#ready();
       const kept = await this.#o.ask<ServerChannel>('POST', 'channels/save', { channel: swapped(draft as Channel, Infinity, LONGEST), ...(shared === undefined ? {} : { shared }) });
       this.#channels = [...this.#channels.filter((c) => c.channel.id !== kept.channel.id), kept];
-      this.#save();
+      this.#changed();
       return kept.channel.id;
     }),
     delete: (id) => this.#next(async () => {
       await this.#ready();
       await this.#o.ask('POST', 'channels/remove', { id });
       this.#channels = this.#channels.filter((c) => c.channel.id !== id);
-      this.#save();
+      this.#changed();
     }),
     place: (id) => {
       const kept = this.#of('place').get(id) ?? START;

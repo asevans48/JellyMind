@@ -1,3 +1,5 @@
+import type { GenreChange } from './genres.ts';
+
 /** What the user interface knows about a title. Built by the app from Jellyfin item data. */
 export interface Card {
   id: string;
@@ -12,6 +14,8 @@ export interface Card {
   genres: string[];
   /** Those of `genres` that JellyMind added and the server does not list. */
   matched?: string[];
+  /** What the viewer changed about `genres`, which has it already. */
+  byHand?: GenreChange;
   overview: string;
   /** ISO dates. */
   added?: string;

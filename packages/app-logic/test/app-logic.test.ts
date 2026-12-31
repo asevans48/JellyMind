@@ -1,7 +1,7 @@
 import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  chipsOf, cleanGenres, clock, genresInTags, CueReader, differs, facetsOf, filterCards, finishRow, historyOf, homeRows, letterOf, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
+  addedBy, chipsOf, cleanGenres, clock, genresInTags, genresOf, withGenre, CueReader, differs, facetsOf, filterCards, finishRow, historyOf, homeRows, letterOf, Listening, queueFrom, readControl, runtime, search, settle, tasteOf, withOverlay,
   type Card, type Library,
 } from '../src/index.ts';
 
@@ -16,6 +16,26 @@ it('reads genres from tags, but only where the tag says so', () => {
   expect(genresInTags(['Space Western', 'desert'], ['Adventure'])).toEqual(['Sci-fi', 'Western']);
   expect(genresInTags(['dark comedy', 'musical'], ['Comedy'])).toEqual(['Music']);
   expect(genresInTags(['nuclear war', 'cold war', 'live action and animation', 'alternate history', 'family conflict', 'haunted house', 'star wars'])).toEqual([]);
+});
+it('lets what the viewer did about a genre win over everybody else', () => {
+  const [listed, found] = [['Sci-fi', 'Adventure'], ['Western', 'Drama']];
+  expect(genresOf(listed, found)).toEqual({ genres: ['Sci-fi', 'Adventure', 'Western', 'Drama'], matched: ['Western', 'Drama'] });
+  const change = { added: ['Comedy', 'Drama'], removed: ['Adventure', 'Western'] };
+  const now = genresOf(listed, found, change);
+  expect(now).toEqual({ genres: ['Sci-fi', 'Comedy', 'Drama'], byHand: change });
+  expect(['Sci-fi', 'Comedy', 'Drama'].map((g) => addedBy(now, g))).toEqual([undefined, 'viewer', 'viewer']);
+  // Found or listed later on, it still is what the viewer made of it.
+  expect(genresOf([...listed, 'Western'], ['Adventure', 'Comedy'], change)).toEqual(now);
+});
+it('keeps only what differs, for each genre the last thing that was done', () => {
+  const added = withGenre(undefined, 'Comedy', true, false);
+  expect(added).toEqual({ added: ['Comedy'], removed: [] });
+  expect(withGenre(added, 'Comedy', true, true)).toEqual(added);
+  // Taken away is remembered, also of one that was the viewer's own: a tag may name it tomorrow.
+  const gone = withGenre(added, 'Comedy', false, false);
+  expect(gone).toEqual({ added: [], removed: ['Comedy'] });
+  expect(withGenre(gone, 'Comedy', true, false)).toEqual(added);
+  expect(withGenre({ added: [], removed: ['Drama'] }, 'Drama', true, true)).toBeUndefined();
 });
 it('gives each genre one spelling and splits joined ones', () => {
   expect(cleanGenres(['Science Fiction', 'Sci-Fi & Fantasy', 'Drama'])).toEqual(['Sci-fi', 'Fantasy', 'Drama']);

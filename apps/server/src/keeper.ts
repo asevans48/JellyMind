@@ -6,7 +6,7 @@ import type { Viewer } from './viewers.ts';
 
 /** How many of each kind a viewer may have, and what they are called when there are too many. */
 const LIMITS: Record<MineKind, [most: number, name: string]> = {
-  rating: [MOST.titles, 'ratings'], hidden: [MOST.titles, 'titles marked Not interested'], later: [MOST.later, 'titles in Watch later'],
+  rating: [MOST.titles, 'ratings'], hidden: [MOST.titles, 'titles marked Not interested'], genres: [MOST.titles, 'titles with other genres'], later: [MOST.later, 'titles in Watch later'],
   watched: [MOST.titles, 'watched marks'], saved: [MOST.titles, 'saved titles'], list: [MOST.lists, 'playlists and collections'], made: [MOST.lists, 'playlists'],
   place: [MOST.places, 'channels that were watched'],
 };

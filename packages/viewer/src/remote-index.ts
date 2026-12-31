@@ -1,7 +1,7 @@
 import type { Found, Hit, PlanAnswer, Reading } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Ask } from './ask.ts';
-import type { Mind } from './prompt.ts';
+import type { Limits, Mind } from './prompt.ts';
 
 /** What every app needs to know of an index before it asks. The server tells more. */
 export interface IndexState {
@@ -45,7 +45,7 @@ export class RemoteIndex<State extends IndexState = IndexState> implements Mind 
     this.#thinking = new AbortController();
     return this.#ask('POST', 'plan', { text, lists }, this.#thinking.signal, 60_000);
   };
-  find = (plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer> => this.#ask('POST', 'find', { plan, ...options });
+  find = (plan: QueryPlan, options: Limits): Promise<PlanAnswer> => this.#ask('POST', 'find', { plan, ...options });
   similar = (id: string, limit: number): Promise<Found[]> => this.#ask('GET', `similar?${new URLSearchParams({ id, limit: String(limit) })}`);
   /** Undefined for a title the index does not know. */
   standouts = (id: string, atLeast: number): Promise<Hit[] | undefined> => this.#ask('GET', `standouts?${new URLSearchParams({ id, atLeast: String(atLeast) })}`);

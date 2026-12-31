@@ -56,9 +56,28 @@ function useRoom() {
   return { ref, room };
 }
 
-function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Page | undefined; now: number; room: number; fit: ChannelSearch['fits'][number] | undefined }) {
+/** Takes a title off a channel, with Undo. `again` once what is on the channel has changed. */
+function useTakeOff(again: () => void) {
+  const { toast } = useStore();
+  return ({ id, title }: Channel, item: string, name: string) => {
+    // As it is now, since others may have been taken off meanwhile.
+    const change = async (without: (now: string[]) => string[]) => {
+      const now = (await api.channel(id, { entries: 1 }))?.channel;
+      if (!now) throw new Error('That channel is not there any more');
+      await api.saveChannel({ ...now, without: without(now.without ?? []) });
+      again();
+    };
+    const failed = (e: unknown) => toast(message(e));
+    change((now) => [...new Set([...now, item])]).then(() => {
+      toast(`${name} will not be on ${title}`, () => void change((now) => now.filter((x) => x !== item)).catch(failed));
+    }, failed);
+  };
+}
+
+function GuideRow({ card, page, now, room, fit, again }: { card: ChannelCard; page: Page | undefined; now: number; room: number; fit: ChannelSearch['fits'][number] | undefined; again(): void }) {
   const { go } = useStore();
   const start = usePlay();
+  const takeOff = useTakeOff(again);
   const { channel } = card;
   return (
     <div role="row" aria-label={channel.title} className={card.current ? 'guide-row current' : 'guide-row'}>
@@ -81,6 +100,7 @@ function GuideRow({ card, page, now, room, fit }: { card: ChannelCard; page: Pag
               {i === 0 && <span className="meta foot"><span className="on-now">On now</span>{part && `${part.seen} in · ${part.left} left`}</span>}
               {i === 0 && <Bar value={progress(e)} />}
             </button>
+            {!card.automatic && !card.locked && <IconButton icon="close" label={`Take off this channel: ${facts(name, more)}, ${when}`} onClick={() => takeOff(page.channel, titleOf(e), name)} />}
           </div>
         ))}
       </div>
@@ -110,7 +130,7 @@ function useFound(all: ChannelCard[], text: string): (ChannelSearch & { text: st
 }
 
 /** What each channel plays now and next, side by side like the page of a TV guide. */
-function Guide({ all }: { all: ChannelCard[] }) {
+function Guide({ all, again }: { all: ChannelCard[]; again(): void }) {
   const { go, toast } = useStore();
   const [pages, setPages] = useState<ReadonlyMap<string, Page>>(new Map());
   const [text, setText] = useState(typed);
@@ -152,7 +172,7 @@ function Guide({ all }: { all: ChannelCard[] }) {
             {room > 2 && <span role="columnheader" className="guide-cell rest" aria-colspan={room - 2}>Later</span>}
           </div>
         </div>
-        {rows.map(({ card, fit }) => <GuideRow key={card.channel.id} card={card} page={pages.get(card.channel.id)} now={now} room={room} fit={fit} />)}
+        {rows.map(({ card, fit }) => <GuideRow key={card.channel.id} card={card} page={pages.get(card.channel.id)} now={now} room={room} fit={fit} again={again} />)}
       </div>
       {found && !rows.length && (
         <div className="empty">
@@ -172,6 +192,7 @@ export function Channels() {
   const { library, parts, go, toast } = useStore();
   const [all, setAll] = useState<ChannelCard[]>();
   const [view, setView] = useState(chosen);
+  const [changed, setChanged] = useState(0);
   // Similar titles get better once the library has been learned, which is when `parts` arrive.
   useEffect(() => {
     let current = true;
@@ -179,7 +200,7 @@ export function Channels() {
     return () => {
       current = false;
     };
-  }, [library, parts, toast]);
+  }, [library, parts, changed, toast]);
   const begin = (what: { items: string[]; alike: true } | { rules: ChannelRules }) => go({ name: 'edit-channel', draft: { title: '', seed: newSeed(), ...what } });
   const automatic = all?.filter((c) => c.automatic) ?? [];
   const own = all?.filter((c) => !c.automatic && !c.shared) ?? [];
@@ -194,7 +215,7 @@ export function Channels() {
       {!!all?.length && (
         <div className="filters"><Segmented<'guide' | 'channels'> label="View" options={[['guide', 'Guide'], ['channels', 'Channels']]} value={shown} onChange={(v) => setView((chosen = v))} /></div>
       )}
-      {shown === 'guide' && all ? <Guide all={all} /> : (
+      {shown === 'guide' && all ? <Guide all={all} again={() => setChanged((n) => n + 1)} /> : (
         <>
           {automatic.length > 0 && (
             <section aria-label="For you"><h2>For you</h2><p className="meta count">From what you are watching. They change as you watch.</p><div className="tiles">{automatic.map((c) => <ChannelTile key={c.channel.id} card={c} />)}</div></section>
@@ -281,6 +302,7 @@ export function ChannelPage({ id }: { id: string }) {
   /** Null once it is known to be gone. */
   const [page, setPage] = useState<Page | null>();
   const [changed, setChanged] = useState(0);
+  const takeOff = useTakeOff(() => setChanged((n) => n + 1));
   const [naming, setNaming] = useState(false);
   const rename = useRef<HTMLButtonElement>(null);
   const named = useRef(false);
@@ -302,16 +324,6 @@ export function ChannelPage({ id }: { id: string }) {
   if (!page) return <main className="page"><Heading back={back} /><p className="meta" role="status">Loading…</p></main>;
   const { channel, lineup } = page;
   const save = (draft: ChannelDraft, then: (id: string) => void) => void api.saveChannel(draft).then(then, (e: unknown) => toast(message(e)));
-  const takeOff = (title: string, name: string) => {
-    const again = () => setChanged((n) => n + 1);
-    save({ ...channel, without: [...new Set([...(channel.without ?? []), title])] }, () => {
-      again();
-      // Others may have been taken off since.
-      toast(`${name} will not be on ${channel.title}`, () => void api.channel(id, { entries: 1 }).then((p) => {
-        if (p) save({ ...p.channel, without: p.channel.without?.filter((x) => x !== title) }, again);
-      }, (e: unknown) => toast(message(e))));
-    });
-  };
   const remove = async (c: Channel) => {
     try {
       await api.removeChannel(c.id);
@@ -362,14 +374,14 @@ export function ChannelPage({ id }: { id: string }) {
             {scheduleOf(lineup, now).slice(0, UP_NEXT).map(({ entry: c, start: from, end }, i) => (
               <EpisodeRow key={`${c.round}-${c.id}`} card={c} number={i + 1} next={false} onPlay={() => start(page, i)}
                 line={facts(span(from, end), ...(c.type === 'Episode' ? [c.seriesTitle, episodeCode(c)] : [c.year, c.genres[0]]), runtime(c.duration))}>
-                {!page.automatic && !page.locked && <IconButton icon="close" label={`Not on this channel: ${c.seriesTitle ? `${c.seriesTitle} (${c.title})` : c.title}`} onClick={() => takeOff(titleOf(c), c.seriesTitle ?? c.title)} />}
+                {!page.automatic && !page.locked && <IconButton icon="close" label={`Not on this channel: ${c.seriesTitle ? `${c.seriesTitle} (${c.title})` : c.title}`} onClick={() => takeOff(channel, titleOf(c), c.seriesTitle ?? c.title)} />}
               </EpisodeRow>
             ))}
           </ol>
           <p className="meta count">{lineup.length <= UP_NEXT ? 'After that you have seen everything on this channel.' : channel.unwatched ? 'The channel carries on after these, until you have watched everything on it.' : 'The channel carries on after these, and never ends.'}</p>
         </section>
       ) : <p className="empty">{nothingOn(page)}</p>}
-      {page.titles.length > 0 && <OnIt titles={page.titles} off={page.automatic || page.locked ? undefined : takeOff} />}
+      {page.titles.length > 0 && <OnIt titles={page.titles} off={page.automatic || page.locked ? undefined : (title, name) => takeOff(channel, title, name)} />}
     </main>
   );
 }

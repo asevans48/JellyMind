@@ -190,6 +190,36 @@ it('renames and deletes channels, on this device only, and brings back all of on
   expect(writes().filter((r) => r !== 'POST /Users/AuthenticateByName')).toEqual([]);
 });
 
+it('takes single titles off a channel, on this device only, and puts them back', async () => {
+  const { tell, channels, desk, writes } = await open(true);
+  const id = (title: string) => LIBRARY.find((i) => i.Name === title)?.Id ?? '';
+  const comedy = await channels.save({ title: 'Comedy', seed: 7, without: [id('Raincheck')], rules: { genres: ['Comedy'] } });
+  const plays = async () => (await channels.preview(channels.one(comedy) as Parameters<typeof channels.preview>[0])).map((c) => c.title);
+  expect(await plays()).toContain('Late Shift');
+  const waiting = await tell('take Late Shift and Spare Keyes off the comedy channel', false);
+  expect(waiting.task).toMatchObject({ state: 'waiting', edits: [{ off: [{ title: 'Late Shift' }, { title: 'Spare Keys' }] }] });
+  // Changed elsewhere while the viewer was asked: that stays.
+  await channels.save({ ...channels.one(comedy), title: 'Laughs', without: [id('Raincheck'), id('Corner Bakery')] } as Parameters<typeof channels.save>[0]);
+  desk.approve(waiting.id);
+  await desk.idle();
+  expect(channels.one(comedy)).toMatchObject({ title: 'Laughs', without: ['Raincheck', 'Corner Bakery', 'Late Shift', 'Spare Keys'].map(id), rules: { genres: ['Comedy'] } });
+  expect(await plays()).not.toContain('Late Shift');
+  // Also one that was taken off in the editor.
+  const { task } = await tell('put Raincheck and Late Shift back on the laughs channel');
+  expect(task).toMatchObject({ state: 'done', edits: [{ done: true, back: [{ title: 'Raincheck' }, { title: 'Late Shift' }] }] });
+  expect(channels.one(comedy)?.without).toEqual(['Corner Bakery', 'Spare Keys'].map(id));
+  expect((await tell('take Night Ferry off the laughs channel')).task?.log.at(-1)?.text).toContain('“Night Ferry” is not on “Laughs”');
+
+  // From one that is not made yet, and then made without it.
+  const plan = await tell('make a comedy channel called Work', false);
+  desk.reply(plan.id, 'take Late Shift off');
+  await desk.idle();
+  desk.approve(plan.id);
+  await desk.idle();
+  expect(channels.one(channels.kept().find((c) => c.title === 'Work')?.id ?? '')).toMatchObject({ without: [id('Late Shift')] });
+  expect(writes()).toEqual([]);
+});
+
 it('says that a channel made from what is watched cannot be changed', async () => {
   const { tell, library, channels } = await open(true);
   await library.setPlayed(LIBRARY.find((i) => i.Name === 'Night Ferry')?.Id ?? '', true);

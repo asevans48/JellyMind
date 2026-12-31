@@ -2,7 +2,7 @@ import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { readPrompt, TitleIndex, type PlanAnswer } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { LIBRARY, LISTS, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
-import { ask, inMemory, LibraryService, Overlay, think, type Mind } from '@jellymind/viewer';
+import { ask, inMemory, LibraryService, Overlay, think, titlesFor, type Limits, type Mind } from '@jellymind/viewer';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 let mock: MockJellyfin;
@@ -22,7 +22,7 @@ afterAll(() => mock.stop());
 
 /** Reads for real, and records what it was asked to find. */
 function stub(over: { llm?: QueryPlan; answer?: Partial<PlanAnswer> } = {}) {
-  const asked: { plan: QueryPlan; only?: string[] | undefined; not?: string[] | undefined }[] = [];
+  const asked: ({ plan: QueryPlan } & Limits)[] = [];
   const mind: Mind = {
     thinks: over.llm !== undefined,
     read: async (text, lists) => readPrompt(text, { genres: ['Drama', 'Comedy'], people: new Map(), titles: new TitleIndex([]), lists }, new Date()),
@@ -73,6 +73,25 @@ it('asks the language model only when unsure, and keeps quiet when it agrees', a
   expect((await ask(m.mind, library, words)).sure).toBe(false);
   expect((await think(m.mind, library, words))?.plan.filters.genres).toEqual(['Comedy']);
   expect(await think(stub({ llm: { ...EMPTY_PLAN, semanticQuery: 'rain' } }).mind, library, words)).toBeUndefined();
+});
+
+it('tells the index which titles the viewer put under a genre, or took off it', async () => {
+  const plain = stub();
+  await ask(plain.mind, library, 'drama');
+  expect(plain.asked[0]).not.toHaveProperty('also');
+  const drama = library.titles().find((t) => t.genres.includes('Drama') && !t.genres.includes('Comedy'));
+  const other = library.titles().find((t) => !t.genres.includes('Drama') && !t.genres.includes('Comedy'));
+  await library.setGenre(drama?.id ?? '', 'Drama', false);
+  await library.setGenre(other?.id ?? '', 'Drama', true);
+  const m = stub();
+  await ask(m.mind, library, 'drama');
+  expect(m.asked[0]).toMatchObject({ also: [other?.id], not: [drama?.id] });
+  await titlesFor(m.mind, 'drama', library.titles());
+  expect(m.asked[1]).toMatchObject({ also: [other?.id], not: [drama?.id] });
+  // Of two genres both have to be there.
+  await ask(m.mind, library, '', { plan: { ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, genres: ['Drama', 'Comedy'] } } });
+  expect(m.asked[2]?.also).toBeUndefined();
+  await library.clearGenres();
 });
 
 it('narrows what was asked before', async () => {

@@ -110,7 +110,17 @@ export function openDesk({ library, channels, mind, llm, file, changed, listsCha
     makeChannel: async (plan) => channels.save(draftOf(plan)),
     channels: () => channels.kept(),
     automatic: async () => (await channels.list()).flatMap((c) => (c.automatic ? [c.channel.title] : [])),
-    applyChannel: async ({ id, title, deleted }) => {
+    onChannel: async (which) => {
+      const channel = typeof which === 'string' ? channels.one(which) : draftOf(which);
+      if (!channel) throw new Refusal('That channel is not there any more');
+      const some = (cards: readonly Card[]) => cards.map((c) => ({ ...entry(c), ...(c.year ? { year: c.year } : {}) }));
+      return { on: some(await channels.preview(channel)), off: some(channel.without?.flatMap((id) => library.known(id) ?? []) ?? []), starts: channel.alike ? channel.items : [] };
+    },
+    slip: (name, among) => {
+      const best = new TitleIndex(among.map((e) => ({ id: e.id, title: e.title }) as IndexItem)).find(name, { atLeast: NAMED, limit: 1 })[0];
+      return best && among.find((e) => e.id === best.item.id);
+    },
+    applyChannel: async ({ id, title, renamedFrom, off = [], back = [], deleted }) => {
       const now = channels.one(id);
       if (!now) {
         if (deleted) return undefined;
@@ -118,7 +128,10 @@ export function openDesk({ library, channels, mind, llm, file, changed, listsCha
       }
       if (deleted) await channels.remove(id);
       // The rest of it as it is now, which may be newer than what the viewer was shown.
-      else await channels.save({ ...now, title });
+      else {
+        const without = [...new Set([...(now.without ?? []), ...off.map((e) => e.id)])].filter((x) => !back.some((e) => e.id === x));
+        await channels.save({ ...now, ...(renamedFrom === undefined ? {} : { title }), ...(off.length || back.length ? { without } : {}) });
+      }
       return deleted ? swapped(now, Infinity, LONGEST) : undefined;
     },
     restoreChannel: async (was) => {

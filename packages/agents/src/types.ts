@@ -71,9 +71,12 @@ export interface ChannelStep {
   /** False plays only the titles it starts from. */
   alike?: boolean;
 }
-/** Changes one of the viewer's channels. They go by name; without one, the one talked about last is meant. */
+/**
+ * Changes one of the viewer's channels: its name, its end, or whether single titles are kept off it. They go by name;
+ * without one, the one talked about last is meant.
+ */
 export interface ChannelEdit {
-  do: 'renameChannel' | 'deleteChannel';
+  do: 'renameChannel' | 'deleteChannel' | 'takeOffChannel' | 'putBackOnChannel';
   channel?: string;
   /** Known for certain, because the viewer was asked. */
   id?: string;
@@ -81,10 +84,16 @@ export interface ChannelEdit {
   title?: string;
   /** Every channel of the viewer's own. */
   all?: true;
+  /** Which titles, as they were said: "Low Tide and Night Ferry". */
+  find?: string;
+  /** Which titles, by name. */
+  titles?: string[];
+  /** Titles that are known for certain, by id. */
+  picked?: string[];
 }
 export type Job = Step | ChannelStep | ChannelEdit;
 /** Works on a playlist or collection. */
-export const isListStep = (job: Job): job is Step => job.do !== 'channel' && job.do !== 'renameChannel' && job.do !== 'deleteChannel';
+export const isListStep = (job: Job): job is Step => !['channel', 'renameChannel', 'deleteChannel', 'takeOffChannel', 'putBackOnChannel'].includes(job.do);
 
 export interface ChannelState {
   id: string;
@@ -94,12 +103,18 @@ export interface ChannelState {
   /** Made by another viewer, who alone may change it, or an administrator. */
   locked: boolean;
 }
-/** A new name for a channel, or its end. */
+/** A title that may be on a channel. */
+export interface OnChannel extends Entry { year?: number }
+/** A new name for a channel, titles that are kept off it or may be on it again, or its end. */
 export interface ChannelChange {
   id: string;
   title: string;
   shared: boolean;
   renamedFrom?: string;
+  /** Titles that are taken off it. */
+  off?: Entry[];
+  /** Titles that were taken off, and may be on it again. */
+  back?: Entry[];
   deleted?: true;
   done?: true;
   /** What brings a deleted channel back. Only the app knows what is in it. */
@@ -108,7 +123,7 @@ export interface ChannelChange {
   undone?: true;
 }
 /** One of the things a name may have meant. */
-export interface Choice { id: string; title: string; kind: ListKind | 'channel'; shared?: boolean }
+export interface Choice { id: string; title: string; kind: ListKind | 'channel' | 'title'; shared?: boolean }
 
 /** A channel as it would be. Nothing is kept until the viewer saves it. */
 export interface ChannelPlan {
@@ -121,6 +136,8 @@ export interface ChannelPlan {
   alike: boolean;
   rules?: ChannelRules;
   unwatched?: boolean;
+  /** Titles that the viewer took off it again before it was made. */
+  without?: Entry[];
   /** Movies and shows on it. */
   total: number;
   /** The first few of them. */
@@ -153,6 +170,8 @@ export interface Task {
   last?: string;
   /** The channel "it" means. Never beside `last`. */
   lastChannel?: string;
+  /** The titles that were taken off a channel or put back last, by id: "it" in "put it back". */
+  lastTitles?: string[];
   /** A name fitted more than one thing. With an answer, `step` is done to that one, and then the rest. */
   asking?: { step: Step | ChannelEdit; among: Choice[]; rest: Job[]; text: string };
 }

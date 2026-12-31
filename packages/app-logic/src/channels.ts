@@ -1,4 +1,5 @@
 import { audienceOf } from './audience.ts';
+import { addedBy } from './genres.ts';
 import { filterCards, search, sortCards, type Filters } from './library.ts';
 import { episodeCode, facts, left, runtime, span } from './format.ts';
 import type { Card } from './types.ts';
@@ -56,13 +57,13 @@ const APART: Record<string, string> = {
   'talk show': 'talk show', talk: 'talk show', news: 'news', war: 'war', western: 'western', music: 'music', musical: 'music', sport: 'sport', sports: 'sport', childrens: 'children',
 };
 /**
- * The genres of a title that set it apart. Only those the server lists: one that JellyMind added says that a
- * title has much of it, and a space film with gunslingers is still at home among space films. Animation is
+ * The genres of a title that set it apart. Only those the server lists: one that JellyMind or the viewer added says
+ * that a title has much of it, and a space film with gunslingers is still at home among space films. Animation is
  * the exception, since a tag that says so is about how the title was made.
  */
 const apart = (c: Card) => new Set(c.genres.flatMap((g) => {
   const name = APART[g.toLowerCase().replace(/['’]/g, '').replace(/-/g, ' ')];
-  return name && (name === 'animation' || !c.matched?.includes(g)) ? [name] : [];
+  return name && (name === 'animation' || !addedBy(c, g)) ? [name] : [];
 }));
 /**
  * What may join a channel that starts from these titles, however like them it is. A genre that sets a title

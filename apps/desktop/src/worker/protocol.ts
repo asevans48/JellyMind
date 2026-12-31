@@ -1,5 +1,6 @@
 import type { AiConfig, EmbeddingsSource, QueryPlan } from '@jellymind/contracts';
 import type { Found, Home, IndexItem, IndexStatus, PlanAnswer, Reading, Taste } from '@jellymind/core';
+import type { Limits } from '@jellymind/viewer';
 
 /** Between the main process and the process that holds the index and the model. */
 export interface OpenOptions {
@@ -23,7 +24,7 @@ export interface CoreCalls {
   hear(pcm: Uint8Array): Promise<string>;
   /** A newer call cancels the one before it. */
   plan(text: string, lists: string[]): Promise<QueryPlan | undefined>;
-  find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer>;
+  find(plan: QueryPlan, options: Limits): Promise<PlanAnswer>;
   similar(id: string, limit: number): Promise<Found[]>;
   standouts(id: string, atLeast: number): Promise<{ id: string; score: number }[] | undefined>;
   home(taste: Taste): Promise<Home | undefined>;

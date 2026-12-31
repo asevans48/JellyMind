@@ -166,6 +166,12 @@ export function storeConformance(name: string, setup: () => Promise<{ open(): Pr
       await viewers.put(elsewhere, [row('a', { stars: 3 })]);
       expect(await viewers.rows(ada)).toEqual([row('l', { items: ['z', 'a', 'z', 'm'] }, 'list'), row('a', { stars: 5, odd: ["it's", '"; --', '\u{1F680}', null] }), row('b', { stars: 2 })]);
       expect(await viewers.rows(ben)).toEqual([row('a', { stars: 1 })]);
+      // One title may have a row of each kind.
+      const genres = row('a', { added: ["Children's"], removed: [] }, 'genres');
+      await viewers.put(ada, [genres]);
+      expect(await viewers.rows(ada)).toContainEqual(genres);
+      expect(await viewers.rows(ada)).toHaveLength(4);
+      await viewers.remove(ada, 'genres');
       await viewers.remove(ada, 'rating');
       expect(await viewers.rows(ada)).toEqual([row('l', { items: ['z', 'a', 'z', 'm'] }, 'list')]);
       expect(await viewers.rows(ben)).toEqual([row('a', { stars: 1 })]);

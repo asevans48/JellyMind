@@ -15,6 +15,9 @@ let applied: ListChange[];
 let failing: boolean;
 let madeChannels: string[];
 let stations: ChannelState[];
+/** What plays on every channel, and what was taken off it. */
+let playing: Entry[];
+let off: Map<string, string[]>;
 
 const list = (id: string, title: string, items: Entry[], more: Partial<ListState> = {}): ListState => ({ id, kind: 'playlist', title, items, smart: false, local: true, ...more });
 const world: World = {
@@ -59,11 +62,17 @@ const world: World = {
   },
   channels: () => stations,
   automatic: async () => ['Now watching', 'More like Kite Season'],
-  applyChannel: async ({ id, title, deleted }) => {
+  onChannel: async (which) => {
+    const without = typeof which === 'string' ? (off.get(which) ?? []) : (which.without ?? []).map((e) => e.id);
+    return { on: playing.filter((e) => !without.includes(e.id)), off: playing.filter((e) => without.includes(e.id)), starts: ['kite-season'] };
+  },
+  slip: (name, among) => among.find((e) => plain(e.title).slice(0, 5) === plain(name).slice(0, 5)),
+  applyChannel: async ({ id, title, off: taken = [], back = [], deleted }) => {
     if (failing) throw new Error('no');
     const was = stations.find((s) => s.id === id);
     if (!was && !deleted) throw new Refusal('That channel is not there any more');
     stations = deleted ? stations.filter((s) => s !== was) : stations.map((s) => (s === was ? { ...s, title } : s));
+    off.set(id, [...(off.get(id) ?? []), ...taken.map((e) => e.id)].filter((x) => !back.some((e) => e.id === x)));
     return deleted ? was : undefined;
   },
   restoreChannel: async (was) => void (stations = [...stations, was as ChannelState]),
@@ -88,6 +97,8 @@ beforeEach(() => {
   ];
   [readOnly, comedies, replies, asked, applied, failing, madeChannels] = [true, COMEDIES, undefined, [], [], false, []];
   stations = [];
+  playing = [...LIBRARY];
+  off = new Map();
   vi.useRealTimers();
 });
 async function run(text: string, runner = new Runner(world)) {
@@ -418,7 +429,102 @@ describe('channels that are there', () => {
     expect(lastSaid(t)).toBe('That channel is not there any more');
   });
 
+  it('takes a title off one after showing it, and puts it back', async () => {
+    const t = await run('take Low Tide off the comedy channel');
+    expect(t.task()).toMatchObject({ state: 'waiting', changes: [], edits: [{ id: 'comedy', title: 'Comedy', off: [{ title: 'Low Tide' }] }] });
+    expect(off.size).toBe(0);
+    await approve(t);
+    expect(off.get('comedy')).toEqual(['low-tide']);
+    expect(lastSaid(t)).toBe('“Low Tide” will not be on “Comedy”');
+    await reply(t, 'put it back');
+    expect(t.task()?.edits?.at(-1)).toMatchObject({ back: [{ title: 'Low Tide' }] });
+    await approve(t);
+    expect(off.get('comedy')).toEqual([]);
+    expect(lastSaid(t)).toBe('“Low Tide” can be on “Comedy” again');
+  });
+  it('makes one change of all that is asked of a channel, and none of what is taken back', async () => {
+    const t = await run('take Low Tide and Night Ferry off the comedy channel');
+    await reply(t, 'rename it to Laughs');
+    expect(t.task()?.edits).toMatchObject([{ title: 'Laughs', renamedFrom: 'Comedy', off: [{ title: 'Low Tide' }, { title: 'Night Ferry' }] }]);
+    await reply(t, 'put Night Ferry back');
+    await reply(t, 'rename it to Comedy');
+    expect(t.task()?.edits).toEqual([{ id: 'comedy', title: 'Comedy', shared: false, off: [{ id: 'low-tide', title: 'Low Tide' }] }]);
+    await reply(t, 'put Low Tide back');
+    expect(t.task()?.edits).toEqual([]);
+  });
+  it('asks which title is meant, and goes on with the answer', async () => {
+    playing = [...LIBRARY, { id: 'tide-2', title: 'Tide Tables' }, { ...T('It'), id: 'it-1', year: 1990 } as Entry, { ...T('It'), id: 'it-2', year: 2017 } as Entry];
+    const t = await run('take Tide and Night Ferry off the comedy channel');
+    expect(lastSaid(t)).toBe('Which one do you mean: “Low Tide” or “Tide Tables”?');
+    expect(t.task()?.edits ?? []).toEqual([]);
+    await reply(t, 'tables');
+    expect(t.task()).toMatchObject({ state: 'waiting', edits: [{ off: [{ title: 'Tide Tables' }, { title: 'Night Ferry' }] }] });
+    const u = await run('take "It" off the comedy channel');
+    expect(lastSaid(u)).toBe('Which one do you mean: “It (1990)” or “It (2017)”?');
+    await reply(u, 'the second one');
+    expect(u.task()?.edits).toMatchObject([{ off: [{ id: 'it-2' }] }]);
+    expect((await run('take It (1990) off the comedy channel')).task()?.edits).toMatchObject([{ off: [{ id: 'it-1' }] }]);
+  });
+  it('knows a name with "and" in it, and one with a slip, which it says', async () => {
+    playing = [...LIBRARY, T('Salt, Pepper and Rust')];
+    expect((await run('take Salt, Pepper and Rust and Low Tide off the comedy channel')).task()?.edits).toMatchObject([{ off: [{ title: 'Salt, Pepper and Rust' }, { title: 'Low Tide' }] }]);
+    const t = await run('take Night Fery off the comedy channel');
+    expect(t.task()?.edits).toMatchObject([{ off: [{ title: 'Night Ferry' }] }]);
+    expect(t.task()?.log).toContainEqual({ who: 'said', text: 'Took “Night Fery” to mean Night Ferry' });
+  });
+  it('says what it did not find, and does the rest', async () => {
+    const t = await run('take Low Tide and Zebra Crossing off the comedy channel');
+    expect(t.task()).toMatchObject({ state: 'waiting', edits: [{ off: [{ title: 'Low Tide' }] }] });
+    expect(t.task()?.log.map((l) => l.text)).toContain('“Zebra Crossing” is not on “Comedy”');
+  });
+  it('says that a title a channel starts from goes on shaping it', async () => {
+    const t = await run('take Kite Season off the comedy channel');
+    expect(t.task()?.log.map((l) => l.text).join()).toContain('“Comedy” starts from “Kite Season”, so it goes on finding titles like that');
+  });
+  it('changes nothing when a title is off or on already', async () => {
+    off.set('comedy', ['low-tide']);
+    const t = await run('take Low Tide off the comedy channel');
+    expect(t.task()).toMatchObject({ state: 'done' });
+    expect(t.task()?.edits ?? []).toEqual([]);
+    expect(t.task()?.log.map((l) => l.text).join()).toContain('“Low Tide” is off “Comedy” already');
+    expect((await run('put Night Ferry back on the comedy channel')).task()?.log.map((l) => l.text).join()).toContain('“Night Ferry” is on “Comedy” already');
+  });
+  it('takes titles off a channel that is not made yet', async () => {
+    const t = await run('make a channel like Night Ferry');
+    await reply(t, 'take Low Tide off');
+    expect(t.task()).toMatchObject({ state: 'waiting', channels: [{ total: 5, without: [{ title: 'Low Tide' }] }] });
+    expect(t.task()?.channels?.[0]?.first.map((e) => e.title)).not.toContain('Low Tide');
+    await reply(t, 'put Low Tide back');
+    expect(t.task()).toMatchObject({ channels: [{ total: 6, without: [] }] });
+  });
+  it.each([
+    ['take Zebra Crossing off the comedy channel', '“Zebra Crossing” is not on “Comedy”'], ['put Zebra Crossing back on the comedy channel', 'What a channel starts from is changed with Edit on its page'],
+    ['take Low Tide off the family channel', 'Only whoever made it, or an administrator, can change it'], ['take Low Tide off the now watching channel', 'cannot be changed'],
+    ['take Low Tide off the gardening channel', 'There is no channel called “gardening”'],
+  ])('refuses titles in plain words: %s', async (text, why) => {
+    const { task } = await run(text);
+    expect(task()).toMatchObject({ state: 'failed' });
+    expect(task()?.edits ?? []).toEqual([]);
+    expect(task()?.log.at(-1)?.text).toContain(why);
+  });
+  it('asks whether a list or a channel is meant for a title too', async () => {
+    lists = [...lists, list('laughs', 'Comedy', LIBRARY)];
+    const t = await run('remove Low Tide from Comedy');
+    expect(lastSaid(t)).toBe('Which one do you mean: the playlist “Comedy” or the channel “Comedy”?');
+    await reply(t, 'the channel');
+    expect(t.task()).toMatchObject({ changes: [], edits: [{ off: [{ title: 'Low Tide' }] }] });
+    const u = await run('remove Low Tide from Comedy');
+    await reply(u, 'the playlist');
+    expect(u.task()).toMatchObject({ changes: [{ id: 'laughs', removed: [{ title: 'Low Tide' }] }] });
+  });
+
   describe('with a language model', () => {
+    it('takes titles off, held to what is on the channel', async () => {
+      replies = [{ say: '', steps: [step({ do: 'takeOffChannel', list: 'Comedy', titles: ['Zebra Crossing'] })] }, { say: '', steps: [step({ do: 'takeOffChannel', list: 'Comedy', titles: ['Low Tide'] })] }];
+      const { task } = await run('I am so tired of that tide thing on the funny channel');
+      expect(asked[1]).toContain('“Zebra Crossing” is not on “Comedy”');
+      expect(task()).toMatchObject({ state: 'waiting', edits: [{ off: [{ title: 'Low Tide' }] }] });
+    });
     it('is given their names, and is not asked when the words are plain', async () => {
       replies = [{ say: '', steps: [step({ do: 'renameChannel', list: 'Old Westerns', title: 'Dusty Trails' })] }];
       await run('delete the comedy channel');

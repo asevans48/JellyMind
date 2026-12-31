@@ -1090,7 +1090,27 @@ A title is listed under Jellyfin's genres and under those JellyMind adds. Nothin
   viewer asks something. A plain "which other genres fit?" missed what scoring each genre finds.
 - Added genres carry the spark on the title page, count in search, filters and home rows, and are left
   out of the text for the embeddings model, so nothing is learned again.
-- Not built: adding or removing a genre by hand.
+- **By hand**, built 2026-12-31 on the desktop. "Change genres" on a movie's or show's page takes a genre
+  away, whoever put it there, adds one of the library's other genres, and puts back what was taken
+  away. A genre the viewer added shows a person and is named "added by you". By hand wins: tags, the
+  model and a later change in Jellyfin neither bring back what was taken away nor remove what was
+  added, and taking away is remembered even for a genre the viewer added themselves. The changes
+  count in filters, genre pages, home rows, channel rules and boundaries, searches and console
+  requests, and are in neither the index nor the text for the embeddings model. Settings has "Genres
+  you changed" with the number of titles and a way to clear them, with Undo.
+  - *Where it is kept.* They are the viewer's own, beside the ratings: a file `genres` on a device
+    alone, rows of a new kind `genres` in `viewer_rows` on a JellyMind server, on DuckDB and Postgres,
+    without a migration. At most 100 genres a title. Nothing goes to Jellyfin.
+  - *Order of updating.* Read from the code, not tried: a server older than this refuses `genres` rows,
+    so a change is not saved, and the first takeover from a device that has such changes fails. The
+    server is updated before or with the apps.
+  - *Limits.* "More like this", recommendations and theme names that come from the index still go by
+    the library's genres. The Fire TV app has no controls for it, and its channel search by
+    description does not count genres changed by hand.
+  - *A fault this found*, in every kind the server keeps for a viewer: when one device made a change and
+    another took it back, the first never heard of it and kept showing its own, because the server was
+    back at the version the first device knew. A device now forgets the version after a change of its
+    own.
 
 ### Browsing
 
@@ -1179,7 +1199,18 @@ Channels are kept on this device, one file per server and viewer, or on the Jell
 one (section 4.11, item 3). Nothing is written to Jellyfin.
 
 Left out: programmes that start at fixed times whether or not anyone watches, the rule editor on the
-Fire TV app (it shows, plays, starts, renames and deletes channels), and taking single titles off a channel from the console.
+Fire TV app (it shows, plays, starts, renames and deletes channels).
+
+Taking single titles off a channel, built 2026-12-31: "take X off the … channel", "remove X from the
+channel …", "don't play X on …", and "put X back on …", for one title or several, with a model or
+without one, shown for approval before anything is saved. They go on the channel's existing list of
+left-out titles. An unclear title or channel becomes a question with choices; a misspelt name is matched
+and the log says what it was taken for. A title the channel starts from stops playing and still shapes
+what the channel finds, and the task says so. "Add X to the channel" only undoes an earlier take-off;
+for anything else it points to the editor. Each programme in the guide has "Take off this channel" with
+Undo, except on automatic channels and those the viewer may not change. The model's reading was tested
+with scripted answers only. Not fixed: when one task changes both lists and channels, the short news
+line names only the lists.
 
 ### Fire TV: what the Vega test app showed
 

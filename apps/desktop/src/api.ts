@@ -1,6 +1,6 @@
 import type { QueryPlan } from '@jellymind/contracts';
 import type { Agent, Desk } from '@jellymind/agents/types';
-import type { Card, ChannelDraft, Cue, HomeParts, Library } from '@jellymind/app-logic';
+import type { Card, ChannelDraft, Cue, GenreChange, HomeParts, Library } from '@jellymind/app-logic';
 import type { Answer, ChannelCard, ChannelPage, ChannelSearch, Details, OnChannel, Person } from '@jellymind/viewer';
 
 /** Everything the window may ask the main process for. The window has no other way out. */
@@ -122,6 +122,12 @@ export interface Api {
   setHidden(id: string, on: boolean): Promise<void>;
   /** Stars, 1 to 5. Without them the rating is taken away. */
   setRating(id: string, stars?: number): Promise<void>;
+  /** Puts a genre of the library on a title, or takes one away. Kept by JellyMind for this viewer. */
+  setGenre(id: string, genre: string, on: boolean): Promise<void>;
+  /** Back to an earlier change, or without one to the genres the title came with. */
+  setGenres(id: string, change?: GenreChange): Promise<void>;
+  /** The same for every title. */
+  clearGenres(): Promise<void>;
   /** Puts a title in the Watch later queue, at the end unless told where, or takes it off. */
   setLater(id: string, on: boolean, place?: number): Promise<void>;
   channels(): Promise<ChannelCard[]>;
@@ -170,6 +176,6 @@ export interface Api {
 }
 export const CALLS = [
   'status', 'retry', 'findServer', 'connect', 'quickConnect', 'signOut', 'setApiKey', 'library', 'details', 'listItems', 'setFavourite', 'setPlayed',
-  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setRating', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
+  'clearPosition', 'clearHistory', 'clearLocalChanges', 'ask', 'think', 'microphone', 'hear', 'similar', 'home', 'setHidden', 'setRating', 'setGenre', 'setGenres', 'clearGenres', 'setLater', 'channels', 'findChannels', 'channel', 'saveChannel', 'removeChannel', 'index', 'useServer', 'aiServer', 'aiModels', 'useAiServer', 'after', 'play', 'progress',
   'desk', 'startTask', 'replyTask', 'approveTask', 'undoTask', 'discardTask', 'stopTask', 'removeTask', 'addAgent', 'changeAgent', 'runAgent', 'removeAgent',
 ] as const satisfies readonly (keyof Api)[];

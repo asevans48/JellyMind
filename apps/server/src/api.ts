@@ -14,7 +14,7 @@ const MOST_BYTES = 4 * 1024 * 1024;
 const Id = z.string().regex(/^[0-9a-f-]{32,36}$/i);
 const Ids = z.array(Id).max(100_000);
 const Prompt = z.object({ text: z.string().trim().max(500), lists: z.array(z.string().max(300)).max(1000).default([]) });
-const Find = z.object({ plan: QueryPlanSchema, only: Ids.optional(), not: Ids.optional() });
+const Find = z.object({ plan: QueryPlanSchema, only: Ids.optional(), not: Ids.optional(), also: Ids.optional() });
 const Weighed = z.object({ id: Id, weight: z.number(), saved: z.boolean().optional() });
 const Taste = z.object({ liked: z.array(Weighed).max(10_000), disliked: z.array(Weighed).max(10_000), exclude: Ids, seeds: z.array(Id).max(100) });
 
@@ -69,8 +69,8 @@ const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
     return core.plan(text, lists, signal, userId);
   },
   'POST /v1/find': async ({ core, viewer: { visible, userId }, body, signal }) => {
-    const { plan, only, not } = Find.parse(await body());
-    return core.find(plan, { only, not, visible, signal, viewer: userId });
+    const { plan, only, not, also } = Find.parse(await body());
+    return core.find(plan, { only, not, also, visible, signal, viewer: userId });
   },
   'GET /v1/similar': async ({ core, viewer: { visible }, url }) => {
     const limit = z.coerce.number().int().min(1).max(200).default(14).parse(url.searchParams.get('limit') ?? undefined);

@@ -52,6 +52,7 @@ it('takes over the files of a device once, and leaves them as they are', async (
   const files = onDevice((what) => new JsonFile(join(folder, `old-${what}.json`)));
   await files.ratings.set(id('Night Ferry'), 2);
   await files.hidden.change(id('Low Tide'), { hidden: true });
+  await files.genres.set(id('Second Sun'), { added: ['Comedy'], removed: ['Western'] });
   await files.hidden.change(id('Cold Pier'), { hidden: false });
   await files.marks.change(id('Icebound'), { played: true, position: 0, seriesId: id('Signal North') });
   await files.marks.change(id('Kite Season'), { favourite: true });
@@ -68,6 +69,7 @@ it('takes over the files of a device once, and leaves them as they are', async (
   for (const d of [old.data, other.data]) {
     expect(d.ratings.all()).toEqual([[id('Night Ferry'), 2]]);
     expect(d.hidden.all().map(([x]) => x)).toEqual([id('Low Tide')]);
+    expect(d.genres.all()).toEqual([[id('Second Sun'), { added: ['Comedy'], removed: ['Western'] }]]);
     expect(d.marks.get(id('Icebound'))).toEqual({ ...files.marks.get(id('Icebound')) });
     expect(d.marks.get(id('Kite Season'))).toMatchObject({ favourite: true });
     expect(queue(d)).toEqual(['Late Shift', 'Raincheck', 'Second Sun'].map(id));
@@ -94,6 +96,7 @@ it('takes over the files of a device once, and leaves them as they are', async (
   await third.later.remove(queue(third));
   await third.marks.clear();
   await third.hidden.clear();
+  await third.genres.clear();
 });
 async function signIn(): Promise<string> {
   const client = new JellyfinClient({ url: mock.url, readOnly: false, allowTranscode: false, allowSignIn: true }, { deviceId: 'x', deviceName: 'x', version: '0' });
@@ -142,6 +145,7 @@ it('shows what it had last when the server is away, and says that a change was n
   const lost = 'The JellyMind server could not be reached, so that was not saved';
   await expect(away.library.setRating(id('Second Sun'), 1)).rejects.toThrow(lost);
   await expect(away.library.setHidden(id('Second Sun'), true)).rejects.toThrow(lost);
+  await expect(away.library.setGenre(id('Second Sun'), 'Comedy', true)).rejects.toThrow(lost);
   await expect(away.library.setPlayed(id('Second Sun'), true)).rejects.toThrow(lost);
   await expect(away.channels.save({ title: 'x', seed: 1, items: [id('Second Sun')] })).rejects.toThrow(lost);
   expect(away.data.ratings.get(id('Second Sun'))).toBe(4);
@@ -153,6 +157,23 @@ it('shows what it had last when the server is away, and says that a change was n
   await expect(never.data.refresh()).rejects.toThrow();
   expect(never.data.ratings.get(id('Raincheck'))).toBe(3);
   await near.data.ratings.set(id('Second Sun'), undefined);
+});
+
+it('shows the genres a viewer changed on their other devices, and to nobody else', async () => {
+  const [one, two, child] = [await device('genres-1'), await device('genres-2'), await device('genres-child', MOCK_CHILD)];
+  for (const d of [one, two, child]) {
+    await d.data.refresh();
+    await d.library.load();
+  }
+  const kite = async (d: typeof one) => (await d.library.view()).titles.find((t) => t.title === 'Kite Season');
+  const before = (await kite(child))?.genres;
+  await one.library.setGenre(id('Kite Season'), 'Western', true);
+  for (const d of [two, child]) await d.data.refresh();
+  expect(await kite(two)).toMatchObject({ genres: expect.arrayContaining(['Western']) as unknown, byHand: { added: ['Western'], removed: [] } });
+  expect((await kite(child))?.genres).toEqual(before);
+  await two.library.clearGenres();
+  await one.data.refresh();
+  expect((await kite(one))?.byHand).toBeUndefined();
 });
 
 it('gives every viewer their own place on a channel for everyone', async () => {
@@ -219,6 +240,16 @@ it('renames and deletes a channel from the console, for every device, and only f
   expect((await tell('rename the evening channel to Night in'))?.state).toBe('done');
   expect(await seen(other, made)).toMatchObject({ title: 'Night in', shared: true });
   expect(await seen(child, made)).toMatchObject({ title: 'Night in', locked: true });
+  // One title off it, for everyone, and on it again.
+  expect((await tell('take Kite Season off the night in channel'))?.state).toBe('done');
+  await child.data.refresh();
+  expect(child.channels.one(made)).toMatchObject({ without: [id('Kite Season')] });
+  const no = await chat(child).tell('put Kite Season back on the night in channel');
+  expect(no).toMatchObject({ state: 'failed' });
+  expect(no?.log.at(-1)?.text).toContain('Only whoever made it, or an administrator');
+  await tell('put Kite Season back on the night in channel');
+  await other.data.refresh();
+  expect(other.channels.one(made)?.without ?? []).toEqual([]);
   const refused = await chat(child).tell('delete the night in channel');
   expect(refused).toMatchObject({ state: 'failed' });
   expect(refused?.log.at(-1)?.text).toContain('Only whoever made it, or an administrator');

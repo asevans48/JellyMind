@@ -13,7 +13,7 @@ export const bareName = (name: string): string =>
 export const nameless = (name: string): boolean => new RegExp(`^(?:${TV}|one)$`).test(bareName(name));
 
 /** One form for "comedy" and "comedies". */
-const stem = (w: string) => w.replace(/(?:ies|ie)$/, 'y').replace(/(?<=\w{3})s$/, '');
+export const stem = (w: string) => w.replace(/(?:ies|ie)$/, 'y').replace(/(?<=\w{3})s$/, '');
 export const sameName = (a: string, b: string): boolean => bareName(a) === bareName(b);
 /** Every word of the name is in the title. */
 export function partOf(name: string, title: string): boolean {

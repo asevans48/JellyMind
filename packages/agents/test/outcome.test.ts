@@ -14,6 +14,8 @@ it('says what came of a task', () => {
   expect(newsOf(was('working'), [task('done', { changes: [done({ added: [T('x')] }), change({ title: 'Turned down' })] })], AWAY)).toBe('Done: tidy up. “Evenings”: 1 added');
   expect(newsOf(was('working'), [task('done', { changes: ['a', 'b', 'c'].map((title) => done({ title, deleted: true })) })], AWAY)).toBe('Done: tidy up. 3 lists changed');
   expect(newsOf(was('working'), [task('failed', { log: [{ who: 'you', text: 'tidy up' }, { who: 'problem', text: 'There is no such list' }] })], AWAY)).toBe('Could not be done: tidy up. There is no such list');
+  const edits = [{ id: 'c', title: 'Laughs', shared: false, off: [T('x'), T('y')], done: true as const }, { id: 'd', title: 'Boats', shared: false, back: [T('z')], done: true as const }];
+  expect(newsOf(was('working'), [task('done', { edits })], AWAY)).toBe('Done: tidy up. “x” and “y” will not be on “Laughs”. “z” can be on “Boats” again');
   // What was asked is not said twice.
   expect(newsOf(was('working'), [task('failed')], AWAY)).toBe('Could not be done: tidy up');
 });

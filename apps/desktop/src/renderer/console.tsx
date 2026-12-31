@@ -61,6 +61,7 @@ function NewChannel({ plan }: { plan: ChannelPlan }) {
       <div className="change-head"><h4>{title}</h4>{plan.done && <button type="button" className="text-button" aria-label={`Open the channel ${title}`} onClick={() => go({ name: 'channel', id: plan.id })}>Open the channel</button>}</div>
       {seeds.length > 0 && <p>Starts from {names}{plan.alike && `, and fills itself with titles like ${seeds.length === 1 ? 'it' : 'them'}`}</p>}
       {rules && <p>{wordsFor(rules)}</p>}
+      {!!plan.without?.length && <p>Without {plan.without.map((e) => e.title).join(', ')}</p>}
       {plan.unwatched && <p>Only what you have not watched</p>}
       <h5>{titlesOf(total)} on it now{total > first.length && `, such as these ${first.length}`}</h5>
       <Titles entries={first} />
@@ -68,7 +69,7 @@ function NewChannel({ plan }: { plan: ChannelPlan }) {
   );
 }
 
-/** Channels that get another name, one by one, and those that go, together. */
+/** Channels that get another name or lose a title, one by one, and those that go, together. */
 function ChannelChanges({ edits, undo }: { edits: ChannelChange[]; undo(): void }) {
   const { go, library } = useStore();
   const gone = edits.filter((e) => e.deleted);
@@ -81,7 +82,9 @@ function ChannelChanges({ edits, undo }: { edits: ChannelChange[]; undo(): void 
         <section className="change" key={e.id} aria-label={`Channel ${e.title}`}>
           <p className="meta">Channel, {where([e])}</p>
           <div className="change-head"><h4>{e.title}</h4>{e.done && <button type="button" className="text-button" aria-label={`Open the channel ${e.title}`} onClick={() => go({ name: 'channel', id: e.id })}>Open the channel</button>}</div>
-          <p>Renamed from “{e.renamedFrom}”</p>
+          {e.renamedFrom !== undefined && <p>Renamed from “{e.renamedFrom}”</p>}
+          {e.off && <><h5>Taken off</h5><Titles entries={e.off} gone /></>}
+          {e.back && <><h5>Put back</h5><Titles entries={e.back} /></>}
         </section>
       ))}
       {first && (
@@ -230,7 +233,7 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
       <header className="heading">
         <div>
           <h1>Console</h1>
-          <p className="meta">Make and look after playlists and collections, and make, rename and delete channels. Nothing is changed until you save it{status.readOnly ? `, and in read-only mode lists are kept ${keptIn(library)}` : ''}.</p>
+          <p className="meta">Make and look after playlists and collections, and make, change and delete channels. Nothing is changed until you save it{status.readOnly ? `, and in read-only mode lists are kept ${keptIn(library)}` : ''}.</p>
         </div>
       </header>
       <form className="follow-up ask" onSubmit={(e) => {

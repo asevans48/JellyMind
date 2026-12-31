@@ -1,5 +1,5 @@
 /** What came of a task, in words. No imports that need a language model, so the window can use it too. */
-import type { ListChange, Task, TaskState } from './types.ts';
+import type { ChannelChange, ListChange, Task, TaskState } from './types.ts';
 
 export const STATES: Record<TaskState, string> = {
   working: 'Working', waiting: 'Waiting for you', applying: 'Saving', done: 'Done', failed: 'Could not be done', stopped: 'Stopped', discarded: 'Discarded',
@@ -17,13 +17,24 @@ export function describeChange(c: ListChange): string {
   return `“${c.title}”: ${parts.join(', ')}`;
 }
 
+const names = (all: readonly { title: string }[]) => all.length > 3 ? titles(all.length) : all.map((e) => `“${e.title}”`).join(', ').replace(/, ([^,]*)$/, ' and $1');
+/** What came of a change to a channel, one line for each thing that was done. For one that was deleted see the runner, which names all of them at once. */
+export function describeEdit({ title, renamedFrom, off = [], back = [] }: ChannelChange): string[] {
+  return [
+    renamedFrom === undefined ? '' : `“${renamedFrom}” is now called “${title}”`,
+    off.length ? `${names(off)} will not be on “${title}”` : '', back.length ? `${names(back)} can be on “${title}” again` : '',
+  ].filter(Boolean);
+}
+
 /** More changes than this are only counted. */
 const NAMED = 2;
-/** What came of it: the lists that were changed, or the last thing that was said about it. */
-function outcome({ state, changes, log }: Task): string {
+/** What came of it: the lists or channels that were changed, or the last thing that was said about it. */
+function outcome({ state, changes, edits = [], log }: Task): string {
   const done = state === 'done' ? changes.filter((c) => c.done) : [];
   const last = log.at(-1);
   if (done.length > NAMED) return `${done.length} lists changed`;
+  const edited = state === 'done' && !done.length && !edits.some((e) => e.deleted) ? edits.filter((e) => e.done).flatMap(describeEdit) : [];
+  if (edited.length) return edited.length > NAMED ? `${edited.length} changes to your channels` : edited.join('. ');
   return done.length ? done.map(describeChange).join('. ') : last && last.who !== 'you' ? last.text : '';
 }
 /**

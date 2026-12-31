@@ -1,4 +1,4 @@
-import { cleanGenres, genresInTags, settle, watchable as ofVideos, withOverlay, type Card, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
+import { cleanGenres, genresInTags, genresOf, settle, watchable as ofVideos, withGenre, withOverlay, type Card, type GenreChange, type LaterItem, type Library, type ListCard } from '@jellymind/app-logic';
 import type { BaseItemDto, JellyfinClient } from '@jellymind/jellyfin';
 import type { ListChange } from '@jellymind/agents/types';
 import { artUrl } from './art.ts';
@@ -151,10 +151,9 @@ export class LibraryService {
     this.#matched = matched;
     return now() !== before;
   }
-  #genres(item: BaseItemDto): Pick<Card, 'genres' | 'matched'> {
+  #genres(item: BaseItemDto, change?: GenreChange): Pick<Card, 'genres' | 'matched' | 'byHand'> {
     const listed = cleanGenres(item.Genres ?? []);
-    const matched = [...new Set([...genresInTags(item.Tags ?? [], listed), ...(this.#matched[item.Id ?? ''] ?? [])])].filter((g) => !listed.includes(g));
-    return { genres: [...listed, ...matched], ...(matched.length ? { matched } : {}) };
+    return genresOf(listed, [...genresInTags(item.Tags ?? [], listed), ...(this.#matched[item.Id ?? ''] ?? [])], change);
   }
   /** From memory only. */
   known(id: string): Card | undefined {
@@ -238,7 +237,7 @@ export class LibraryService {
       duration: item.RunTimeTicks ? item.RunTimeTicks / TICKS : undefined,
       rating: item.CommunityRating ? Math.round(item.CommunityRating * 10) / 10 : undefined,
       ...(item.OfficialRating ? { certificate: item.OfficialRating } : {}),
-      ...this.#genres(item),
+      ...this.#genres(item, this.#data.genres.get(id)),
       overview: item.Overview ?? '',
       added: item.DateCreated ?? undefined,
       poster: episode ? seriesCard?.poster : primary ? artUrl(id, 'Primary', primary) : undefined,
@@ -495,6 +494,20 @@ export class LibraryService {
   /** Stars, 1 to 5, or none. Jellyfin is not told: its own ratings are for everyone. */
   async setRating(id: string, stars: number | undefined): Promise<void> {
     await this.#data.ratings.set(id, stars);
+  }
+
+  /** Puts a genre on a title, or takes it away, for this viewer. Jellyfin is not told: its genres are for everyone. */
+  async setGenre(id: string, genre: string, on: boolean): Promise<void> {
+    const { genres } = this.#genres(await this.item(id));
+    if (on && !genres.includes(genre) && !this.titles().some((t) => t.genres.includes(genre) || t.byHand?.removed.includes(genre))) throw new Error(`Your library has no genre “${genre}”`);
+    await this.#data.genres.set(id, withGenre(this.#data.genres.get(id), genre, on, genres.includes(genre)));
+  }
+  /** Back to an earlier change, or without one to the genres the title came with. */
+  async setGenres(id: string, change: GenreChange | undefined): Promise<void> {
+    await this.#data.genres.set(id, change);
+  }
+  async clearGenres(): Promise<void> {
+    await this.#data.genres.clear();
   }
 
   /** Take a title off Finish watching without marking it watched. */

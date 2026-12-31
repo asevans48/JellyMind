@@ -1,3 +1,5 @@
+import type { Card } from './types.ts';
+
 const NAMES: Record<string, string> = {
   'science fiction': 'Sci-fi', 'sci-fi': 'Sci-fi', scifi: 'Sci-fi', 'sci fi': 'Sci-fi', sf: 'Sci-fi',
   musical: 'Music', documentaries: 'Documentary', romantic: 'Romance', kids: 'Family', children: 'Family', 'game-show': 'Game Show',
@@ -53,3 +55,31 @@ export function genresInTags(tags: readonly string[], has: readonly string[] = [
   const plain = tags.map((t) => t.trim().toLowerCase());
   return KNOWN_GENRES.filter((g) => !has.includes(g) && plain.some((t) => TAGS[g]?.test(t)));
 }
+
+/** What the viewer changed about the genres of one title. No genre is in both. */
+export interface GenreChange { added: string[]; removed: string[] }
+
+/**
+ * The genres of a title: those the server lists, those JellyMind adds to them, and over both what the viewer did by
+ * hand. So nothing that is found out later brings back a genre that was taken away, or takes one that was added.
+ */
+export function genresOf(listed: readonly string[], found: readonly string[], change?: GenreChange): Pick<Card, 'genres' | 'matched' | 'byHand'> {
+  const { added = [], removed = [] } = change ?? {};
+  const stays = (g: string) => !removed.includes(g);
+  const matched = [...new Set(found)].filter((g) => !listed.includes(g) && !added.includes(g) && stays(g));
+  return {
+    genres: [...new Set([...listed.filter(stays), ...matched, ...added])], ...(matched.length ? { matched } : {}),
+    ...(change && (added.length || removed.length) ? { byHand: change } : {}),
+  };
+}
+/** The change with one genre put on the title or taken away. `there` when the title has that genre without the viewer's help. */
+export function withGenre(was: GenreChange | undefined, genre: string, on: boolean, there: boolean): GenreChange | undefined {
+  const [added, removed] = [was?.added ?? [], was?.removed ?? []].map((all) => all.filter((g) => g !== genre)) as [string[], string[]];
+  if (!on) removed.push(genre);
+  // One that was added stays the viewer's own, also when JellyMind has come to the same.
+  else if (!there || was?.added.includes(genre)) added.push(genre);
+  return added.length || removed.length ? { added, removed } : undefined;
+}
+/** Who put a genre on a title, when it was not the server. */
+export const addedBy = ({ matched, byHand }: Pick<Card, 'matched' | 'byHand'>, genre: string): 'viewer' | 'jellymind' | undefined =>
+  byHand?.added.includes(genre) ? 'viewer' : matched?.includes(genre) ? 'jellymind' : undefined;

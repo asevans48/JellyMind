@@ -21,6 +21,13 @@ The Console makes and changes playlists and collections: "create a playlist call
 comedies". It shows what would change and does nothing until you save it. In read-only mode those lists stay on
 this device. A finished task can be repeated by itself while the app is open.
 
+It also changes your channels: "take Night Ferry off the harbour channel", "put Night Ferry back on the harbour channel", or renames and deletes them.
+A title that is taken off stays off until you put it back. The guide has a button for the same on each programme.
+
+"Change genres" on the page of a movie or show adds one of your library's genres to it, or takes one away. That is yours alone: it wins
+over what Jellyfin lists and what JellyMind adds, counts in search, on genre pages and on channels, and is never sent to Jellyfin.
+Settings clears all such changes at once.
+
 My list has a History tab (also under Settings) with the movies and shows you watched or started. Narrow it to what was watched or added
 lately, then choose what to clear. Cleared titles count as not watched and no longer shape recommendations. With
 read-only mode off, this removes the marks from your server and cannot be undone.
@@ -43,7 +50,7 @@ found at gemma.ai/resources/terms.
 ## Running the server on Windows
 
 The JellyMind server runs beside Jellyfin on the same PC. It reads your library from Jellyfin and changes
-nothing there. Your ratings, lists and channels are kept in its own database.
+nothing there. Your ratings, genre changes, lists and channels are kept in its own database.
 
 1. **Install Node.js 24 or newer** from [nodejs.org](https://nodejs.org), with the normal installer.
 2. **Put JellyMind in a folder** such as `C:\JellyMind`: download it as a ZIP from GitHub and unpack it, or use `git clone`.

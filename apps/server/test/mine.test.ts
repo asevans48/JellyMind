@@ -74,6 +74,16 @@ describe.each(stores)('what a server keeps for its viewers, on %s', (_name, open
     await call('child', 'mine/remove', { kind: 'later', all: true });
     expect((await mine('demo')).rows).toEqual([{ kind: 'later', id: kite, value: { rank: 1 } }, rating(orbit, 5)]);
   });
+  it('keeps the genres a viewer changed by hand', async () => {
+    const genres = (added: string[], removed: string[]): MineRow => ({ kind: 'genres', id: tide, value: { added, removed } });
+    expect((await put('demo', genres(['Comedy'], []))).status).toBe(200);
+    await put('demo', genres(['Comedy', 'Children\'s'], ['Sci-fi']));
+    expect(await rowsOf('demo', 'genres')).toEqual([genres(['Comedy', 'Children\'s'], ['Sci-fi'])]);
+    expect(await rowsOf('other', 'genres')).toEqual([]);
+    expect((await put('demo', genres(Array.from({ length: MOST.genres + 1 }, (_, i) => `g${i}`), []))).status).toBe(400);
+    await call('demo', 'mine/remove', { kind: 'genres', all: true });
+    expect(await rowsOf('demo', 'genres')).toEqual([]);
+  });
   it('goes by the sign-in, whatever a request says about who is asking', async () => {
     const claims = { viewer: USER_ID, userId: USER_ID, user: USER_ID, source: 'mock' };
     const as = { 'X-JellyMind-User': USER_ID };

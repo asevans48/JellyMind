@@ -63,6 +63,21 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
     expect(ids((await c.search('ranger', { filter: { types: ['Series'] } })).titles)).toEqual(['pines']);
     await c.close();
   });
+  it('counts titles that the viewer put under a genre, with words and without', async () => {
+    const c = await core();
+    await c.embedded();
+    const sciFi = { ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, genres: ['Sci-fi'] } };
+    expect(ids((await c.find(sciFi)).titles).toSorted()).toEqual(['orbit', 'sun']);
+    expect(ids((await c.find(sciFi, { also: ['ferry'], not: ['sun'] })).titles).toSorted()).toEqual(['ferry', 'orbit']);
+    const words = { ...sciFi, semanticQuery: 'a passenger lost between harbours' };
+    expect(ids((await c.find(words)).titles)).not.toContain('ferry');
+    expect(ids((await c.find(words, { also: ['ferry'] })).titles)[0]).toBe('ferry');
+    // The rest of the filter holds for those as well.
+    expect(ids((await c.find({ ...sciFi, filters: { ...sciFi.filters, types: ['Series'] } }, { also: ['ferry'] })).titles)).not.toContain('ferry');
+    // What the model reads of a title has nothing of it.
+    expect(c.items.get('ferry')?.genres).not.toContain('Sci-fi');
+    await c.close();
+  });
   it('offers episodes only when their own words match', async () => {
     const c = await core();
     await c.embedded();

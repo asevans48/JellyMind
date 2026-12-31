@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
 import { Refusal, type Runner } from '@jellymind/agents';
 import { LINEUP, RUNTIMES, settle, tasteOf, type ChannelDraft } from '@jellymind/app-logic';
-import { channelSchema, ChannelIdSchema, loadConfig, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
+import { channelSchema, ChannelIdSchema, loadConfig, MOST, QueryPlanSchema, type AppConfig, type JellyfinConfig } from '@jellymind/contracts';
 import { JellyfinClient, JellyfinError } from '@jellymind/jellyfin';
 import { z } from 'zod';
 import { OpenAiCompatibleProvider } from '@jellymind/ai';
@@ -204,7 +204,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     return core.view().usable ? core.standouts(id, atLeast) : undefined;
   }, async (text) => {
     const { core } = live();
-    return core.view().usable ? titlesFor(core, text) : undefined;
+    return core.view().usable ? titlesFor(core, text, library.titles()) : undefined;
   });
   let remote: ServerData | undefined;
   let stopped = false;
@@ -421,6 +421,7 @@ async function readyToSignIn(o: Options): Promise<JellyfinClient> {
 
 const ChannelSchema = channelSchema(z.custom<number>((v) => RUNTIMES.includes(v as number))) satisfies z.ZodType<ChannelDraft, unknown>;
 const TaskId = z.uuid();
+const GenreName = z.string().min(1).max(MOST.genreName);
 const AgentChange = z.object({ name: z.string().trim().max(100).optional(), when: z.enum(['manual', 'daily', 'library']).optional(), auto: z.boolean().optional(), enabled: z.boolean().optional() });
 const Prompt = z.string().trim().max(500);
 const AskOptions = z.object({ before: QueryPlanSchema.optional(), plan: QueryPlanSchema.optional() });
@@ -546,6 +547,9 @@ const handlers: Handlers = {
   },
   setHidden: (id, on) => live().library.setHidden(Id.parse(id), on === true),
   setRating: (id, stars) => live().library.setRating(Id.parse(id), z.int().min(1).max(5).optional().parse(stars)),
+  setGenre: (id, genre, on) => live().library.setGenre(Id.parse(id), GenreName.parse(genre), on === true),
+  setGenres: (id, change) => live().library.setGenres(Id.parse(id), z.object({ added: GenreName.array().max(MOST.genres), removed: GenreName.array().max(MOST.genres) }).optional().parse(change)),
+  clearGenres: () => live().library.clearGenres(),
   setLater: (id, on, place) => live().library.setLater(Id.parse(id), on === true, z.int().min(0).optional().parse(place)),
   channels: () => live().channels.list(),
   channel: (id, options) => live().channels.page(ChannelIdSchema.parse(id), z.object({ entries: z.int().min(1).max(LINEUP).optional() }).optional().parse(options)?.entries),

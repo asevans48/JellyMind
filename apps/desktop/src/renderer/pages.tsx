@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, laterLine, left, progress, related, runtime,
+  addedBy, episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, laterLine, left, progress, related, runtime,
   DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Library, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
@@ -9,6 +9,7 @@ import { api, message } from './bridge.ts';
 import { Art, Bar, Collage, Grid, IconButton, LaterButton, ListTile, Rating, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
 import { setSounds, soundsOn } from './sounds.ts';
+import { GenreChanges, TitleGenres } from './title-genres.tsx';
 import { keptIn, sized, useStore } from './store.tsx';
 
 const useHome = () => {
@@ -274,10 +275,11 @@ export function Genres() {
 export function GenrePage({ genres }: { genres: string[] }) {
   const { library, back } = useStore();
   const cards = filterCards(library.titles, { genres });
-  const added = cards.filter((c) => genres.some((g) => c.matched?.includes(g))).length;
+  const by = (who: ReturnType<typeof addedBy>) => cards.filter((c) => genres.some((g) => addedBy(c, g) === who)).length;
+  const [added, own] = [by('jellymind'), by('viewer')];
   return (
     <main className="page">
-      <Heading title={genres.join(' + ')} sub={`${cards.length} ${cards.length === 1 ? 'title' : 'titles'} · ${cards.filter((c) => !c.played).length} unwatched${added ? ` · ${added} added by JellyMind` : ''}`} back={back} />
+      <Heading title={genres.join(' + ')} sub={`${cards.length} ${cards.length === 1 ? 'title' : 'titles'} · ${cards.filter((c) => !c.played).length} unwatched${added ? ` · ${added} added by JellyMind` : ''}${own ? ` · ${own} added by you` : ''}`} back={back} />
       <Browse page={`genre:${genres.join()}`} cards={cards} genres={genres} kinds />
     </main>
   );
@@ -539,7 +541,7 @@ export function TitlePage({ id }: { id: string }) {
         <div className="hero-text">
           <h1>{card.title}</h1>
           <p className="meta strong">{facts(card.year, card.type === 'Series' ? seasons.filter(Boolean).length > 0 && `${seasons.filter(Boolean).length} ${seasons.filter(Boolean).length === 1 ? 'season' : 'seasons'}` : runtime(card.duration), stars(card), d?.quality.split(' · ')[0])}</p>
-          <p className="chips">{card.genres.map((g) => <button type="button" className="pill" key={g} title={card.matched?.includes(g) ? 'Added by JellyMind' : undefined} onClick={() => go({ name: 'genre', genres: [g] })}>{card.matched?.includes(g) && <Spark />}{g}</button>)}</p>
+          <TitleGenres card={card} />
           <p className="overview">{card.overview}</p>
           {card.position > 0 && <p className="resume-line"><Bar value={progress(card)} /><span className="meta">{runtime(left(card))} left</span></p>}
           {card.type === 'Series' && next && <p className="meta strong">{next.position ? 'Continue' : 'Next up'}: {facts(episodeCode(next), next.title, runtime(next.position ? left(next) : next.duration))}</p>}
@@ -820,6 +822,7 @@ export function Settings() {
       <IndexPanel />
       <AiPanel />
       <Speaking />
+      <GenreChanges kept={keptIn(library)} />
       <section className="panel">
         <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
         <p>{status.readOnly

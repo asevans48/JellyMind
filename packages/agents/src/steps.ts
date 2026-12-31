@@ -3,7 +3,7 @@ import { hasRules, readWish } from '@jellymind/app-logic';
 import { nameless } from './channel-names.ts';
 import { isListStep, type ChannelEdit, type ChannelStep, type Job, type ListKind, type SortBy, type Step } from './types.ts';
 
-const START = 'create|make|build|start|put together|set up|add|put|include|remove|take|drop|delete|get rid of|rename|call|name|sort|order|arrange|shuffle|fill|keep|update|refresh|change the name|i do(?:n[\'’]?t| not) want';
+const START = '(?:bring|let)(?= .+ back)|leave(?= .+ (?:off|out))|create|make|build|start|put together|set up|add|put|include|remove|take|drop|delete|get rid of|rename|call|name|sort|order|arrange|shuffle|fill|keep|update|refresh|change the name|i do(?:n[\'’]?t| not) want';
 /** Where one job ends and the next begins. */
 const NEXT = new RegExp(`\\s*(?:;|\\.\\s|,?\\s+(?:and then|then|and)\\s|,\\s)\\s*(?=(?:${START})\\s)`, 'i');
 const POLITE = /^(?:(?:hey|ok|okay|please|now|also|then|can you|could you|would you|will you|i want you to|i want to|i would like to|i['’]d like to|i['’]d like you to|let['’]?s|go ahead and)[,\s]+)+/i;
@@ -211,10 +211,49 @@ function readEdit(text: string, isList: (name: string) => boolean, onList: boole
   // "Low Tide from my comedy channel" is about a title.
   return sure(what) && (known(what) || !/\s(?:from|off|out of)\s/i.test(what)) ? { do: 'deleteChannel', channel: what } : undefined;
 }
+/** What comes before a title that should not play on a channel, or may again, and what stands between it and the channel. */
+const TITLES: readonly { do: 'takeOffChannel' | 'putBackOnChannel'; said: RegExp; between: RegExp }[] = [
+  { do: 'takeOffChannel', said: /^(?:take|remove|drop|delete|get rid of|pull|cut|leave|keep)\s+(.+)$/i, between: /\s+(?:off of|off|out of|from)\s+/gi },
+  { do: 'takeOffChannel', said: /^(?:get|(?:i|we) want)\s+(.+)$/i, between: /\s+(?:off of|off|out of)\s+/gi },
+  {
+    do: 'takeOffChannel', between: /\s+(?:on|in)\s+/gi,
+    said: /^(?:(?:i|we) (?:(?:do not|don['’]?t) (?:want|need)|no longer (?:want|need))(?: to (?:see|have))?|no more|stop (?:playing|showing)|(?:do not|don['’]?t|never) (?:play|show|put))\s+(.+?)(?:\s+(?:any ?more|any longer|again))?$/i,
+  },
+  { do: 'putBackOnChannel', said: /^(?:put|add|include|allow)\s+(.+?)(?:\s+again)?$/i, between: /\s+(?:back\s+)?(?:on to|onto|on|into|in|to)\s+/gi },
+  { do: 'putBackOnChannel', said: /^(?:bring|let|get|return|restore|have)\s+(.+)$/i, between: /\s+back\s+(?:on to|onto|on|into|in|to)\s+/gi },
+  { do: 'putBackOnChannel', said: /^(?:let|play|show|have)\s+(.+)\s+again$/i, between: /\s+(?:on|in)\s+/gi },
+];
+/**
+ * Single titles that a channel should leave out, or may play again. The channel is one there is, or is called a channel,
+ * or is the one talked about last. Everything else is left to the lists.
+ */
+function readTitles(text: string, isList: (name: string) => boolean, onList: boolean, { known, last }: KnownChannels): ChannelEdit | undefined {
+  const said = text.replace(/[,\s]+(?:please|thanks|thank you)$/i, '');
+  const step = (what: ChannelEdit['do'], find: string, channel?: string): ChannelEdit | undefined => {
+    const titles = unquote(find.replace(/^(?:off|back)\s+(?=\S)/i, ''));
+    return titles ? { do: what, ...(channel === undefined || THIS.test(channel) ? {} : { channel: unquote(channel) }), find: titles } : undefined;
+  };
+  for (const kind of TITLES) {
+    const words = kind.said.exec(said)?.[1];
+    if (words === undefined) continue;
+    const places = [...words.matchAll(kind.between)].map((x): [string, string] => [words.slice(0, x.index), unquote(words.slice(x.index + x[0].length))]);
+    // A name that both a list and a channel have is left to the lists too, where it becomes a question.
+    const at = places.find(([, name]) => !LISTS.test(name) && known(name) && (saysChannel(name) || !isList(name)))
+      ?? places.findLast(([, name]) => (last && THIS.test(name)) || (saysChannel(name) && (nameless(name) || (OWN.test(name) && /\bchannels?\b/i.test(name)) || (!onList && !isList(name)))));
+    if (at) return step(kind.do, ...at);
+  }
+  if (!last || onList) return undefined;
+  // "Take Low Tide off", with a channel on the table.
+  const off = /^(?:take|remove|drop|delete|get rid of|leave|keep)\s+(.+?)(\s+(?:off|out))?$/i.exec(said);
+  const on = /^(?:put|add|bring|let|include)\s+(.+?)(?:\s+back)?(?:\s+(?:on|in))?$/i.exec(said);
+  const what = unquote((off ?? on)?.[1] ?? '');
+  if (!what || (/^(?:leave|keep)/i.test(said) && !off?.[2]) || LISTS.test(what) || saysChannel(what) || known(what) || isList(what) || /\s(?:from|off|out of|to|into)\s/i.test(what)) return undefined;
+  return step(off ? 'takeOffChannel' : 'putBackOnChannel', what);
+}
 /** "The comedy channel and the crime channel", "the comedy and crime channels". */
 function apart(edit: ChannelEdit, known: (name: string) => boolean): ChannelEdit[] {
   const { channel } = edit;
-  if (edit.do !== 'deleteChannel' || !channel || known(channel)) return [edit];
+  if (edit.do === 'renameChannel' || !channel || known(channel)) return [edit];
   const names = channel.split(/\s*(?:,\s*(?:and\s+)?|\s+and\s+)/i).filter(Boolean);
   const each = /\b(?:channels|stations)$/i.test(channel) || names.every(saysChannel);
   return each && names.length > 1 ? names.map((name) => ({ ...edit, channel: name })) : [edit];
@@ -238,7 +277,13 @@ export function readSteps(text: string, known: (name: string) => boolean, last =
       steps.push(...apart(edit, channels.known));
       continue;
     }
-    const step = readChannel(words) ?? readOne(words, known, last || steps.some(isListStep));
+    const channel = readChannel(words);
+    const titles = channel ? undefined : readTitles(words, known, onList, { known: channels.known, last: before ? !isListStep(before) : channels.last });
+    if (titles) {
+      steps.push(...apart(titles, channels.known));
+      continue;
+    }
+    const step = channel ?? readOne(words, known, last || steps.some(isListStep));
     if (!step) {
       // The name of a title may begin like a job: "with The Office, Keep Breathing and The Middle".
       const whole = readChannel(said.replace(POLITE, '').trim());
@@ -252,13 +297,14 @@ export function readSteps(text: string, known: (name: string) => boolean, last =
 /** Asks to make a channel, whether or not the rest is understood. */
 export const makesChannel = (text: string): boolean => channelIn(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, '')) !== undefined;
 
-/** Asks to rename or delete a channel. Where a title may be typed as well, it has to be plain: "Drop Station Seven" may be a film. */
+/** Asks to change or delete a channel. Where a title may be typed as well, it has to be plain: "Drop Station Seven" may be a film. */
 function editsChannel(text: string): boolean {
-  const edit = readEdit(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, ''), () => false, false, NO_CHANNELS);
+  const words = text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, '');
+  const edit = readEdit(words, () => false, false, NO_CHANNELS) ?? readTitles(words, () => false, false, NO_CHANNELS);
   if (!edit) return false;
   if (edit.all) return true;
   const { channel = '' } = edit;
-  return !nameless(channel) && OWN.test(channel) && (/\bchannels?\b/i.test(channel) || /^(?:my|our)\s/i.test(channel)) && (edit.do === 'deleteChannel' || edit.title !== undefined);
+  return !nameless(channel) && OWN.test(channel) && (/\bchannels?\b/i.test(channel) || /^(?:my|our)\s/i.test(channel)) && (edit.do !== 'renameChannel' || edit.title !== undefined);
 }
 
 /** A job for the console, typed where a title to watch was expected. */

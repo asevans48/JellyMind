@@ -236,6 +236,14 @@ describe('what may join a channel', () => {
     expect(joins([t(['Sci-fi', 'Western'], undefined, { matched: ['Western'] })], t(['Sci-fi']))).toBe(true);
     expect(joins([t(['Comedy'])], t(['Comedy', 'Animation'], undefined, { matched: ['Animation'] }))).toBe(false);
   });
+  it('takes a genre the viewer added like one from a tag, and goes by the ones they took away', () => {
+    const own = { byHand: { added: ['Western'], removed: [] } };
+    expect(joins([t(['Sci-fi'])], t(['Sci-fi', 'Western'], undefined, own))).toBe(true);
+    expect(joins([t(['Comedy'])], t(['Comedy', 'Animation'], undefined, { byHand: { added: ['Animation'], removed: [] } }))).toBe(false);
+    // Added, it is something in common.
+    expect(joins([t(['Western'])], t(['Drama']))).toBe(false);
+    expect(joins([t(['Drama', 'Mystery'])], t(['Crime', 'Mystery'], undefined, { byHand: { added: ['Mystery'], removed: [] } }))).toBe(true);
+  });
   it('needs a genre in common, where both have any', () => {
     expect(joins([t(['Comedy'])], t(['Drama']))).toBe(false);
     expect(joins([t(['Comedy']), t(['Drama'])], t(['Drama', 'Romance']))).toBe(true);

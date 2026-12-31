@@ -440,8 +440,8 @@ export class Core {
 
   // ---- Asking it ----
 
-  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal | undefined; viewer?: string | undefined } = {}): Promise<SearchAnswer> {
-    const { filter = {}, limit = 60, episodes = 12, signal, viewer } = options;
+  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal | undefined; viewer?: string | undefined; also?: ReadonlySet<string> } = {}): Promise<SearchAnswer> {
+    const { filter = {}, limit = 60, episodes = 12, signal, viewer, also } = options;
     const words = text.trim();
     if (!words) return { titles: [], episodes: [], meaning: false };
     const asked = await embedQuery(words, this.#ready().map((e) => this.#embedderFor(e, 'query', viewer)), signal);
@@ -449,11 +449,14 @@ export class Core {
     const types = filter.types ?? TITLES;
     const wantsTitles = types.filter((t) => t !== 'Episode');
     const one = async (of: ItemType[], size: number): Promise<Found[]> => {
-      const f = { ...filter, types: of };
-      const [byWord, near] = await Promise.all([
-        this.#store.lexical(words, f, size),
-        asked ? this.#store.nearest(asked.fingerprint, asked.vector, f, size) : [],
-      ]);
+      // The store does not know the viewer's own genres, so with those it gives everything, to choose from here.
+      const own = also?.size ? { ...filter, types: of } : undefined;
+      const [f, most] = own ? [{ ...own, genres: undefined }, Math.max(size, this.#items.size)] : [{ ...filter, types: of }, size];
+      const kept = (hits: Hit[]) => (own ? hits.filter((h) => fits(this.#items.get(h.id), own, also)).slice(0, size) : hits);
+      const [byWord, near] = (await Promise.all([
+        this.#store.lexical(words, f, most),
+        asked ? this.#store.nearest(asked.fingerprint, asked.vector, f, most) : [],
+      ])).map(kept) as [Hit[], Hit[]];
       return this.#merge(words, byWord, near, of, filter).slice(0, size);
     };
     const [titles, parts] = await Promise.all([
@@ -493,8 +496,11 @@ export class Core {
     return llm && planPrompt(text, llm, this.#vocabulary(lists), signal ? { signal } : {});
   }
 
-  /** Carries out a plan. `only` and `not` are ids that depend on the viewer, such as what they have watched. */
-  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; limit?: number; visible?: Visible; signal?: AbortSignal; viewer?: string } = {}): Promise<PlanAnswer> {
+  /**
+   * Carries out a plan. `only`, `not` and `also` are ids that depend on the viewer: `not` may be what they have watched, and
+   * `also` are titles they put under the genres that are asked for.
+   */
+  async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; also?: string[] | undefined; limit?: number; visible?: Visible; signal?: AbortSignal; viewer?: string } = {}): Promise<PlanAnswer> {
     const { limit = 60, visible, signal, viewer } = options;
     const { filters: f, sort } = plan;
     const filter: Filter = {
@@ -504,6 +510,7 @@ export class Core {
     };
     const only = options.only && new Set(options.only);
     const not = new Set(options.not);
+    const also = new Set(options.also);
     const open = (id: string) => (visible?.has(id) ?? true) && !not.has(id) && (only?.has(id) ?? true);
     const arrange = (list: Found[]) => {
       const kept = list.filter((x) => open(x.id));
@@ -519,15 +526,15 @@ export class Core {
     const reference = named && { id: named.item.id, score: named.score };
     const text = [plan.semanticQuery, plan.lexicalQuery].filter(Boolean).join(' ');
     if (plan.intent === 'similar_to' && reference) {
-      const alike = (await this.similar(reference.id, 200, visible)).filter((x) => matches(this.#items.get(x.id), filter));
+      const alike = (await this.similar(reference.id, 200, visible)).filter((x) => fits(this.#items.get(x.id), filter, also));
       return { titles: arrange(alike), episodes: [], meaning: true, reference };
     }
     if (text) {
       // Enough to still fill the page after the viewer's own limits.
-      const found = await this.search(text, { filter, signal, viewer, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible ? { episodes: 200 } : {}) });
+      const found = await this.search(text, { filter, signal, viewer, also, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible ? { episodes: 200 } : {}) });
       return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference };
     }
-    const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && matches(i, filter));
+    const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && fits(i, filter, also));
     const titles = all.toSorted((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).map((i): Found => ({ id: i.id, score: i.rating ?? 0, why: [] }));
     return { titles: arrange(titles), episodes: [], meaning: false, reference };
   }
@@ -633,6 +640,9 @@ function matches(i: IndexItem | undefined, f: Filter): boolean {
     (f.maxRuntime === undefined || (i.runtime ?? Infinity) <= f.maxRuntime) && (f.minRating === undefined || (i.rating ?? 0) >= f.minRating)
   );
 }
+
+/** The same, where the viewer put some titles under the genres by hand. */
+const fits = (i: IndexItem | undefined, f: Filter, also: ReadonlySet<string> | undefined): boolean => matches(i, i && also?.has(i.id) ? { ...f, genres: undefined } : f);
 
 /** How much two titles share in genres, people and age, from 0 to 1. */
 function onPaper(a: IndexItem, b: IndexItem): number {

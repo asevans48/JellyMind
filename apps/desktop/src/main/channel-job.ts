@@ -124,7 +124,7 @@ export async function workOut(step: ChannelStep, loose: boolean, { titles, chann
 }
 
 /** As the editor would save it. */
-export function draftOf({ title, seeds, alike, rules, unwatched }: Pick<ChannelPlan, 'title' | 'seeds' | 'alike' | 'rules' | 'unwatched'>): ChannelDraft {
-  const common = { title, seed: newSeed(), ...(unwatched ? { unwatched } : {}) };
+export function draftOf({ title, seeds, alike, rules, unwatched, without }: Pick<ChannelPlan, 'title' | 'seeds' | 'alike' | 'rules' | 'unwatched' | 'without'>): ChannelDraft {
+  const common = { title, seed: newSeed(), ...(unwatched ? { unwatched } : {}), ...(without?.length ? { without: without.map((e) => e.id) } : {}) };
   return seeds.length ? { ...common, items: seeds.map((s) => s.id), alike } : { ...common, rules: rules ?? {} };
 }

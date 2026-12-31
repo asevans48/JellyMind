@@ -1,4 +1,4 @@
-import type { Channel, ChannelDraft, OverlayEntry, Place } from '@jellymind/app-logic';
+import type { Channel, ChannelDraft, GenreChange, OverlayEntry, Place } from '@jellymind/app-logic';
 import { ChannelStore } from './channel-store.ts';
 import { LocalLists, type LocalList } from './local-lists.ts';
 import { Overlay } from './overlay.ts';
@@ -22,6 +22,13 @@ export interface Ratings {
   all(): [string, number][];
   /** Without stars the rating is taken away. */
   set(id: string, stars: number | undefined): Done;
+}
+export interface Genres {
+  get(id: string): GenreChange | undefined;
+  all(): [string, GenreChange][];
+  /** Without a change the title has the genres it came with. */
+  set(id: string, change: GenreChange | undefined): Done;
+  clear(): Done;
 }
 export interface Lists {
   all(): readonly LocalList[];
@@ -66,34 +73,41 @@ export interface ViewerData {
   /** Not interested. */
   readonly hidden: Marks;
   readonly ratings: Ratings;
+  /** What was changed about genres by hand. */
+  readonly genres: Genres;
   readonly lists: Lists;
   readonly later: Queue;
   readonly channels: Channels;
 }
 
-class RatingFile implements Ratings {
-  readonly #file: KeptFile<Record<string, number>>;
-  #stars: Record<string, number>;
-  constructor(file: KeptFile<Record<string, number>>) {
+/** One thing for each title. */
+class EachFile<T> {
+  readonly #file: KeptFile<Record<string, T>>;
+  #kept: Record<string, T>;
+  constructor(file: KeptFile<Record<string, T>>) {
     this.#file = file;
-    this.#stars = this.#file.read() ?? {};
+    this.#kept = this.#file.read() ?? {};
   }
-  get(id: string): number | undefined {
-    return this.#stars[id];
+  get(id: string): T | undefined {
+    return this.#kept[id];
   }
-  all(): [string, number][] {
-    return Object.entries(this.#stars);
+  all(): [string, T][] {
+    return Object.entries(this.#kept);
   }
-  set(id: string, stars: number | undefined): void {
-    const { [id]: _, ...rest } = this.#stars;
-    this.#stars = stars === undefined ? rest : { ...rest, [id]: stars };
-    this.#file.write(this.#stars);
+  set(id: string, value: T | undefined): void {
+    const { [id]: _, ...rest } = this.#kept;
+    this.#kept = value === undefined ? rest : { ...rest, [id]: value };
+    this.#file.write(this.#kept);
+  }
+  clear(): void {
+    this.#kept = {};
+    this.#file.write(this.#kept);
   }
 }
 
 /** On this device, with a place for each. Without `file` it lasts as long as the app. */
 export const onDevice = (file: <T>(name: string) => KeptFile<T> = () => inMemory()): ViewerData => ({
-  kept: 'device', marks: new Overlay(file('changes')), hidden: new Overlay(file('not-interested')), ratings: new RatingFile(file('ratings')),
+  kept: 'device', marks: new Overlay(file('changes')), hidden: new Overlay(file('not-interested')), ratings: new EachFile(file('ratings')), genres: new EachFile(file('genres')),
   lists: new LocalLists(file('lists')), later: new WatchLater(file('watch-later')), channels: new ChannelStore(file('channels')),
 });
 

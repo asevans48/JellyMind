@@ -115,15 +115,44 @@ describe('reading a job without a model', () => {
     expect(on('remove Petrol Station', true)).toEqual([{ do: 'remove', find: 'Petrol Station' }]);
     expect(on('remove Station Seven from Space Station')).toEqual([{ do: 'remove', list: 'Space Station', find: 'Station Seven' }]);
     // Taking a title off a channel is not deleting the channel.
-    expect(on('remove Low Tide from the comedy channel')).toEqual([{ do: 'remove', list: 'the comedy channel', find: 'Low Tide' }]);
-    expect(on('I don’t want westerns on my comedy channel')).toBeUndefined();
+    expect(on('remove Low Tide from the comedy channel')).toEqual([{ do: 'takeOffChannel', channel: 'the comedy channel', find: 'Low Tide' }]);
+    expect(on('add Low Tide to Space Station')).toEqual([{ do: 'add', list: 'Space Station', find: 'Low Tide' }]);
+    expect(on('remove Low Tide from the comedy channel playlist')).toEqual([{ do: 'remove', list: 'the comedy channel playlist', find: 'Low Tide' }]);
+    expect(on('add Low Tide to Rainy Days')).toEqual([{ do: 'add', list: 'Rainy Days', find: 'Low Tide' }]);
     expect(on('I don’t want to watch the comedy channel')).toBeUndefined();
   });
+  it.each([
+    ['take Low Tide off the comedy channel', 'Low Tide', 'the comedy channel'], ['remove Low Tide from the channel Comedy', 'Low Tide', 'the channel Comedy'],
+    ['take Low Tide off Comedy', 'Low Tide', 'Comedy'], ['take off Low Tide from the comedy channel', 'Low Tide', 'the comedy channel'],
+    ['could you please take Low Tide off of my comedy channel?', 'Low Tide', 'my comedy channel'], ['get Low Tide off the comedy channel', 'Low Tide', 'the comedy channel'],
+    ['keep Low Tide off the comedy channel', 'Low Tide', 'the comedy channel'], ['leave Low Tide out of the comedy channel', 'Low Tide', 'the comedy channel'],
+    ['don’t play Low Tide on the comedy channel any more', 'Low Tide', 'the comedy channel'], ['stop playing Low Tide on Comedy', 'Low Tide', 'Comedy'],
+    ['I don’t want Low Tide on the comedy channel', 'Low Tide', 'the comedy channel'], ['no more Low Tide on the comedy channel', 'Low Tide', 'the comedy channel'],
+    ['take Out from Under off the comedy channel', 'Out from Under', 'the comedy channel'], ['take Lost in Fog off Tales from the Dark', 'Lost in Fog', 'Tales from the Dark'],
+    ['take Low Tide and Night Ferry off the comedy channel', 'Low Tide and Night Ferry', 'the comedy channel'], ['take "Low Tide" off my westerns channel', 'Low Tide', 'my westerns channel'],
+  ])('a title that should be off a channel: %s', (text, find, channel) => expect(edit(text)).toEqual([{ do: 'takeOffChannel', channel, find }]));
+  it.each([
+    ['put Low Tide back on the comedy channel', 'Low Tide', 'the comedy channel'], ['put Low Tide back on Comedy', 'Low Tide', 'Comedy'], ['add Low Tide to the comedy channel', 'Low Tide', 'the comedy channel'],
+    ['add Low Tide back to the channel Comedy', 'Low Tide', 'the channel Comedy'], ['bring Low Tide back to the comedy channel', 'Low Tide', 'the comedy channel'],
+    ['let Low Tide back on the comedy channel', 'Low Tide', 'the comedy channel'], ['play Low Tide on the comedy channel again', 'Low Tide', 'the comedy channel'],
+    ['allow Low Tide on the comedy channel again', 'Low Tide', 'the comedy channel'],
+  ])('a title that may be on a channel again: %s', (text, find, channel) => expect(edit(text)).toEqual([{ do: 'putBackOnChannel', channel, find }]));
+  it('takes a title off the channel that was talked about last', () => {
+    expect(edit('take Low Tide off', { last: true })).toEqual([{ do: 'takeOffChannel', find: 'Low Tide' }]);
+    expect(edit('take Low Tide off it', { last: true })).toEqual([{ do: 'takeOffChannel', find: 'Low Tide' }]);
+    expect(edit('remove Low Tide', { last: true })).toEqual([{ do: 'takeOffChannel', find: 'Low Tide' }]);
+    expect(edit('put Low Tide back', { last: true })).toEqual([{ do: 'putBackOnChannel', find: 'Low Tide' }]);
+    expect(edit('remove Low Tide', { onList: true })).toEqual([{ do: 'remove', find: 'Low Tide' }]);
+    expect(edit('take Low Tide off the comedy channel and rename it to Laughs')).toEqual([{ do: 'takeOffChannel', channel: 'the comedy channel', find: 'Low Tide' }, { do: 'renameChannel', title: 'Laughs' }]);
+    expect(edit('take Low Tide off the comedy channel and put Night Ferry back on the Halloween channel')).toEqual([
+      { do: 'takeOffChannel', channel: 'the comedy channel', find: 'Low Tide' }, { do: 'putBackOnChannel', channel: 'the Halloween channel', find: 'Night Ferry' },
+    ]);
+  });
   it('sends a change to a channel to the console, and nothing that may be a title', () => {
-    for (const text of ['delete my comedy channel', 'rename the comedy channel to Laughs', 'call my westerns channel Dusty Trails', 'delete all my channels', 'I don’t want the westerns channel any more', 'drop my crime station']) {
+    for (const text of ['delete my comedy channel', 'rename the comedy channel to Laughs', 'call my westerns channel Dusty Trails', 'delete all my channels', 'I don’t want the westerns channel any more', 'drop my crime station', 'take Low Tide off the comedy channel', 'put Low Tide back on my westerns channel', 'don’t play Low Tide on the comedy channel']) {
       expect([text, isJob(text)]).toEqual([text, true]);
     }
-    for (const text of ['Drop Station Seven', 'remove the last station', 'Call the Midnight Station', 'a channel I don’t want', 'I don’t want to watch the news channel', 'delete the channel', 'call it Channel Zero']) {
+    for (const text of ['Drop Station Seven', 'remove the last station', 'Call the Midnight Station', 'a channel I don’t want', 'I don’t want to watch the news channel', 'delete the channel', 'call it Channel Zero', 'take me to the comedy channel', 'something to put on tonight', 'keep off the grass']) {
       expect([text, isJob(text)]).toEqual([text, false]);
     }
   });

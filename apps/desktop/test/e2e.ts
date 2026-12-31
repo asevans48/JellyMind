@@ -465,6 +465,51 @@ try {
     await shot('theme');
     assert.equal(mock.writes.length, before);
   });
+  await step('genres are changed by hand, count everywhere, and are put back', async () => {
+    const genres = page.getByRole('group', { name: 'Genres' });
+    const genre = (name: string) => genres.getByRole('button', { name, exact: true });
+    const ferry = page.locator('.grid .card-main', { hasText: 'Night Ferry' });
+    const open = async () => {
+      await tab('Movies');
+      await ferry.click();
+      await page.locator('.hero h1', { hasText: 'Night Ferry' }).waitFor();
+    };
+    await open();
+    const first = (await genres.locator('.pill').first().textContent()) ?? '';
+    await button('Change genres').click();
+    await page.getByLabel('Genre to add').selectOption('Western');
+    await button('Add genre').click();
+    await genre('Western, added by you').waitFor();
+    await button(`Take away ${first}`).click();
+    await page.getByText(`You added Western and took away ${first}`).waitFor();
+    await shot('genres-by-hand');
+    // On the page of that genre, and in a search for it.
+    await genre('Western, added by you').click();
+    await ferry.waitFor();
+    await page.getByText('1 added by you').waitFor();
+    await shot('genre-by-hand-page');
+    await page.getByLabel('Search', { exact: true }).fill('western movies');
+    await button('Remove Western').waitFor();
+    await page.locator('.card-main', { hasText: 'Night Ferry' }).first().waitFor();
+    await page.getByLabel('Search', { exact: true }).fill('');
+    // One step back, and then all of them.
+    await open();
+    await button('Change genres').click();
+    await button(`Put ${first} back`).click();
+    await genre(first).waitFor();
+    await page.locator('.toast', { hasText: `${first} is back on Night Ferry` }).getByRole('button', { name: 'Undo' }).click();
+    await genre(first).waitFor({ state: 'detached' });
+    await button('Settings').click();
+    await page.getByText('You added or took away genres on 1 title').waitFor();
+    await button('Clear 1 genre change on this device').click();
+    await page.locator('.toast', { hasText: 'Genre changes on this device cleared' }).getByRole('button', { name: 'Undo' }).click();
+    await button('Clear 1 genre change on this device').waitFor();
+    await open();
+    await button('Undo all genre changes').click();
+    await genre(first).waitFor();
+    await genre('Western, added by you').waitFor({ state: 'detached' });
+    assert.equal(mock.writes.length, before);
+  });
   await step('the console makes a list on this device, and an agent of it', async () => {
     const task = await job('create a playlist called Evenings with drama movies under 2 hours');
     await state(task, 'Waiting for you');
@@ -1034,6 +1079,43 @@ try {
         await tab('Channels');
         await row('Office hours').waitFor();
       });
+      await step('a title is taken off a channel from the chat, after agreeing, and put back', async () => {
+        const taking = await job('take Town Hall off the office hours channel');
+        await state(taking, 'Waiting for you');
+        const change = taking.getByRole('region', { name: 'Channel Office hours' });
+        await change.getByText('Taken off').waitFor();
+        await change.getByText('Town Hall').waitFor();
+        await shot('chat-channel-take-off');
+        await taking.getByRole('button', { name: 'Save changes' }).click();
+        await taking.getByText('“Town Hall” will not be on “Office hours”').waitFor();
+        await tab('Channels');
+        await button('Open Office hours').click();
+        assert.equal((await onIt()).includes('Town Hall'), false);
+        const back = await job('put Town Hall back on the office hours channel');
+        await state(back, 'Waiting for you');
+        await back.getByRole('button', { name: 'Save changes' }).click();
+        await back.getByText('“Town Hall” can be on “Office hours” again').waitFor();
+        const wrong = await job('take Night Ferry off the office hours channel');
+        await wrong.getByText('“Night Ferry” is not on “Office hours”').waitFor();
+        await tab('Channels');
+      });
+      await step('what the guide shows is taken off a channel from there', async () => {
+        const line = row('Office hours');
+        await line.locator('.block').first().waitFor();
+        const off = line.getByRole('button', { name: /^Take off this channel: / }).nth(1);
+        const show = /^Take off this channel: ([^·,(]+)/.exec((await off.getAttribute('aria-label')) ?? '')?.[1]?.trim() ?? '';
+        assert(show);
+        await line.locator('.guide-cell').nth(1).hover();
+        await shot('guide-take-off');
+        await off.click();
+        const told = page.locator('.toast', { hasText: `${show} will not be on Office hours` });
+        await told.waitFor();
+        await page.waitForFunction((s) => ![...document.querySelectorAll('[role=row][aria-label="Office hours"] .block')].some((b) => b.textContent?.includes(s)), show);
+        await told.getByRole('button', { name: 'Undo' }).click();
+        await button('Open Office hours').click();
+        await page.getByRole('region', { name: 'On this channel', exact: true }).getByRole('button', { name: show, exact: true }).waitFor();
+        await tab('Channels');
+      });
       await step('a title is taken off a channel, and put back in the editor', async () => {
         const gone = async (name: string) => page.getByRole('region', { name: 'On this channel', exact: true }).getByRole('button', { name, exact: true }).waitFor({ state: 'detached' });
         await button('Open Office hours').click();
@@ -1244,6 +1326,10 @@ try {
         await button('4 stars').click();
         await rated(4);
         await shot('rating');
+        await button('Change genres').click();
+        await page.getByLabel('Genre to add').selectOption('Western');
+        await button('Add genre').click();
+        await button('Western, added by you').waitFor();
         await page.locator('.hero').getByRole('button', { name: 'Watch later', exact: true }).click();
         await page.locator('.hero').getByRole('button', { name: 'Remove from Watch later', exact: true }).waitFor();
         await tab('Channels');
@@ -1265,6 +1351,7 @@ try {
         await onAnother('demo', async () => {
           await movie('Night Ferry');
           await rated(4);
+          await button('Western, added by you').waitFor();
           await page.locator('.hero').getByRole('button', { name: 'Remove from Watch later', exact: true }).waitFor();
           await movie('Low Tide');
           await rated(2);
@@ -1281,6 +1368,8 @@ try {
           await movie('Night Ferry');
           await button('5 stars').click();
           await rated(5);
+          await button('Undo all genre changes').click();
+          await button('Western, added by you').waitFor({ state: 'detached' });
         });
         await tab('Channels');
         // As when somebody comes back to the app.
@@ -1288,6 +1377,13 @@ try {
         await button(`Open ${made}`).waitFor();
         await movie('Night Ferry');
         await rated(5);
+        await button('Western, added by you').waitFor({ state: 'detached' });
+        // For the next viewer, who should not see it.
+        await movie('Kite Season');
+        await button('Change genres').click();
+        await page.getByLabel('Genre to add').selectOption('Western');
+        await button('Add genre').click();
+        await button('Western, added by you').waitFor();
       });
       await step('a channel on the server is renamed and deleted from the chat, for other devices too', async () => {
         const save = async (task: Awaited<ReturnType<typeof job>>) => {
@@ -1339,6 +1435,7 @@ try {
           await refused.getByText('Only whoever made it, or an administrator, can change it').waitFor();
           await movie('Kite Season');
           await page.getByText('Rate it', { exact: true }).waitFor();
+          assert.equal(await button('Western, added by you').count(), 0);
           await tab('My list');
           await page.getByRole('radio', { name: 'Watch later 0' }).waitFor();
         });
@@ -1610,6 +1707,27 @@ try {
       await announced('Rated 4 of 5 stars');
       await focusOn(/^4 stars, your rating/);
     });
+    await step('the genres of a title: who added one, and every change is said', async () => {
+      await button('Change genres').press('Enter');
+      assert.equal(await button('Change genres').getAttribute('aria-expanded'), 'true');
+      await clean('changing genres');
+      await page.getByLabel('Genre to add').selectOption('Western');
+      await button('Add genre').press('Enter');
+      await announced('Western added to Night Ferry');
+      await button('Western, added by you').waitFor();
+      await focusOn(/^Genre to add$/);
+      await clean('a genre that was added');
+      await button('Take away Western').press('Enter');
+      await announced('Western taken away from Night Ferry');
+      await button('Take away Western').waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      assert.notEqual(await focused(), 'nothing');
+      await button('Put Western back').press('Enter');
+      await announced('Western is back on Night Ferry');
+      await button('Put Western back').waitFor({ state: 'detached' });
+      await page.waitForTimeout(300);
+      assert.notEqual(await focused(), 'nothing');
+    });
     await step('a show: each episode, and each of its buttons, says which it is', async () => {
       await tab('Shows');
       await page.locator('.grid .card-main', { hasText: 'Signal North' }).press('Enter');
@@ -1753,6 +1871,7 @@ try {
       await tab('Channels');
       await page.locator('.block').first().waitFor();
       await clean('the guide');
+      await page.getByRole('button', { name: /^Take off this channel: Signal North/ }).first().waitFor();
       await button('New channel from rules').press('Enter');
       await clean('the rules');
     });
@@ -1760,6 +1879,11 @@ try {
       await button('Settings').press('Enter');
       await announced('Settings');
       await clean('Settings');
+      await button('Clear 1 genre change on this device').press('Enter');
+      await announced('Genre changes on this device cleared');
+      await page.getByText('“Change genres” on the page').waitFor();
+      await page.waitForTimeout(300);
+      assert.notEqual(await focused(), 'nothing');
       await button('Use a JellyMind server').press('Enter');
       await button('Use an AI server').press('Enter');
       await clean('the forms in Settings');

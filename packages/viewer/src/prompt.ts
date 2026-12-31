@@ -18,25 +18,38 @@ export interface Answer extends SearchResult {
   start?: { card: Card; certain: boolean } | { list: string; title: string };
 }
 
+/** What the viewer's own marks make of a plan, as ids. */
+export interface Limits { only?: string[] | undefined; not?: string[] | undefined; also?: string[] | undefined }
 /** The part of an index a prompt needs, wherever that is. */
 export interface Mind {
   readonly thinks: boolean;
   read(text: string, lists: string[]): Promise<Reading>;
   plan(text: string, lists: string[]): Promise<QueryPlan | undefined>;
-  find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined }): Promise<PlanAnswer>;
+  /** `also` are titles that have the genres of the plan, though the index does not know it. */
+  find(plan: QueryPlan, options: Limits): Promise<PlanAnswer>;
 }
 /** Below this, a name was more of a guess. */
 const CERTAIN = 0.8;
 
+/** The index is the same for every viewer, so it is told which titles this one put under these genres, or took off them. */
+function byHand(titles: readonly Card[], genres: readonly string[]): Pick<Limits, 'not' | 'also'> {
+  const asked = new Set(genres.map((g) => g.toLowerCase()));
+  const changed = titles.filter((c) => c.byHand && [...c.byHand.added, ...c.byHand.removed].some((g) => asked.has(g.toLowerCase())));
+  const has = (c: Card) => [...asked].every((g) => c.genres.some((x) => x.toLowerCase() === g));
+  return changed.length ? { also: changed.filter(has).map((c) => c.id), not: changed.filter((c) => !has(c)).map((c) => c.id) } : {};
+}
+
 /** Adds what only this device knows: watched, saved and the viewer's lists. */
 async function carryOut(mind: Mind, library: LibraryService, plan: QueryPlan, sure: boolean, within?: readonly string[]): Promise<Answer> {
-  const { unwatchedOnly, savedOnly, list: listName } = plan.filters;
+  const { unwatchedOnly, savedOnly, list: listName, genres } = plan.filters;
   const titles = library.titles();
   const list = library.lists.find((l) => l.title === listName);
   const saved = savedOnly ? titles.filter((c) => c.favourite).map((c) => c.id) : undefined;
   const limits = [saved, list?.items, within].filter((x) => x !== undefined);
   const only = limits.length ? limits.reduce((a, b) => a.filter((id) => b.includes(id))) as string[] : undefined;
-  const found = await mind.find(plan, { only, not: unwatchedOnly ? titles.filter((c) => c.played).map((c) => c.id) : undefined });
+  const own = byHand(titles, genres);
+  const not = [...(own.not ?? []), ...(unwatchedOnly ? titles.filter((c) => c.played).map((c) => c.id) : [])];
+  const found = await mind.find(plan, { only, not: not.length ? not : undefined, ...(own.also?.length ? { also: own.also } : {}) });
   const cards = await library.cards([...found.titles.map((f) => f.id), ...found.episodes.map((f) => f.id), ...(found.reference ? [found.reference.id] : [])]);
   const matches = (all: Found[]): Match[] => all.flatMap((f) => {
     const card = cards.get(f.id);
@@ -73,10 +86,10 @@ export async function think(mind: Mind, library: LibraryService, text: string, b
   return carryOut(mind, library, before ? refine(before, plan) : plan, true, within);
 }
 
-/** Titles for a description or a name, without the language model and without what depends on the viewer. */
-export async function titlesFor(mind: Mind, text: string): Promise<{ hits: Hit[]; genres: string[] }> {
+/** Titles for a description or a name, without the language model. Of what depends on the viewer only the genres count, of `titles` when they are given. */
+export async function titlesFor(mind: Mind, text: string, titles: readonly Card[] = []): Promise<{ hits: Hit[]; genres: string[] }> {
   const { plan } = await mind.read(text, []);
-  const { titles, reference } = await mind.find(plan, {});
-  const rest = reference && plan.intent !== 'similar_to' ? [] : titles;
+  const { titles: found, reference } = await mind.find(plan, byHand(titles, plan.filters.genres));
+  const rest = reference && plan.intent !== 'similar_to' ? [] : found;
   return { hits: [...(reference ? [{ id: reference.id, score: rest[0]?.score ?? 1 }] : []), ...rest.map(({ id, score }) => ({ id, score }))], genres: plan.filters.genres };
 }
