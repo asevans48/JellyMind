@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Listening } from '@jellymind/app-logic';
 import { api, message } from './bridge.ts';
 import { Icon } from './icons.tsx';
+import { play } from './sounds.ts';
 
 export type VoiceState = 'off' | 'listening' | 'reading';
 export interface Voice { state: VoiceState; level: number; toggle(): void }
@@ -22,6 +23,7 @@ export function useVoice(heard: (text: string) => void, problem: (text: string) 
     let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
     let over = false;
+    let opened = false;
     const listening = new Listening();
     const close = () => {
       stream?.getTracks().forEach((t) => t.stop());
@@ -34,6 +36,7 @@ export function useVoice(heard: (text: string) => void, problem: (text: string) 
         over = true;
         close();
         session.current = undefined;
+        if (opened) void play('closed');
         if (!use || !listening.heardAnything) {
           setState('off');
           if (use) say.current.problem('Nothing was heard');
@@ -53,6 +56,10 @@ export function useVoice(heard: (text: string) => void, problem: (text: string) 
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
       context = new AudioContext({ sampleRate: 16_000 });
       await context.audioWorklet.addModule('/microphone.js');
+      if (over) return close();
+      opened = true;
+      // Nothing is listened to until it is over, or the sound would be taken for speech.
+      await play('open');
       if (over) return close();
       const node = new AudioWorkletNode(context, 'microphone', { numberOfOutputs: 0 });
       node.port.addEventListener('message', ({ data }: MessageEvent<Float32Array>) => {

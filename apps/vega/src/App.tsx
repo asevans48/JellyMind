@@ -10,8 +10,10 @@ import { Session } from './logic/session.ts';
 import { pageOf } from './logic/title.ts';
 import type { Viewer } from './logic/viewer.ts';
 import { Account } from './views/account.tsx';
+import { Channel } from './views/channel.tsx';
 import { Away, Connect, SignIn } from './views/connect.tsx';
 import { Guide } from './views/channels.tsx';
+import { Forget, History } from './views/history.tsx';
 import { Home } from './views/home.tsx';
 import { ListPage, RowPage } from './views/list.tsx';
 import { Menu, type Place } from './views/menu.tsx';
@@ -96,10 +98,11 @@ function Pages({ viewer }: { viewer: Viewer }) {
     viewer.tell = setToast;
   }, [viewer]);
   const go = useCallback((page: Page) => setPages((all) => [...all, page]), []);
+  const leave = useCallback(() => setPages((all) => all.slice(0, -1)), []);
   const desk = useMemo((): Desk => ({
-    viewer, go, play: (id, fromStart = false, on = undefined) => setPlaying({ id, fromStart, on }), open: (card) => go({ name: 'title', id: pageOf(card) }), say: setToast,
+    viewer, go, leave, play: (id, fromStart = false, on = undefined) => setPlaying({ id, fromStart, on }), open: (card) => go({ name: 'title', id: pageOf(card) }), say: setToast,
     attempt: (work, done) => void work().then(() => setToast(done), (e: unknown) => setToast(explain(e))),
-  }), [viewer, go]);
+  }), [viewer, go, leave]);
   const top = pages.at(-1);
   const at = placeOf(pages);
   const draw = (p: Page, shown: boolean) => {
@@ -109,6 +112,9 @@ function Pages({ viewer }: { viewer: Viewer }) {
       case 'list': return <ListPage id={p.id} />;
       case 'row': return <RowPage id={p.id} />;
       case 'channels': return <Guide at={p.id} shown={shown} />;
+      case 'channel': return <Channel id={p.id} />;
+      case 'history': return <History shown={shown} />;
+      case 'forget': return <Forget id={p.id} />;
       case 'search': return <SearchPage />;
       case 'mine': return <Mine shown={shown} />;
       case 'account': return <Account signOut={() => session.signOut()} />;

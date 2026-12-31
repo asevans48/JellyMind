@@ -38,6 +38,8 @@ export const FLOORS: Record<Reach, { meaning: number; words: number }> = {
   close: { meaning: 2, words: 0.5 }, normal: { meaning: 1.5, words: 0.4 }, wide: { meaning: 1, words: 0.3 },
 };
 export const newSeed = (): number => Math.floor(Math.random() * 2 ** 31);
+/** A channel for what was searched, called like that. It starts from these titles and fills itself with others like them. */
+export const channelFor = (text: string, items: string[]): ChannelDraft => ({ title: text.charAt(0).toUpperCase() + text.slice(1, 100), seed: newSeed(), items, alike: true });
 
 /** The same for the same words, and otherwise as good as random. */
 export function hashOf(text: string): number {

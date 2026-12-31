@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { channelTitles, episodeCode, facetsOf, facts, filterCards, guideCells, newSeed, nothingOn, progress, runtime, scheduleOf, search, sortCards, span, timeOf, titleOf, whyFits, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
+import { channelFor, channelTitles, episodeCode, facetsOf, facts, filterCards, guideCells, newSeed, nothingOn, progress, runtime, scheduleOf, search, sortCards, span, timeOf, titleOf, whyFits, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage as Page, ChannelSearch } from '@jellymind/viewer';
 import { api, message } from './bridge.ts';
 import { Bar, Collage, Grid, IconButton, Spark, TitleCard } from './cards.tsx';
@@ -158,7 +158,7 @@ function Guide({ all }: { all: ChannelCard[] }) {
         <div className="empty">
           <p>No channel fits “{found.text}”.</p>
           {found.seeds.length > 0 && (
-            <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: { title: found.text.charAt(0).toUpperCase() + found.text.slice(1, 100), seed: newSeed(), items: found.seeds, alike: true } })}><Icon name="plus" size={18} />Make a channel from this</button>
+            <button type="button" className="secondary" onClick={() => go({ name: 'edit-channel', draft: channelFor(found.text, found.seeds) })}><Icon name="plus" size={18} />Make a channel from this</button>
           )}
         </div>
       )}

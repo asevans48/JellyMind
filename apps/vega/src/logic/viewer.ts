@@ -1,4 +1,4 @@
-import { entriesAfter, filterCards, historyOf, homeRows, laterLine, newSeed, plain, related, search, settle, tasteOf, type Card, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
+import { channelFor, entriesAfter, filterCards, historyOf, homeRows, laterLine, newSeed, plain, related, search, settle, tasteOf, type Card, type ChannelDraft, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
 import type { JellyfinClient } from '@jellymind/jellyfin';
 import {
   artOf, ask, askAs, ChannelService, inMemory, keepAs, LibraryService, onDevice, RemoteIndex, ServerData, think, titlesFor,
@@ -23,6 +23,11 @@ const AHEAD = 6;
 const ALONG = 12;
 /** Fewer than this are on the screen anyway, or nearly. */
 const FEW = 6;
+
+/** Titles that a channel from a search starts from, when none fits its words. */
+const STARTS = 4;
+/** What the viewer is not interested in is on no channel. */
+export const mayStart = (c: Card): boolean => c.type !== 'Episode' && !c.hidden;
 
 /** Tiles that open a list of titles. */
 export interface ListRow { id: string; title: string; reason?: string; lists: ListCard[] }
@@ -272,10 +277,34 @@ export class Viewer {
   channel = (id: string, entries: number): Promise<ChannelPage | undefined> => this.#channels.page(id, entries);
   findChannels = (text: string): Promise<ChannelSearch> => this.#channels.search(text);
   /** A channel that starts from one title and fills itself with what is like it. Answers its id. The one there is already is not made twice. */
-  async startChannel({ id, title }: Card): Promise<string> {
-    const same = this.#data.channels.all().find((c) => c.alike && c.items?.length === 1 && c.items[0] === id && !c.unwatched);
-    return same?.id ?? this.#channels.save({ title: title.slice(0, 100), seed: newSeed(), items: [id], alike: true });
+  startChannel = ({ id, title }: Card): Promise<string> => this.#startFrom({ title: title.slice(0, 100), seed: newSeed(), items: [id], alike: true });
+  /** The same from what a search found: from the titles that fit its words best, of those on the page. */
+  async channelFrom(text: string, found: readonly Card[]): Promise<string> {
+    const among = found.filter(mayStart);
+    const best = await this.#channels.seedsFor(text, among);
+    // The language model, or the name of an actor, can find what the words alone do not.
+    const items = (best.length ? best : among.slice(0, STARTS)).map((c) => c.id);
+    if (!items.length) throw new Friendly('There is nothing here that a channel could start from');
+    return this.#startFrom(channelFor(text, items));
   }
+  async #startFrom(draft: ChannelDraft): Promise<string> {
+    const items = new Set(draft.items);
+    const same = this.#data.channels.all().find((c) => c.alike && !c.unwatched && c.items?.length === items.size && c.items.every((i) => items.has(i)));
+    return same?.id ?? this.#channels.save(draft);
+  }
+  /** One that the viewer may rename and delete, or undefined: not one made for them, nor another viewer's. */
+  own(id: string): { title: string; shared: boolean } | undefined {
+    const kept = this.#channels.kept().find((c) => c.id === id);
+    return kept && !kept.locked ? { title: kept.title, shared: kept.shared } : undefined;
+  }
+  /** Whether a channel is still kept. The guide is read again only a moment after one was deleted. */
+  kept = (id: string): boolean => !!this.#channels.one(id);
+  async renameChannel(id: string, title: string): Promise<void> {
+    const now = this.#channels.one(id);
+    if (!now) throw new Friendly('That channel is not there any more');
+    await this.#channels.save({ ...now, title: title.trim() });
+  }
+  removeChannel = (id: string): Promise<void> => this.#channels.remove(id);
   /** What a film on a channel does besides: the channel moves on with it. A place that is lost is no reason to stop a film. */
   #onAir(on: OnAir, itemId: string, duration: number): { channel: NonNullable<Film['channel']>; note(position: number, moment: Moment): void; over(): void } {
     const told = new Set<Moment>();
@@ -356,6 +385,11 @@ export class Viewer {
   }
   /** Movies and shows watched or started. */
   history = (): Card[] => (this.#view ? historyOf(this.#view, {}, Date.now()) : []);
+  /** Takes one title out of it, a show with all its episodes. Done once the history is read again. */
+  async forget(id: string): Promise<void> {
+    await this.#library.clearHistory([id]);
+    await this.refresh().catch(() => {});
+  }
   /** Forgets all of that. Answers how many were cleared: Jellyfin can refuse on the way. */
   async clearHistory(): Promise<{ cleared: number; of: number }> {
     const ids = this.history().map((c) => c.id);

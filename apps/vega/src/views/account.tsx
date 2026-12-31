@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { explain } from '../logic/problems.ts';
+import { askClear } from '../logic/questions.ts';
 import { sentences } from '../logic/spoken.ts';
 import { HIDDEN } from '../logic/viewer.ts';
 import { Button, titlesOf, useDesk } from './parts.tsx';
@@ -29,8 +30,7 @@ export function Account({ signOut }: { signOut(): void }) {
     });
   };
   const question = asked === 'out' ? 'Sign out on this television? Your lists and progress stay where they are kept.'
-    : `Clear ${titlesOf(watched)} from your history? ${viewer.readOnly ? 'Watched marks and places to resume are cleared on your JellyMind server only. Jellyfin keeps its own.'
-      : 'Watched marks and places to resume are removed from your Jellyfin account, for all your devices. They cannot be brought back.'}`;
+    : askClear(titlesOf(watched), viewer.readOnly);
   return (
     <View style={styles.page}>
       <Text style={type.large}>Account</Text>
@@ -53,7 +53,8 @@ export function Account({ signOut }: { signOut(): void }) {
             <Text style={type.body}>{`${watched ? `You have watched or started ${titlesOf(watched)}, which ${watched === 1 ? 'shapes' : 'shape'} what is suggested.` : 'You have not watched anything yet.'}${hidden ? ` ${titlesOf(hidden)} you are not interested in ${hidden === 1 ? 'is' : 'are'} left out.` : ''}`}</Text>
             <View style={styles.actions}>
               {hidden > 0 && <Button first label="See what is left out" hint="From there it can be suggested again" onPress={() => go({ name: 'row', id: HIDDEN })} />}
-              {watched > 0 && <Button first={!hidden} label="Clear watch history" onPress={() => setAsked('clear')} />}
+              {watched > 0 && <Button first={!hidden} label="See watch history" hint="From there a title can be taken out" onPress={() => go({ name: 'history' })} />}
+              {watched > 0 && <Button label="Clear watch history" onPress={() => setAsked('clear')} />}
             </View>
           </View>
           <View style={styles.actions}><Button key="ask" first={!hidden && !watched} label="Sign out" about={sentences(...all)} onPress={() => setAsked('out')} /></View>

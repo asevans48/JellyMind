@@ -332,6 +332,38 @@ it('plays a channel made from a title, and the channel moves on once that is ove
   expect((await lineup()).slice(0, 2)).toMatchObject([{ id: next?.id }, { id: third?.id }]);
   expect(changesSince(before)).toEqual(['POST /Items/{itemId}/PlaybackInfo']);
 });
+it('makes one channel from a search, renames it and deletes it', async () => {
+  const { viewer } = await signedIn(true);
+  const before = mock.writes.length;
+  const { titles } = await viewer.seeker.ask('stormy sea', new AbortController().signal);
+  const found = titles.map((t) => t.card);
+  const id = await viewer.channelFrom('stormy sea', found);
+  const kept = async () => (await viewer.channels()).find((c) => c.channel.id === id);
+  const first = await kept();
+  expect(first).toMatchObject({ channel: { title: 'Stormy sea', alike: true } });
+  const items = first?.channel.items ?? [];
+  expect(items.length).toBeGreaterThan(0);
+  expect(found.map((c) => c.id)).toEqual(expect.arrayContaining(items));
+  expect(viewer.own(id)).toEqual({ title: 'Stormy sea', shared: false });
+  // Pressed twice it is still one channel, also under another name.
+  await viewer.renameChannel(id, '  By the sea ');
+  expect(await viewer.channelFrom('stormy sea', found)).toBe(id);
+  expect((await kept())?.channel).toEqual({ ...first?.channel, title: 'By the sea' });
+
+  // Nothing that is left out can start one. What no word fits, such as an actor's film, can.
+  await expect(viewer.channelFrom('stormy sea', found.map((c) => ({ ...c, hidden: true })))).rejects.toThrow('nothing here');
+  const other = await viewer.channelFrom('qqqq', viewer.titles().filter((c) => c.type === 'Movie').slice(0, 6));
+  expect((await viewer.channels()).find((c) => c.channel.id === other)?.channel.items?.length).toBeLessThanOrEqual(4);
+  await viewer.removeChannel(other);
+
+  await viewer.removeChannel(id);
+  expect(viewer.kept(id)).toBe(false);
+  expect(await kept()).toBeUndefined();
+  await expect(viewer.renameChannel(id, 'Gone')).rejects.toThrow('not there any more');
+  // Those made for the viewer are not theirs to change.
+  for (const c of await viewer.channels()) if (c.automatic) expect(viewer.own(c.channel.id)).toBeUndefined();
+  expect(changesSince(before)).toEqual([]);
+});
 it('finds titles by what they are about, and by themselves when the server is away', async () => {
   const { viewer } = await signedIn(true);
   const { signal } = new AbortController();
@@ -415,11 +447,27 @@ it('takes what is watched out of the queue, and puts it back in its place when t
   for (const id of [a, b, c]) await viewer.setLater(id, false);
 
   await viewer.setPlayed(a, true);
-  await vi.waitFor(() => expect(viewer.history().map((t) => t.id)).toContain(a));
+  await viewer.setPlayed(b, true);
+  await vi.waitFor(() => expect(viewer.history().map((t) => t.id)).toEqual(expect.arrayContaining([a, b])));
+  // One by itself is gone by the time it is said, and the rest stays.
+  const rest = viewer.history().map((t) => t.id).filter((id) => id !== b);
+  await viewer.forget(b);
+  expect(viewer.history().map((t) => t.id)).toEqual(rest);
   const of = viewer.history().length;
   expect(await viewer.clearHistory()).toEqual({ cleared: of, of });
   await vi.waitFor(() => expect(viewer.history()).toEqual([]));
   expect(changesSince(before)).toEqual([]);
+});
+it('takes one title out of the history on Jellyfin where that may be changed, and says so when it is refused', async () => {
+  const { viewer } = await signedIn(false);
+  const id = viewer.titles().find((c) => c.type === 'Movie' && !c.played && !c.position)?.id ?? '';
+  await viewer.setPlayed(id, true);
+  await vi.waitFor(() => expect(viewer.history().map((t) => t.id)).toContain(id));
+  const before = mock.writes.length;
+  await viewer.forget(id);
+  expect(viewer.history().map((t) => t.id)).not.toContain(id);
+  expect(changesSince(before)).toEqual(['DELETE /UserPlayedItems/{itemId}']);
+  await expect(viewer.forget('0'.repeat(32))).rejects.toThrow();
 });
 it('marks as watched on Jellyfin where that may be changed', async () => {
   const { viewer } = await signedIn(false);

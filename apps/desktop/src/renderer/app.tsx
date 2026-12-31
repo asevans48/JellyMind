@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { queueFrom, type Card, type HomeParts, type Library } from '@jellymind/app-logic';
 import type { Status } from '../api.ts';
 import { api, message } from './bridge.ts';
+import { newsOf } from '@jellymind/agents/outcome';
 import { isJob } from '@jellymind/agents/steps';
+import type { Desk, TaskState } from '@jellymind/agents/types';
 import { ChannelEditor, ChannelPage, Channels } from './channels.tsx';
 import { Connect } from './connect.tsx';
 import { Console } from './console.tsx';
@@ -166,9 +168,24 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   const voice = useVoice((words) => (view.name === 'console' && !text ? setSaid({ text: words }) : submit(words)), toast, hears && !playing);
 
   useEffect(() => {
-    // "Listening" is not said: the microphone would hear it.
+    // "Listening" is not said: the microphone would hear it. A sound tells it, see sounds.ts.
     if (voice.state === 'reading') announce('One moment');
   }, [voice.state]);
+
+  const inConsole = useRef(false);
+  inConsole.current = view.name === 'console' && !text.trim() && !playing;
+  useEffect(() => {
+    let known: ReadonlyMap<string, TaskState> | undefined;
+    // Said here and nowhere else, so that nothing is said twice when the console opens.
+    const look = ({ tasks }: Desk) => {
+      if (known) announce(newsOf(known, tasks, inConsole.current));
+      known = new Map(tasks.map((t) => [t.id, t.state]));
+    };
+    const off = api.onDesk(look);
+    // How things stood at the start is no news.
+    api.desk().then((desk) => known ?? look(desk), () => {});
+    return off;
+  }, []);
 
   const store = useMemo((): Store | undefined => {
     if (!library) return undefined;

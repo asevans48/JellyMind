@@ -1178,8 +1178,8 @@ model's choice of channel is checked against the real ones.
 Channels are kept on this device, one file per server and viewer, or on the JellyMind server when there is
 one (section 4.11, item 3). Nothing is written to Jellyfin.
 
-Left out: programmes that start at fixed times whether or not anyone watches, the rule editor, renaming and deleting on the
-Fire TV app (it shows, plays and starts channels), and taking single titles off a channel from the console.
+Left out: programmes that start at fixed times whether or not anyone watches, the rule editor on the
+Fire TV app (it shows, plays, starts, renames and deletes channels), and taking single titles off a channel from the console.
 
 ### Fire TV: what the Vega test app showed
 
@@ -1337,8 +1337,8 @@ Built 2026-12-30, on the virtual device against the mock and a JellyMind server 
 - *Channels.* The guide has a row per channel with what is on and the next three titles with their start
   and end times. Select plays the channel from its place and goes on by itself with the player's
   countdown; the place is kept as on the desktop. Channel search is the desktop's. "Start a channel from
-  this" on a film's or show's page saves a seed channel, once. The rule editor, renaming and deleting stay
-  on the desktop.
+  this" on a film's or show's page saves a seed channel, once. The rule editor stays on the desktop;
+  renaming and deleting came later (see "Fire TV: the leftovers").
 - *My list.* What was saved, Watch later in its order, the playlists made in JellyMind and the
   collections. Jellyfin's own playlists cannot be listed with a viewer's sign-in, on any app.
 - *See all* ends a Home row of more than six titles and opens it as a grid.
@@ -1395,8 +1395,44 @@ such title was said to have been "watched". Now a pick is never its own reason, 
 the viewer did: watched, saved, started, rated, or that it is in their playlists.
 
 A Home row that was left goes back to its start after a moment, so it no longer shows only its "See all"
-card. Coming straight back, or back from a film or a page, keeps the card. The rule editor for channels, "make a channel from this
-search" and clearing single titles from the history are not on the television.
+card. Coming straight back, or back from a film or a page, keeps the card. The rule editor for channels is not
+on the television; "make a channel from this search" and taking single titles out of the history came later
+(see "Fire TV: the leftovers").
+
+### Fire TV: the leftovers
+
+Built 2026-12-31, with two small things on the desktop (the microphone sounds and the news of tasks, noted
+under "Listening to the app with VoiceOver").
+
+- *A channel from a search.* "Make a channel from this" stands beside the search text once something was
+  found, and opens the new channel in the guide. It starts from the titles that fit the words best, or
+  from the first four found when none does; episodes and titles marked "Not interested" start nothing.
+  The same search does not make a second channel: one with the same starting titles is opened instead,
+  whatever its name. The draft is the desktop's (`channelFor` in `packages/app-logic`). Without the
+  JellyMind server the button stays and says that it could not be saved.
+- *Another name, or the end, for a channel.* The viewer's own channels have a narrow "…" at the end of
+  their row in the guide; automatic channels and other viewers' have none. It opens a page with the
+  name and "Delete channel". The question names the channel and says where it goes from (all the
+  viewer's devices, or everyone on the server for a shared one). After a delete the focus is on the
+  channel now in that place, or on the search field when none is left.
+- *One title out of the watch history.* The account page has "See watch history", a page the television
+  did not have. Select asks before a title goes, a show with all its episodes; the menu button opens
+  its page. The question is the one for clearing everything, from one place (`logic/questions.ts`): it
+  says honestly whether only the JellyMind server forgets, or Jellyfin too and for good. The focus then
+  is on the title now in that place.
+- *A page that comes back without what had the focus* now gives it to its first item, so the remote
+  never stands on nothing.
+
+Checked on the virtual device with the mock: 117 pictures, the full round passed. Before that, one of
+the builder's three walks went wrong in the new guide steps: four presses of Right seemed to do nothing
+and a later picture had no focus. It did not happen again, with or without extra logging, so it is either
+keys lost by the virtual device or a rare focus fault in the guide. **If the guide ever ignores the remote
+on the real stick, look there first.** The walk no longer depends on which title is suggested that day
+(it failed when the day changed, UTC).
+
+Not verified: the new buttons by VoiceView (they have spoken names, and are not in the walk's spoken
+part), and all of it on a real stick. Still not on the television: the rule editor, and narrowing lists
+by text.
 
 ### 6.1 Phase 0 results
 
@@ -1532,7 +1568,11 @@ Still to do before a public release:
     more or less than one main part and one first heading, and a control only a mouse reaches.
   - It cannot tell how VoiceOver sounds, whether it says too much, or whether an announcement is cut off.
     Colour contrast and reading subtitles aloud were not looked at. "Listening" is not announced when the
-    microphone opens, as the microphone would hear it; a short sound would do instead. To try by ear
+    microphone opens, as the microphone would hear it; since 2026-12-31 a short sound says it instead, and
+    another when it closes (Settings, "Speaking", "Microphone sounds", on by default; listening starts
+    only after the first has ended). News of a task that ends, fails or needs an answer is announced on
+    every page, once, and of an agent only what went wrong or needs an answer. How the sounds sound, and
+    whether a real microphone still picks up the first, nobody has heard. To try by ear
     first: moving the position in a film, the messages over a film's sound, and the countdown at its end.
 
 ### 6.9 Console results

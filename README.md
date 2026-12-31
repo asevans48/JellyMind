@@ -29,7 +29,7 @@ Watch later is a queue, separate from the hearts: press Watch later on any movie
 a show as the episodes you have left. Titles leave once you finish them. The queue stays on this device.
 
 Speak instead of typing with the microphone button or the V key: tap to talk until you stop, or hold it
-while you talk. Speech is read on this device, in English, unless `JELLYMIND_STT_MODEL` names a model on
+while you talk. A short sound tells you when it starts and stops listening; Settings turns the sounds off. Speech is read on this device, in English, unless `JELLYMIND_STT_MODEL` names a model on
 your AI server.
 
 Without a mouse: Tab and the arrow keys move, Enter chooses, Escape goes back, / goes to the prompt and Down from there to its ideas, and
@@ -133,12 +133,14 @@ stick were not, as none was at hand: they are from [Amazon's](https://developer.
 
 - **Search.** Select opens the keyboard, whose microphone button also takes speech. The page says which kind of search it was: while the JellyMind
   server is away, only titles, genres and descriptions are searched. What it understood stands above the results, such as "Under 2 hours": Select takes
-  that part away.
-- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, open the page of a
-  movie or show, then "More" and "Start a channel from this". Changing and deleting channels is done on the computer.
+  that part away. "Make a channel from this", beside what you typed, makes a channel of titles like those it found.
+- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, search
+  for something, or open the page of a movie or show, then "More" and "Start a channel from this". At the end of the row of a channel of yours is a button
+  to rename or delete it. What plays on it is changed on the computer.
 - **My list.** What you saved, your Watch later queue in its order, and your playlists and collections. To take something off, open it and press the same
   button again. Jellyfin does not let a signed-in app list its playlists, so of those only the ones made in JellyMind are here.
-- **Account.** Who is signed in, the titles you are not interested in (open one to have it suggested again), "Clear watch history", and signing out.
+- **Account.** Who is signed in, the titles you are not interested in (open one to have it suggested again), your watch history (Select takes a title out of it, the menu button opens
+  its page), "Clear watch history", and signing out.
 
 **On a title's page**, "More" holds your rating (press the same star again to take it back), "Mark as watched" and "Not interested". Something you are not
 interested in is no longer suggested, but search still finds it. In read-only mode JellyMind keeps all of this itself, and Jellyfin is not changed.

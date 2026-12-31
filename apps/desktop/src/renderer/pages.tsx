@@ -8,6 +8,7 @@ import { announce } from './announce.tsx';
 import { api, message } from './bridge.ts';
 import { Art, Bar, Collage, Grid, IconButton, LaterButton, ListTile, Rating, RowShelf, SaveButton, Shelf, Spark, stars, ThemeTile, TitleCard } from './cards.tsx';
 import { Icon } from './icons.tsx';
+import { setSounds, soundsOn } from './sounds.ts';
 import { keptIn, sized, useStore } from './store.tsx';
 
 const useHome = () => {
@@ -770,6 +771,21 @@ function AiPanel() {
   );
 }
 
+/** Only where there is something to speak to. */
+function Speaking() {
+  const [on, setOn] = useState(soundsOn);
+  if (!useIndex()?.hears) return null;
+  return (
+    <section className="panel">
+      <h2>Speaking</h2>
+      <label className="switch"><input type="checkbox" role="switch" checked={on} onChange={(e) => {
+        setSounds(e.target.checked);
+        setOn(e.target.checked);
+      }} /><span><strong>Microphone sounds</strong><span className="meta">A short sound tells you when JellyMind starts and stops listening</span></span></label>
+    </section>
+  );
+}
+
 export function Settings() {
   const { status, toast, refresh, library, go } = useStore();
   const watched = useMemo(() => historyOf(library, {}, Date.now()).length, [library]);
@@ -803,6 +819,7 @@ export function Settings() {
       </section>
       <IndexPanel />
       <AiPanel />
+      <Speaking />
       <section className="panel">
         <h2>{status.readOnly ? 'Read-only mode is on' : 'Read-only mode is off'}</h2>
         <p>{status.readOnly

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { facts, searchIdeas, type Card } from '@jellymind/app-logic';
+import { explain } from '../logic/problems.ts';
 import { Search } from '../logic/search.ts';
 import { about } from '../logic/title.ts';
+import { mayStart } from '../logic/viewer.ts';
 import { Field } from './field.tsx';
 import { Grid, type Section } from './grid.tsx';
 import { Button, titlesOf, useDesk } from './parts.tsx';
@@ -23,7 +25,7 @@ const linesOf = (labels: readonly string[]): number => {
 };
 
 export function SearchPage() {
-  const { viewer, go, open, play } = useDesk();
+  const { viewer, go, open, play, say } = useDesk();
   const search = useMemo(() => new Search(viewer.seeker), [viewer]);
   // What is still being looked for when the viewer leaves is of no use to anybody.
   useEffect(() => () => search.close(), [search]);
@@ -45,6 +47,13 @@ export function SearchPage() {
     search.look(text, true);
   };
   const { start } = s;
+  const [making, setMaking] = useState(false);
+  const found = s.titles.map((m) => m.card);
+  const make = () => {
+    if (making) return;
+    setMaking(true);
+    viewer.channelFrom(s.text, found).then((id) => go({ name: 'channels', id }), (e: unknown) => say(explain(e))).finally(() => setMaking(false));
+  };
   const none = s.phase === 'done' && !s.titles.length && !s.episodes.length;
   const title = s.command ? 'Nothing is playing' : none ? `Nothing found for “${s.text}”` : `Results for “${s.text}”`;
   const { chips } = s;
@@ -56,12 +65,17 @@ export function SearchPage() {
   return (
     <View style={StyleSheet.absoluteFill}>
       <View style={styles.head}>
-        <View style={styles.box}>
-          <Field first bare handle={field} label="Search" about="A title, a person, or what it is about" value={typed} example="A title, a person, or what it is about" onFocus={() => setFocused(undefined)}
-            change={(text) => {
-              setTyped(text);
-              search.look(text);
-            }} done={() => search.look(search.state().text, true)} />
+        <View style={styles.top}>
+          <View style={styles.box}>
+            <Field first bare handle={field} label="Search" about="A title, a person, or what it is about" value={typed} example="A title, a person, or what it is about" onFocus={() => setFocused(undefined)}
+              change={(text) => {
+                setTyped(text);
+                search.look(text);
+              }} done={() => search.look(search.state().text, true)} />
+          </View>
+          {s.phase === 'done' && !s.command && found.some(mayStart) && (
+            <Button icon="channels" label="Make a channel from this" hint="It starts from what was found, and fills itself with titles like it" onFocus={() => setFocused(undefined)} onPress={make} />
+          )}
         </View>
         {s.phase !== 'idle' && (
           <>
@@ -103,6 +117,7 @@ export function SearchPage() {
 
 const styles = StyleSheet.create({
   head: { position: 'absolute', left: PAGE, right: safe.x, top: safe.y + 14, gap: 5 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   box: { width: 520 },
   title: { marginTop: 9 },
   start: { position: 'absolute', left: PAGE, right: safe.x, top: TOP, flexDirection: 'row' },

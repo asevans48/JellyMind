@@ -4,7 +4,7 @@ import { FocusManager } from '@amazon-devices/react-native-kepler';
 import { color } from './theme.ts';
 
 type Spot = RefObject<View | null>;
-const ScreenContext = createContext<{ stood(spot: Spot): void } | undefined>(undefined);
+const ScreenContext = createContext<{ stood(spot: Spot): void; there(spot: Spot): () => void } | undefined>(undefined);
 
 /** Vega needs a moment to lay a screen out before something on it can take the focus. */
 const SETTLE_MS = 60;
@@ -24,7 +24,13 @@ export function Screen({ shown, children }: { shown: boolean; children: ReactNod
   // While a page goes and comes, Vega puts the focus on things nobody chose. Those do not count.
   const settled = useRef(true);
   if (!shown) settled.current = false;
+  /** What the page has, the oldest first. */
+  const spots = useRef(new Set<Spot>());
   const page = useMemo(() => ({
+    there: (spot: Spot) => {
+      spots.current.add(spot);
+      return () => void spots.current.delete(spot);
+    },
     stood: (spot: Spot) => {
       if (settled.current) last.current = spot;
     },
@@ -38,7 +44,8 @@ export function Screen({ shown, children }: { shown: boolean; children: ReactNod
     covered.current = false;
     const timer = setTimeout(() => {
       settled.current = true;
-      goTo(last.current?.current);
+      // What had it can be gone, by what was done on the other page.
+      goTo(last.current && (last.current.current ?? [...spots.current].find((s) => s.current)?.current));
     }, SETTLE_MS);
     return () => clearTimeout(timer);
   }, [shown]);
@@ -85,6 +92,7 @@ export function Focusable({ label, hint, about, chosen, onPress, onFocus, onBlur
   const page = useContext(ScreenContext);
   const [outside, inside] = useMemo(() => split(style), [style]);
   const described = useId();
+  useEffect(() => (passing ? undefined : page?.there(spot)), [page, passing]);
   useImperativeHandle(handle, () => ({ focus: () => goTo(spot.current) }), []);
   return (
     <>

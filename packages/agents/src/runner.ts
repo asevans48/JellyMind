@@ -1,6 +1,7 @@
 import type { AiProvider } from '@jellymind/ai';
 import { asLikely, nameless, partOf, pick, sameName } from './channel-names.ts';
 import { Draft, listName, plain, Refusal, same, type Rules } from './draft.ts';
+import { describeChange } from './outcome.ts';
 import { planSteps } from './planner.ts';
 import { makesChannel, readSteps, takeCount } from './steps.ts';
 import { isListStep } from './types.ts';
@@ -88,17 +89,6 @@ class Question extends Refusal {
 }
 /** A channel as it would be after what was asked so far. */
 type Now = ChannelState & { /** Its name today, when it is to get another. */ was?: string; plan?: ChannelPlan };
-
-/** One line about a change, for the log and for agents. */
-export function describeChange(c: ListChange): string {
-  if (c.deleted) return `Deleted “${c.title}”`;
-  if (c.created) return `New ${c.kind} “${c.title}” with ${titles(c.added.length)}`;
-  const parts = [
-    c.renamedFrom === undefined ? '' : `renamed from “${c.renamedFrom}”`, c.added.length ? `${c.added.length} added` : '',
-    c.removed.length ? `${c.removed.length} taken out` : '', c.order ? 'new order' : '',
-  ].filter(Boolean);
-  return `“${c.title}”: ${parts.join(', ')}`;
-}
 
 const choice = (c: Now): Choice => ({ id: c.id, title: c.title, kind: 'channel', ...(c.shared ? { shared: true } : {}) });
 const isChannel = (title: string) => `“${title}” is a channel. Say “the channel ${title}” if you mean that one`;

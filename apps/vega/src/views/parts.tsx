@@ -20,10 +20,16 @@ export type Page =
   | { name: 'row'; id: string }
   /** The guide, with the focus on that channel. */
   | { name: 'channels'; id?: string }
+  /** Renames or deletes one of the viewer's own. */
+  | { name: 'channel'; id: string }
+  /** What was watched or started, and the question before a title is taken out of it. */
+  | { name: 'history' } | { name: 'forget'; id: string }
   | { name: 'search' } | { name: 'mine' } | { name: 'account' };
 export interface Desk {
   viewer: Viewer;
   go(view: Page): void;
+  /** Back to the page before this one. */
+  leave(): void;
   open(card: Card): void;
   /** Plays a title. For a show, the episode that is next. */
   play(id: string, fromStart?: boolean, on?: OnAir): void;
@@ -62,9 +68,9 @@ export const WIDE = { width: 208, height: 117 };
 
 /** `where` says how far along its row a card is, for those who do not see that. `opens` is for one that does not do the usual. */
 export interface CardProps { card: Card; where?: string | undefined; opens?: boolean | undefined; onPress(): void; onFocus?: (() => void) | undefined; first?: boolean | undefined; handle?: Ref<{ focus(): void }> | undefined }
-export const PosterCard = memo(function PosterCard({ card, where, onPress, onFocus, first, handle }: CardProps) {
+export const PosterCard = memo(function PosterCard({ card, where, hint = 'Opens its page', onPress, onFocus, first, handle }: CardProps & { hint?: string | undefined }) {
   return (
-    <Focusable grows label={withPlace(spokenCard(card), where)} hint="Opens its page" onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
+    <Focusable grows label={withPlace(spokenCard(card), where)} hint={hint} onPress={onPress} onFocus={onFocus} first={first} handle={handle}>
       <Art art={card.poster ?? card.wide} width={POSTER.width} label={card.title} style={POSTER} />
       {card.played && <View style={styles.seen}><Icon name="check" size={12} color={color.text} /></View>}
       <Bar value={progress(card)} />
@@ -180,6 +186,16 @@ export const Message = ({ children }: { children: ReactNode }) => {
   useAnnounced(typeof children === 'string' && !children.endsWith('…') ? children : undefined);
   return <View style={styles.message}><Text style={[type.body, styles.centred]}>{children}</Text></View>;
 };
+/** The same with somewhere to go, for a page that would leave the viewer without anything to stand on. */
+export const Nothing = ({ text }: { text: string }) => {
+  const { go } = useDesk();
+  return (
+    <View style={[styles.message, styles.nothing]}>
+      <Text style={[type.body, styles.centred]}>{text}</Text>
+      <Button first icon="search" label="Search your library" about={text} onPress={() => go({ name: 'search' })} />
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   art: { backgroundColor: color.surface, borderRadius: 8, overflow: 'hidden', justifyContent: 'center' },
@@ -199,5 +215,6 @@ const styles = StyleSheet.create({
   heading: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 24, paddingLeft: ROOM, paddingRight: 48 },
   reason: { flexShrink: 1, color: color.muted, marginTop: 2 },
   message: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 160 },
+  nothing: { gap: 18 },
   centred: { textAlign: 'center' },
 });

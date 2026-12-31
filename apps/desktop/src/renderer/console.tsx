@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, genreList, type ListCard } from '@jellymind/app-logic';
-import type { Agent, ChannelChange, ChannelPlan, Desk, Entry, ListChange, Task, TaskState, When } from '@jellymind/agents/types';
-import { announce } from './announce.tsx';
+import { STATES } from '@jellymind/agents/outcome';
+import type { Agent, ChannelChange, ChannelPlan, Desk, Entry, ListChange, Task, When } from '@jellymind/agents/types';
 import { api, message } from './bridge.ts';
 import { Art } from './cards.tsx';
 import { wordsFor } from './channels.tsx';
@@ -9,9 +9,6 @@ import { Icon } from './icons.tsx';
 import { titlesOf } from './pages.tsx';
 import { keptIn, useStore } from './store.tsx';
 
-const STATES: Record<TaskState, string> = {
-  working: 'Working', waiting: 'Waiting for you', applying: 'Saving', done: 'Done', failed: 'Could not be done', stopped: 'Stopped', discarded: 'Discarded',
-};
 const WHEN: [When, string][] = [['daily', 'Every day'], ['library', 'When titles are added'], ['manual', 'Only when I run it']];
 const SHOWN = 12;
 
@@ -214,15 +211,6 @@ export function Console({ about, said }: { about?: string | undefined; said: { t
     box.current?.focus();
     return off;
   }, [toast]);
-  // A state alone would not say which task it is of.
-  const states = useRef<ReadonlyMap<string, TaskState>>(undefined);
-  useEffect(() => {
-    if (!desk) return;
-    const known = states.current;
-    states.current = new Map(desk.tasks.map((t) => [t.id, t.state]));
-    const news = known ? desk.tasks.filter((t) => t.state !== known.get(t.id) && t.state !== 'applying') : [];
-    announce(news.map((t) => `${STATES[t.state]}: ${t.text}`).join('. '));
-  }, [desk]);
   const start = (words: string) => {
     if (!words.trim()) return;
     setText('');

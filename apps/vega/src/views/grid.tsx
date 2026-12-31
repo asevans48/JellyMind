@@ -40,7 +40,7 @@ function linesOf(sections: readonly Section[]): Line[] {
 }
 
 /** Cards from left to right and on down the page. The line with the focus is always the first one that is seen. */
-export function Grid({ sections, top, first = false, onFocus }: { sections: readonly Section[]; top: number; /** Has the focus when the page opens. */ first?: boolean; onFocus?(card: Card, why?: string): void }) {
+export function Grid({ sections, top, first = false, onFocus, select, hint, hold }: { sections: readonly Section[]; top: number; /** Has the focus when the page opens. */ first?: boolean; onFocus?(card: Card, why?: string): void; /** What Select does with a poster, where that is not to open its page. `hint` says it. */ select?(card: Card, place: number): void; hint?: string; /** For taking the focus to a poster, by its place. */ hold?(place: number, h: { focus(): void } | null): void }) {
   const { open, play } = useDesk();
   const list = useRef<FlatList<Line>>(null);
   const lines = useMemo(() => linesOf(sections), [sections]);
@@ -71,7 +71,7 @@ export function Grid({ sections, top, first = false, onFocus }: { sections: read
                 if (section.wide) return <WideCard key={i} {...common} onPress={() => (card.type === 'Series' ? open(card) : play(card.id))} />;
                 return (
                   <View key={i} style={{ width: POSTER.width }}>
-                    <PosterCard {...common} onPress={() => open(card)} />
+                    <PosterCard {...common} hint={hint} handle={hold && ((h) => hold(from + i, h))} onPress={() => (select ? select(card, from + i) : open(card))} />
                     {section.named && <Text style={[type.small, styles.name]} numberOfLines={2}>{card.title}</Text>}
                     {section.named && why && <Text style={type.small} numberOfLines={2}>{why}</Text>}
                   </View>

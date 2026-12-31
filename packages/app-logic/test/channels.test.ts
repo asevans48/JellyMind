@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALIKE, boundaryOf, channelTitles, closest, entriesAfter, episodesFrom, finishedAt, fitting, FLOORS, guideCells, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
+import { ALIKE, boundaryOf, channelFor, channelTitles, closest, entriesAfter, episodesFrom, finishedAt, fitting, FLOORS, guideCells, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
 
 interface Turn { card: Card; episodes: Card[] }
 
@@ -24,6 +24,11 @@ const lineup = (all: readonly Turn[], place: Place = START, entries = 40, o: { s
 };
 const played = (t: Turn, id: string, at: number): Turn => (t.card.id === id ? { ...t, card: { ...t.card, played: true, lastPlayed: day(at) } } : change(t, id, { played: true, position: 0, lastPlayed: day(at) }));
 const change = (t: Turn, id: string, over: Partial<Card>): Turn => ({ ...t, episodes: t.episodes.map((e) => (e.id === id ? { ...e, ...over } : e)) });
+
+it('makes a channel for what was searched, called like that', () => {
+  expect(channelFor('cosy films', ['a', 'b'])).toEqual({ title: 'Cosy films', seed: expect.any(Number), items: ['a', 'b'], alike: true });
+  expect(channelFor('x'.repeat(140), []).title).toHaveLength(100);
+});
 
 /** One was seen just now, one is half-watched, and one has no season at all. */
 const withSpecials = (t: Turn): Turn => {

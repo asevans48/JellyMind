@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./steps": "./src/steps.ts", "./types": "./src/types.ts" },
+  "exports": { ".": "./src/index.ts", "./outcome": "./src/outcome.ts", "./steps": "./src/steps.ts", "./types": "./src/types.ts" },
   "dependencies": { "@jellymind/ai": "workspace:*", "@jellymind/app-logic": "workspace:*", "zod": "4.6.7" }
 }

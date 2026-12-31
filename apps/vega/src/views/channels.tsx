@@ -7,7 +7,7 @@ import { explain } from '../logic/problems.ts';
 import { aloud } from '../logic/spoken.ts';
 import { Field } from './field.tsx';
 import { Icon } from './icons.tsx';
-import { Button, Message, Progress, titlesOf, useDesk } from './parts.tsx';
+import { Button, Message, Nothing, Progress, titlesOf, useDesk } from './parts.tsx';
 import { Focusable } from './remote.tsx';
 import { useAnnounced } from './speaker.tsx';
 import { color, PAGE, ROOM, safe, screen, type } from './theme.ts';
@@ -16,6 +16,8 @@ import { color, PAGE, ROOM, safe, screen, type } from './theme.ts';
 const CELLS = 4;
 const GAP = 12;
 const CELL = { width: (screen.width - PAGE - safe.x - (CELLS - 1) * GAP) / CELLS, height: 134 };
+/** At the end of the viewer's own, instead of a part of what comes last. */
+const CHANGE = 44;
 const ROW = 26 + CELL.height + 2 * ROOM + 8;
 const TOP = 134;
 const MINUTE = 60_000;
@@ -27,6 +29,9 @@ const [AGAIN_MS, TIMES] = [80, 15];
 /** Two rows fit. The one with the focus comes first, except for the last, which has the one before it above. */
 const offsetOf = (index: number, count: number) => ROW * Math.max(0, Math.min(index, count - 2));
 
+/** Its place along a row, whatever stands before it. */
+const CHANGING = -1;
+
 type Fit = ChannelSearch['fits'][number];
 type Entry = ChannelPage['lineup'][number];
 interface RowProps {
@@ -36,10 +41,12 @@ interface RowProps {
   fit: Fit | undefined;
   first: boolean;
   press(page: ChannelPage, entry: Entry): void;
+  /** Only for one that the viewer may rename or delete. */
+  change?: (() => void) | undefined;
   onFocus(place: number): void;
   hold(h: { focus(): void } | null): void;
 }
-function GuideRow({ card, page, now, fit, first, press, onFocus, hold }: RowProps) {
+function GuideRow({ card, page, now, fit, first, press, change, onFocus, hold }: RowProps) {
   const { channel } = card;
   const cells = page ? guideCells(page.lineup.slice(0, CELLS), now) : [];
   const state = card.current ? (page?.lineup[0]?.position ? 'Watching' : 'Watched last') : titlesOf(card.count);
@@ -53,7 +60,7 @@ function GuideRow({ card, page, now, fit, first, press, onFocus, hold }: RowProp
       <TVFocusGuideView autoFocus trapFocusRight style={styles.cells}>
         {cells.length ? cells.map((c, i) => (
           // By its place: what is on changes, and the focus stays.
-          <Focusable key={i} first={first && i === 0} handle={i ? undefined : hold} label={aloud(i ? `${facts(c.name, c.more, c.when)}. ${channel.title}` : `${channel.title}. On now: ${facts(c.name, c.more, c.when, c.part && `${c.part.left} left`)}`)} hint="Plays the channel from here. The menu button opens the title's page" onPress={() => page && press(page, c.entry)} onFocus={() => onFocus(i)} style={[styles.cell, i === 0 && styles.on]}>
+          <Focusable key={i} first={first && i === 0} handle={i ? undefined : hold} label={aloud(i ? `${facts(c.name, c.more, c.when)}. ${channel.title}` : `${channel.title}. On now: ${facts(c.name, c.more, c.when, c.part && `${c.part.left} left`)}`)} hint="Plays the channel from here. The menu button opens the title's page" onPress={() => page && press(page, c.entry)} onFocus={() => onFocus(i)} style={[styles.cell, i === 0 && styles.on, !!change && i === CELLS - 1 && styles.last]}>
             <Text style={type.small} numberOfLines={1}>{c.when}</Text>
             <Text style={type.title} numberOfLines={2}>{c.name}</Text>
             <Text style={type.small} numberOfLines={2}>{c.more}</Text>
@@ -65,8 +72,13 @@ function GuideRow({ card, page, now, fit, first, press, onFocus, hold }: RowProp
             )}
           </Focusable>
         )) : (
-          <Focusable key={0} first={first} handle={hold} label={`${channel.title}. ${page ? nothingOn(page) : 'Loading'}`} onFocus={() => onFocus(0)} style={[styles.cell, styles.whole]}>
+          <Focusable key={0} first={first} handle={hold} label={`${channel.title}. ${page ? nothingOn(page) : 'Loading'}`} onFocus={() => onFocus(0)} style={[styles.cell, styles.whole, !!change && styles.less]}>
             <Text style={type.body} numberOfLines={2}>{page ? nothingOn(page) : 'Loading…'}</Text>
+          </Focusable>
+        )}
+        {change && (
+          <Focusable key="change" label={`Change ${channel.title}`} hint="Gives it another name, or deletes it" onPress={change} onFocus={() => onFocus(CHANGING)} style={[styles.cell, styles.change]}>
+            <Icon name="more" size={20} color={color.text} />
           </Focusable>
         )}
       </TVFocusGuideView>
@@ -88,6 +100,9 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
   const [now, setNow] = useState(Date.now);
   /** The channel the focus belongs to when the page is shown again. */
   const wanted = useRef(at);
+  /** Which row it was, for when it is deleted. */
+  const was = useRef<number>(undefined);
+  const field = useRef<{ focus(): void }>(null);
   const list = useRef<FlatList>(null);
   const handles = useMemo(() => new Map<string, { focus(): void }>(), []);
   useEffect(() => {
@@ -128,18 +143,21 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
     };
   }, [words, all, viewer]);
   const rows = useMemo(() => {
-    const cards = all ?? [];
+    // One that was just deleted is on the list until that is read again.
+    const cards = (all ?? []).filter((c) => c.automatic || viewer.kept(c.channel.id));
     return found ? found.fits.flatMap((fit) => cards.filter((c) => c.channel.id === fit.id).map((card) => ({ card, fit }))) : cards.map((card) => ({ card, fit: undefined as Fit | undefined }));
-  }, [all, found]);
+  }, [all, found, viewer, shown]);
 
   // Back from a channel, or here with a new one: to its row, wherever that is by now.
   useEffect(() => {
-    const id = wanted.current;
-    const index = rows.findIndex((r) => r.card.channel.id === id);
-    if (!shown || id === undefined || !all) return undefined;
-    if (index < 0) {
-      wanted.current = undefined;
-      return undefined;
+    if (!shown || wanted.current === undefined || !all) return undefined;
+    let index = rows.findIndex((r) => r.card.channel.id === wanted.current);
+    if (index < 0 && was.current !== undefined && rows.length) index = Math.min(was.current, rows.length - 1);
+    const id = (wanted.current = rows[index]?.card.channel.id);
+    if (id === undefined) {
+      if (was.current === undefined) return undefined;
+      const timer = setTimeout(() => field.current?.focus(), 2 * AGAIN_MS);
+      return () => clearTimeout(timer);
     }
     list.current?.scrollToOffset({ offset: offsetOf(index, rows.length), animated: false });
     let times = 0;
@@ -164,15 +182,16 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
   }, [play]);
 
   if (!all) return <Message>{problem || 'Loading…'}</Message>;
-  if (!all.length) return <Message>There are no channels yet. “Start a channel from this”, under More on the page of a movie or show, makes one that fills itself with titles like it.</Message>;
-  const line = focused ? facts(focused.name, focused.more, focused.when) : '';
+  if (!all.length || (!rows.length && !found)) return <Nothing text="There are no channels yet. “Make a channel from this”, beside a search, or “Start a channel from this”, under More on the page of a movie or show, makes one that fills itself with titles like it." />;
+  const changing = standing?.place === CHANGING ? rows.find((r) => r.card.channel.id === standing.id) : undefined;
+  const line = changing ? `Rename or delete ${changing.card.channel.title}` : focused ? facts(focused.name, focused.more, focused.when) : '';
   return (
     <View style={StyleSheet.absoluteFill}>
       <View style={styles.head}>
         <View style={styles.top}>
           <Text style={type.large}>Channels</Text>
           <View style={styles.find}>
-            <View style={styles.box}><Field bare label="Find a channel" value={text} example="Find a channel, or what is on it" change={setText} onFocus={() => setStanding(undefined)} /></View>
+            <View style={styles.box}><Field bare handle={field} label="Find a channel" value={text} example="Find a channel, or what is on it" change={setText} onFocus={() => setStanding(undefined)} /></View>
             {text !== '' && <Button label="Show all" onPress={() => setText('')} />}
           </View>
         </View>
@@ -188,6 +207,10 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
             const { id } = card.channel;
             return (
               <GuideRow card={card} fit={fit} page={pages.get(id)} now={now} first={index === 0 && at === undefined} press={press}
+                change={card.automatic || card.locked ? undefined : () => {
+                  [wanted.current, was.current] = [id, index];
+                  go({ name: 'channel', id });
+                }}
                 onFocus={(place) => {
                   setStanding({ id, place });
                   if (wanted.current === undefined || wanted.current === id) list.current?.scrollToOffset({ offset: offsetOf(index, rows.length), animated: true });
@@ -214,5 +237,8 @@ const styles = StyleSheet.create({
   cell: { ...CELL, borderRadius: 8, backgroundColor: color.surface, paddingHorizontal: 12, paddingVertical: 9, gap: 3 },
   on: { backgroundColor: color.raised },
   whole: { width: screen.width - PAGE - safe.x, justifyContent: 'center' },
+  last: { width: CELL.width - CHANGE - GAP },
+  less: { width: screen.width - PAGE - safe.x - CHANGE - GAP },
+  change: { width: CHANGE, paddingHorizontal: 0, alignItems: 'center', justifyContent: 'center', marginLeft: 'auto', marginRight: safe.x - ROOM },
   foot: { marginTop: 'auto', gap: 5 },
 });

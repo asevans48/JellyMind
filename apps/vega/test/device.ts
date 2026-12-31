@@ -155,10 +155,13 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
   await press('DOWN SELECT', 'GET /Items');
   await wait(3000);
   await press('RIGHT RIGHT SELECT');
-  await until('it is a favourite on Jellyfin', () => mock.writes.slice(second).some((w) => w.route === 'POST /UserFavoriteItems/{itemId}'));
+  const favourite = () => mock.writes.slice(second).find((w) => w.route === 'POST /UserFavoriteItems/{itemId}');
+  await until('it is a favourite on Jellyfin', () => favourite() !== undefined);
+  // Another one each day.
+  const suggested = favourite()?.path.split('/').at(-1) ?? '';
   await show('on-my-list');
   if (small) {
-    await play(mock, tv, press, idOf);
+    await play(mock, tv, press, idOf, suggested);
     await press('BACK');
     await wait(500);
     await pages(at, tv, press, idOf);
@@ -240,14 +243,19 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await show('saved-from-search');
   await press('BACK');
   await show('back-in-search');
+  await ownChannel(tv, press);
   // Without the JellyMind server the app looks through what it has read.
   await at.away();
-  await press('UP');
+  await press('LEFT');
   await find('zzz');
   await show('search-without-server-nothing');
   await press('DOWN SELECT');
   await wait(1500);
   await show('search-without-server');
+  // A channel is kept on the server, so there is none without it.
+  await press('UP UP RIGHT SELECT');
+  await wait(2500);
+  await show('no-channel-without-server');
   await at.back();
   await press('BACK');
   await wait(500);
@@ -367,6 +375,46 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await press('BACK');
 }
 
+/** A channel from a search, with another name, and its end. Starts on a search with results, in the first of them, and ends beside its text. */
+async function ownChannel(tv: VirtualDevice, press: Press): Promise<void> {
+  await press('UP RIGHT');
+  await show('search-make-a-channel');
+  await press('SELECT');
+  await wait(4000);
+  await show('channel-from-a-search');
+  // Past the last of what plays.
+  await press('RIGHT RIGHT RIGHT RIGHT');
+  await show('guide-change-a-channel');
+  await press('SELECT');
+  await wait(1000);
+  await show('own-channel');
+  await press('SELECT');
+  await wait(1000);
+  await tv.type('2');
+  await tv.press(DONE);
+  await wait(2000);
+  await show('own-channel-renamed');
+  await press('DOWN SELECT');
+  await wait(500);
+  await show('own-channel-question');
+  await press('SELECT');
+  await wait(500);
+  await show('own-channel-kept');
+  await press('BACK');
+  await wait(2500);
+  await show('guide-with-the-new-name');
+  await press('RIGHT RIGHT RIGHT RIGHT SELECT');
+  await wait(1000);
+  await press('DOWN SELECT');
+  await wait(500);
+  await press('RIGHT SELECT');
+  await wait(2000);
+  // The focus is on the channel that has its place now.
+  await show('guide-after-deleting');
+  await press('BACK');
+  await wait(800);
+}
+
 /** What the viewer thinks of titles. Starts on Home, with the suggestion in focus, and ends there with nothing watched any more. */
 async function own(mock: MockJellyfin, tv: VirtualDevice, press: Press): Promise<void> {
   const readOnly = o.only !== undefined;
@@ -452,7 +500,37 @@ async function own(mock: MockJellyfin, tv: VirtualDevice, press: Press): Promise
   since = mock.writes.length;
   await press('LEFT DOWN DOWN DOWN DOWN SELECT');
   await wait(500);
+  await show('account-with-history');
   await press('SELECT');
+  await wait(1200);
+  await show('history');
+  await press('RIGHT');
+  await show('history-second');
+  await press('SELECT');
+  await wait(500);
+  await show('history-question');
+  await press('SELECT');
+  await wait(1200);
+  await show('history-kept');
+  assert.deepEqual(written(since), [], 'a title was taken out though it was kept');
+  await press('SELECT');
+  await wait(500);
+  await press('RIGHT SELECT');
+  await wait(3500);
+  // The focus is on the title that has its place now.
+  await show('history-without-it');
+  assert.deepEqual(written(since), readOnly ? [] : ['DELETE /UserPlayedItems/{itemId}']);
+  // The last of the list has none after it, so the one before gets the focus.
+  await press('RIGHT RIGHT RIGHT RIGHT RIGHT RIGHT');
+  await press('SELECT');
+  await wait(500);
+  await press('RIGHT SELECT');
+  await wait(3500);
+  await show('history-without-the-last');
+  await press('BACK');
+  await wait(500);
+  since = mock.writes.length;
+  await press('RIGHT SELECT');
   await wait(300);
   await show('clear-history');
   await press('RIGHT SELECT');
@@ -534,8 +612,8 @@ async function spoken(mock: MockJellyfin, tv: VirtualDevice, press: Press): Prom
   await show('without-the-banner');
 }
 
-/** Everything about playing that Jellyfin can see, with read-only off. Starts on Home, with Cold Pier as the suggestion. */
-async function play(mock: MockJellyfin, tv: VirtualDevice, press: Press, idOf: (name: string) => string): Promise<void> {
+/** Everything about playing that Jellyfin can see, with read-only off. Starts on Home, with the title `suggested` on top. */
+async function play(mock: MockJellyfin, tv: VirtualDevice, press: Press, idOf: (name: string) => string, suggested: string): Promise<void> {
   type Told = { ItemId?: string; PositionTicks?: number; AudioStreamIndex?: number; SubtitleStreamIndex?: number };
   const told = (what: string, name: string, since = 0) => mock.requests.slice(since).filter((r) => r.method === 'POST' && r.route.endsWith(what)).map((r) => r.body as Told).filter((b) => b.ItemId === idOf(name)).map((b) => (b.PositionTicks ?? 0) / 1e7);
   const last = (list: number[]) => list.at(-1) ?? Number.NaN;
@@ -637,12 +715,19 @@ async function play(mock: MockJellyfin, tv: VirtualDevice, press: Press, idOf: (
   await press('BACK');
   await wait(800);
   since = mock.requests.length;
-  await press('SELECT', `${idOf('Cold Pier')}/stream`);
+  const name = mock.titles.find((t) => t.Id === suggested)?.Name ?? '';
+  const usual = mock.files.get(suggested);
+  const silent = mock.files.get(idOf('Cold Pier'));
+  assert(silent);
+  mock.files.set(suggested, silent);
+  await press('SELECT', `${suggested}/stream`);
   await wait(2000);
   await show('opening', true);
   await wait(32_000);
   await show('never-starts');
-  assert.deepEqual([told('/Playing', 'Cold Pier', since), told('/Stopped', 'Cold Pier', since)], [[], []]);
+  assert.deepEqual([told('/Playing', name, since), told('/Stopped', name, since)], [[], []]);
+  if (usual) mock.files.set(suggested, usual);
+  else mock.files.delete(suggested);
   await press('RIGHT SELECT');
   await wait(800);
 

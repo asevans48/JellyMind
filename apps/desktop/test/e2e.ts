@@ -26,7 +26,9 @@ const [, , part = 'all', shots] = process.argv;
 assert(['signed-in', 'read-only', 'endings', 'channels', 'updates', 'remote', 'voice', 'screen-reader', 'all'].includes(part));
 if (shots) mkdirSync(shots, { recursive: true });
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
-let { app, page, data, problems } = await launch({});
+/** One that beeps by itself. */
+const MICROPHONE = ['--use-fake-device-for-media-stream'];
+let { app, page, data, problems } = await launch({}, undefined, part === 'screen-reader' ? MICROPHONE : []);
 const all = [...problems];
 const step = async (name: string, f: () => Promise<unknown>) => {
   try {
@@ -1486,7 +1488,7 @@ try {
     // A made-up voice stands in for the microphone.
     const speak = async (text: string) => {
       const file = join(data, `${text.replaceAll(' ', '-')}.wav`);
-      execFileSync('say', ['-v', 'Samantha', '-o', file, '--file-format=WAVE', '--data-format=LEI16@48000', `[[slnc 400]] ${text} [[slnc 4000]]`]);
+      execFileSync('say', ['-v', 'Samantha', '-o', file, '--file-format=WAVE', '--data-format=LEI16@48000', `[[slnc 1000]] ${text} [[slnc 4000]]`]);
       await app.close();
       ({ app, page, problems } = await launch({}, data, ['--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${file}%noloop`,
         // Its sound process may not read files otherwise.
@@ -1536,7 +1538,7 @@ try {
   if (part === 'screen-reader' || part === 'all') {
     // What a screen reader is given on each screen, and where the focus is after each step. How it sounds only a person can say.
     if (part === 'all') await app.close();
-    if (part === 'all') ({ app, page, data, problems } = await launch({}));
+    if (part === 'all') ({ app, page, data, problems } = await launch({}, undefined, MICROPHONE));
     /** Nothing on this screen may be without a name, or out of reach of the keyboard. */
     const clean = async (screen: string) => {
       // What is about to change the page, such as an answer on its way, has come by then.
@@ -1762,6 +1764,77 @@ try {
       await button('Use an AI server').press('Enter');
       await clean('the forms in Settings');
     });
+    await step('a sound tells that the microphone is open, and another that it is closed, unless they are turned off', async () => {
+      // They cannot be heard here, but when each began and ended can be written down.
+      await page.evaluate(() => {
+        const heard: string[] = ((window as unknown as { heard: string[] }).heard = []);
+        const { start: begin } = OscillatorNode.prototype;
+        OscillatorNode.prototype.start = function (when?: number) {
+          heard.push('sound');
+          this.addEventListener('ended', () => heard.push('silence'));
+          begin.call(this, when);
+        };
+        const { createMediaStreamSource: listen } = AudioContext.prototype;
+        AudioContext.prototype.createMediaStreamSource = function (stream: MediaStream) {
+          heard.push('listens');
+          return listen.call(this, stream);
+        };
+      });
+      const heard = async (...what: string[]) => {
+        await page.waitForFunction((n) => (window as unknown as { heard: string[] }).heard.length >= n, what.length);
+        await page.waitForTimeout(500);
+        assert.deepEqual(await page.evaluate(() => (window as unknown as { heard: string[] }).heard.splice(0)), what);
+      };
+      const listenOnce = async () => {
+        await button('Speak').press('Enter');
+        await page.waitForFunction(() => (window as unknown as { heard: string[] }).heard.includes('listens'));
+        await press('Escape');
+        await button('Speak').waitFor();
+      };
+      await button('Speak').waitFor({ timeout: 40_000 });
+      await listenOnce();
+      await heard('sound', 'silence', 'listens', 'sound', 'silence');
+      const setting = page.getByRole('switch', { name: /^Microphone sounds/ });
+      assert(await setting.isChecked(), 'the sounds are off to begin with');
+      await setting.press('Space');
+      await shot('settings-speaking');
+      await listenOnce();
+      await heard('listens');
+      // It is kept, and can be turned on again.
+      await tab('Home');
+      await button('Settings').press('Enter');
+      assert(!(await setting.isChecked()), 'the setting was forgotten');
+      await setting.press('Space');
+      await listenOnce();
+      await heard('sound', 'silence', 'listens', 'sound', 'silence');
+    });
+    await step('a task that goes on behind another page is told of once', async () => {
+      await tab('Home');
+      await page.waitForTimeout(1000);
+      await page.evaluate(() => {
+        const told: string[] = ((window as unknown as { told: string[] }).told = []);
+        const line = document.querySelector('#said');
+        if (line) new MutationObserver(() => line.textContent && told.push(line.textContent)).observe(line, { childList: true, characterData: true, subtree: true });
+      });
+      const told = () => page.evaluate(() => (window as unknown as { told: string[] }).told.filter((t) => t.includes('Mornings')));
+      const asked = 'create a playlist called Mornings with drama movies';
+      type Bridge = { jellymind: { startTask(text: string): Promise<unknown>; approveTask(id: string): Promise<unknown>; desk(): Promise<{ ok: { tasks: { id: string; text: string }[] } }> } };
+      await page.evaluate((text) => (window as unknown as Bridge).jellymind.startTask(text), asked);
+      await announced(`Waiting for you: ${asked}`);
+      // Two things at once are read as one, and nobody answers that fast.
+      await page.waitForTimeout(600);
+      await page.evaluate(async (text) => {
+        const { jellymind } = window as unknown as Bridge;
+        await jellymind.approveTask((await jellymind.desk()).ok.tasks.find((t) => t.text === text)?.id ?? '');
+      }, asked);
+      await announced(`Done: ${asked}. New playlist “Mornings” with `);
+      assert.equal(await page.locator('.home').count(), 1);
+      await tab('Console');
+      await page.getByRole('article', { name: asked, exact: true }).first().waitFor();
+      await page.waitForTimeout(1000);
+      const lines = await told();
+      assert.deepEqual(lines.map((t) => t.split(':')[0]), ['Waiting for you', 'Done'], lines.join(' | '));
+    });
     await step('the console says which task is ready, and an agent has a name', async () => {
       const task = await job('create a playlist called Evenings with drama movies');
       await announced('Waiting for you: create a playlist called Evenings');
@@ -1775,7 +1848,7 @@ try {
       await button('Add agent').press('Enter');
       await announced('Agent added');
       await clean('an agent');
-      await button(/^Remove from history: create a playlist/).press('Enter');
+      await button(/^Remove from history: create a playlist called Evenings/).press('Enter');
       await task.waitFor({ state: 'detached' });
       await focusOn(/^(?!nothing$)/);
       await clean('the console');
