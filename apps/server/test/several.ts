@@ -83,16 +83,16 @@ let added = 0;
 const NAMES = ['Quartz Umbrella', 'Velvet Tractor', 'Paper Submarine', 'Copper Giraffe'];
 /** Adds a title, or takes the last one away, and says how long it took until both that answer know. */
 async function change(apis: One[], how: 'add' | 'remove'): Promise<number> {
-  // Whoever has just taken over connects while it reads. A change in that second is only noticed a quarter of an hour later.
-  await until('one process, and no more, listens to Jellyfin', () => mock.listening === 1, 15, () => ({ listening: mock.listening }));
   if (how === 'add') added++;
   const [id, name] = [String(added).padStart(32, 'e'), NAMES[added - 1] ?? ''];
   if (how === 'add') mock.titles.push({ ...pattern!, Id: id, Name: name });
   else mock.titles.splice(mock.titles.findIndex((t) => t.Id === id), 1);
   mock.tell(how === 'add' ? { added: [id] } : { removed: [id] });
   const [there, items] = [how === 'add', mock.titles.length];
-  return until(`"${name}" is ${there ? 'found' : 'gone'} everywhere`, async () => (await Promise.all(apis.map(async (a) => (await finds(a.at, name, id)) === there && (await status(a)).items === items))).every(Boolean), 45,
+  const took = await until(`"${name}" is ${there ? 'found' : 'gone'} everywhere`, async () => (await Promise.all(apis.map(async (a) => (await finds(a.at, name, id)) === there && (await status(a)).items === items))).every(Boolean), 45,
     async () => ({ expected: items, apis: await Promise.all(apis.map(async (a) => (await status(a)).items)), working: await working(...all.filter((o) => o.process.child.exitCode === null && !o.process.child.signalCode)) }));
+  await until('one process, and no more, listens to Jellyfin', () => mock.listening === 1, 15, () => ({ listening: mock.listening }));
+  return took;
 }
 const from = performance.now();
 const step = async (name: string, f: () => Promise<string | void>) => {

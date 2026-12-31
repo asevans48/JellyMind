@@ -190,6 +190,12 @@ export function storeConformance(name: string, setup: () => Promise<{ open(): Pr
       expect(await viewers.count(ada, 'rating', ['a', 'not there'])).toBe(3);
       expect(await viewers.count(ada, 'list', [])).toBe(0);
     });
+    it('deletes all of a kind that was asked for before, and nothing asked for after', async () => {
+      const { viewers } = store;
+      await Promise.all([viewers.put(ada, [row('a', 1)]), viewers.remove(ada, 'rating'), viewers.put(ada, [row('b', 2)])]);
+      expect(await viewers.rows(ada)).toEqual([row('b', 2)]);
+      expect(await viewers.count(ada, 'rating', [])).toBe(1);
+    });
     it('does not bring back what was deleted, or go over what is there, with an older copy', async () => {
       const { viewers } = store;
       await viewers.put(ada, [row('kept', 'new'), row('gone', 'new')]);

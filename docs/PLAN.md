@@ -993,8 +993,12 @@ the library, a stop with requests under way, and the short load test with two pr
   and looked at every 2 seconds. A notice that is missed would be lost; a look that is missed is made
   up for by the next. A change in the library showed at both `api` processes after 6 to 9 seconds.
 - *The order of writes.* Each write of a viewer or to a channel takes a number from the database when
-  it arrives and replaces only what has a lower one; deleting goes by the same rule. One case is left:
-  the very first write of a row, numbered before a "delete all" and carried out after it, stays.
+  it arrives and replaces only what has a lower one; deleting goes by the same rule. A "delete all"
+  keeps its number too, for each viewer and kind, and rows with a lower one count as deleted when they
+  are read, without a migration or another statement. One case is left: the very first write of a row,
+  held up at one process while deleting that same row finishes at another, stays (adding to Watch later
+  and taking it off at once). Closing it means changing the rule that an older copy may be added after
+  such a delete.
 - *Both roles on Postgres* takes the lock too and works only when nobody else does, so after a crash a
   single process may wait up to 20 seconds before its background work goes on. It answers meanwhile.
 - *A worker* opens its port for `/health` and `/v1/status` only. On Postgres it finds and names themes
@@ -1008,8 +1012,11 @@ the library, a stop with requests under way, and the short load test with two pr
 - *Faults this found*, fixed: a failed reading of the vectors was remembered until the library was read
   next; a database connection that hung was waited for without end; opening the store locked a table
   even with nothing to make; two processes writing and deleting rows of one viewer could block each other
-  for good. Not fixed: a change in the library between the start of a reading and the opening of
-  Jellyfin's socket is not noticed until the next reading, up to 15 minutes later, also with one process.
+  for good. And one more, with one process too: a change in the library between the start of a reading
+  and the opening of Jellyfin's socket was not noticed until the next reading, up to 15 minutes later.
+  The server now listens first and reads afterwards; being told of a change during a reading makes one
+  more afterwards, and so does a connection that comes back, at most every 5 minutes. A socket that is
+  refused does not hold the reading up, and one that gives no answer does for 3 seconds.
 
 Two limits this cannot remove: Jellyfin is one server, and stays the ceiling for how many streams
 are served; and the owner's AI server answers so many questions at a time and no more.
@@ -1241,8 +1248,8 @@ and the log says what it was taken for. A title the channel starts from stops pl
 what the channel finds, and the task says so. "Add X to the channel" only undoes an earlier take-off;
 for anything else it points to the editor. Each programme in the guide has "Take off this channel" with
 Undo, except on automatic channels and those the viewer may not change. The model's reading was tested
-with scripted answers only. Not fixed: when one task changes both lists and channels, the short news
-line names only the lists.
+with scripted answers only. The short news line of a task names what was done to lists and to channels,
+and counts them when there are more than two.
 
 ### Fire TV: what the Vega test app showed
 

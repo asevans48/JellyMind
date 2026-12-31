@@ -31,9 +31,14 @@ const NAMED = 2;
 /** What came of it: the lists or channels that were changed, or the last thing that was said about it. */
 function outcome({ state, changes, edits = [], log }: Task): string {
   const done = state === 'done' ? changes.filter((c) => c.done) : [];
+  const channels = state === 'done' ? edits.filter((e) => e.done && !e.undone) : [];
   const last = log.at(-1);
+  if (done.length && channels.length) {
+    const said = [...done.map(describeChange), ...channels.flatMap((e) => (e.deleted ? [`The channel “${e.title}” was deleted`] : describeEdit(e)))];
+    return said.length > NAMED ? `${done.length} ${done.length === 1 ? 'list' : 'lists'} and ${channels.length} ${channels.length === 1 ? 'channel' : 'channels'} changed` : said.join('. ');
+  }
   if (done.length > NAMED) return `${done.length} lists changed`;
-  const edited = state === 'done' && !done.length && !edits.some((e) => e.deleted) ? edits.filter((e) => e.done).flatMap(describeEdit) : [];
+  const edited = !edits.some((e) => e.deleted) ? channels.flatMap(describeEdit) : [];
   if (edited.length) return edited.length > NAMED ? `${edited.length} changes to your channels` : edited.join('. ');
   return done.length ? done.map(describeChange).join('. ') : last && last.who !== 'you' ? last.text : '';
 }

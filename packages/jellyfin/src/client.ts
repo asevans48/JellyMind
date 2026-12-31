@@ -84,6 +84,7 @@ export interface ClientIdentity {
 export interface LibraryEvents {
   onLibraryChanged?(change: { added: string[]; updated: string[]; removed: string[] }): void;
   onUserDataChanged?(): void;
+  /** "open" once it listens. The first try that fails is told as well, as "disconnected". */
   onStatus?(status: string): void;
 }
 
@@ -540,11 +541,16 @@ export class JellyfinClient {
       } else events.onUserDataChanged?.();
     });
     // The SDK keeps its socket private, and the connection state is only visible there.
-    const socket = (this.#api as unknown as { webSocket?: { onStatusChange(f: (s: unknown) => void): () => void } })
+    const socket = (this.#api as unknown as { webSocket?: { onStatusChange(f: (s: unknown) => void): () => void; socket?: WebSocket } })
       .webSocket;
     // 1 is WebSocket.OPEN; the SDK passes that number through.
     const stopStatus = socket?.onStatusChange((s) => events.onStatus?.(s === 1 ? 'open' : String(s)));
+    // It starts out as disconnected for the SDK, which therefore tells nobody that the first try came to nothing.
+    const failed = () => events.onStatus?.('disconnected');
+    const first = socket?.socket;
+    first?.addEventListener('close', failed, { once: true });
     return () => {
+      first?.removeEventListener('close', failed);
       stopStatus?.();
       stop();
     };

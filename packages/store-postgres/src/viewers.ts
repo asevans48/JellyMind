@@ -13,6 +13,12 @@ export async function createViewerTables(run: Run, schema: string): Promise<void
   for (const table of ['viewer_rows', 'channels']) await addColumn(run, schema, table, 'written', 'bigint NOT NULL DEFAULT 0');
 }
 
+/**
+ * The kind of a row that says when everything of another kind, which is its id, was last deleted. It has no value, like
+ * any deleted row. A row from an earlier write counts as deleted, also when it only got here afterwards.
+ */
+const CLEARED = '';
+
 const channelOf = (r: Record<string, unknown>): ChannelRow => ({
   id: String(r['id']), viewer: String(r['viewer']), shared: r['shared'] === true, deleted: r['deleted'] === true, value: r['value'],
 });
@@ -54,15 +60,17 @@ export class PostgresViewers implements ViewerStore {
     number.catch(() => {});
     return this.#inTurn(key, async () => write(String((await number)[0]?.['number'])));
   }
+  /** Asked when reading, so that it holds whichever of the two was faster, and writing needs no look at it. */
+  #there = (kind: string) => `value IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${this.#rows} c WHERE c.source = r.source AND c.viewer = r.viewer AND c.kind = '${CLEARED}' AND c.id = ${kind} AND c.written > r.written)`;
   #viewer = ({ source, viewer }: Who) => JSON.stringify(['viewer', source, viewer]);
 
   async rows({ source, viewer }: Who): Promise<ViewerRow[]> {
-    const rows = await this.#db.run(`SELECT kind, id, value FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND value IS NOT NULL ORDER BY kind, id`, [source, viewer]);
+    const rows = await this.#db.run(`SELECT kind, id, value FROM ${this.#rows} r WHERE source = $1 AND viewer = $2 AND ${this.#there('r.kind')} ORDER BY kind, id`, [source, viewer]);
     return rows.map((r) => ({ kind: String(r['kind']), id: String(r['id']), value: r['value'] }));
   }
   async count({ source, viewer }: Who, kind: string, except: readonly string[]): Promise<number> {
     const [r] = await this.#db.run(
-      `SELECT count(*) AS n FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND kind = $3 AND value IS NOT NULL AND id <> ALL($4::text[])`, [source, viewer, kind, except]);
+      `SELECT count(*) AS n FROM ${this.#rows} r WHERE source = $1 AND viewer = $2 AND kind = $3 AND ${this.#there('$3')} AND id <> ALL($4::text[])`, [source, viewer, kind, except]);
     return Number(r?.['n']);
   }
   async #insert(who: Who, rows: readonly ViewerRow[], then: string): Promise<void> {
@@ -83,7 +91,9 @@ export class PostgresViewers implements ViewerStore {
     // Locked in the order in which `put` does, or the two could wait for each other. A row that is deleted already gets the
     // number too, so that a write from before this one does not bring it back.
     await this.#numbered(this.#viewer(who), (number) => this.#db.run(
-      `WITH these AS MATERIALIZED (SELECT id FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND kind = $3 AND written < $4::bigint${ids ? ' AND id = ANY($5::text[])' : ''} ORDER BY id FOR UPDATE)
+      `WITH these AS MATERIALIZED (SELECT id FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND kind = $3 AND written < $4::bigint${ids ? ' AND id = ANY($5::text[])' : ''} ORDER BY id FOR UPDATE)${ids ? '' : `,
+       cleared AS (INSERT INTO ${this.#rows} AS c (source, viewer, kind, id, changed, written) VALUES ($1, $2, '${CLEARED}', $3, clock_timestamp(), $4::bigint)
+         ON CONFLICT (source, viewer, kind, id) DO UPDATE SET changed = excluded.changed, written = excluded.written WHERE c.written < excluded.written)`}
        UPDATE ${this.#rows} r SET value = NULL, changed = CASE WHEN r.value IS NULL THEN r.changed ELSE clock_timestamp() END, written = $4::bigint
        FROM these WHERE r.source = $1 AND r.viewer = $2 AND r.kind = $3 AND r.id = these.id`,
       [who.source, who.viewer, kind, number, ...(ids ? [ids] : [])]));

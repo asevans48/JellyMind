@@ -158,6 +158,9 @@ export class MockJellyfin {
 
   readonly #tells: boolean;
   readonly #listeners = new Set<Duplex>();
+  /** What becomes of an app that wants to listen. Can be changed, as when something in between is in the way. */
+  socket: 'opens' | 'refused' | 'silent' = 'opens';
+  readonly #unanswered = new Set<Duplex>();
 
   constructor({ media, ffmpeg, library, users = [], png = false, tells = false }: MockOptions = {}) {
     this.#tells = tells;
@@ -196,21 +199,30 @@ export class MockJellyfin {
     const server = this.#server;
     this.#server = undefined;
     server?.closeAllConnections();
-    for (const s of this.#listeners) s.destroy();
+    this.hangUp();
     await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
   }
 
   /** Just enough of a WebSocket to send short messages. Of what an app sends, only its goodbye is looked at. */
   #listen(req: IncomingMessage, socket: Duplex): void {
+    if (this.socket === 'silent') {
+      this.#unanswered.add(socket.on('error', () => {}));
+      return;
+    }
     const url = new URL(req.url ?? '/', this.url);
     const key = req.headers['sec-websocket-key'];
     const token = url.searchParams.get('api_key') ?? url.searchParams.get('ApiKey') ?? credentials(req.headers.authorization).Token ?? '';
-    if (url.pathname !== '/socket' || !key || !this.#tokens.has(token)) return void socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    if (this.socket === 'refused' || url.pathname !== '/socket' || !key || !this.#tokens.has(token)) return void socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     this.#listeners.add(socket);
     socket.on('error', () => {}).on('end', () => socket.end()).on('close', () => this.#listeners.delete(socket));
     socket.on('data', (d: Buffer) => (((d[0] ?? 0) & 15) === 8 ? socket.end(Buffer.from([0x88, 0])) : undefined));
+  }
+  /** Every connection to listen on is lost. Apps make a new one by themselves. */
+  hangUp(): void {
+    for (const s of [...this.#listeners, ...this.#unanswered]) s.destroy();
+    this.#unanswered.clear();
   }
   /** How many are listening now. */
   get listening(): number {

@@ -183,7 +183,6 @@ describe('two servers on one database', () => {
     await vi.waitFor(() => expect(read('second')).toBe(1), { timeout: 4000 });
     const title = mock.titles.find((t) => t.Type === 'Movie');
     if (!title) throw new Error('no movie');
-    await vi.waitFor(() => expect(mock.listening).toBe(1), { timeout: 4000 });
     mock.titles.push({ ...title, Id: 'f'.repeat(32), Name: 'Entirely New' });
     mock.tell({ added: ['f'.repeat(32)] });
     await vi.waitFor(() => expect(api.core.items.get('f'.repeat(32))?.title).toBe('Entirely New'), { timeout: 12_000, interval: 100 });

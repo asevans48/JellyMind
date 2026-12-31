@@ -151,6 +151,23 @@ describe('two processes on one index', () => {
       await removing;
       expect(await two.viewers.rows(ada)).toEqual([rating(5)]);
     });
+    it('stay deleted with everything else of their kind, also when they are the first of their row', async () => {
+      const slow = heldUp();
+      const earlier = slow.viewers.put(ada, [rating(1), rating(1, 'b'), { kind: 'list', id: 'a', value: 1 }]);
+      await slow.has;
+      await two.viewers.remove(ada, 'rating');
+      slow.go();
+      await earlier;
+      for (const s of [one, two]) {
+        expect(await s.viewers.rows(ada)).toEqual([{ kind: 'list', id: 'a', value: 1 }]);
+        expect([await s.viewers.count(ada, 'rating', []), await s.viewers.count(ada, 'list', [])]).toEqual([0, 1]);
+      }
+      // An older copy does not bring them back, and a new write does.
+      await two.viewers.add(ada, [rating(1), rating(7, 'c')]);
+      await two.viewers.put(ada, [rating(2, 'b')]);
+      expect((await one.viewers.rows(ada)).filter((r) => r.kind === 'rating')).toEqual([rating(2, 'b'), rating(7, 'c')]);
+      expect(await one.viewers.count(ada, 'rating', [])).toBe(2);
+    });
     it('hold for a channel too, and the one that came too late is no error', async () => {
       const channel = (value: string, viewer = 'ada') => ({ id: 'c', viewer, shared: true, deleted: false, value });
       await two.viewers.putChannel('s', channel('first'));

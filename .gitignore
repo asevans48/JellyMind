@@ -14,8 +14,9 @@ build/
 coverage/
 
 # Downloaded when building, by `pnpm model`
-/models/
-/vendor/
+# No slash at the end: in a second working folder they are links to those of the first.
+/models
+/vendor
 
 # Real searches and scores from the owner's library
 /.eval/
