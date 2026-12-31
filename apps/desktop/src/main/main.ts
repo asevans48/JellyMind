@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron';
@@ -14,6 +13,7 @@ import type { AiChoice, AiServer, Api, IndexView, Status } from '../api.ts';
 import { openDesk } from './desk.ts';
 import { JsonFile } from './store-file.ts';
 import { CoreHost, type Index } from './core-host.ts';
+import { findFfmpeg } from './ffmpeg.ts';
 import { Follower } from './follow.ts';
 import { fingerprint, indexPages } from '@jellymind/sync';
 import { afterTitle, ask, ChannelService, jellyfinBehind, keepAs, LibraryService, onDevice, ServerData, think, titlesFor, type Copy, type OnChannel } from '@jellymind/viewer';
@@ -42,6 +42,9 @@ function explain(e: unknown): string {
   return err.message ?? 'Something went wrong';
 }
 
+/** Whether the system keeps a key for the app. On a Linux desktop without a keyring Electron only offers one that is the same for everybody. */
+const canKeepSecrets = () => safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text');
+
 interface Saved { url: string; userId: string; username: string; token: string; readOnly: boolean; /** Beside a sign-in, to list playlists. */ apiKey?: string }
 const saved = {
   read(): Saved | undefined {
@@ -53,7 +56,7 @@ const saved = {
   },
   write(s: Saved): void {
     // Without a keychain the connection lasts until the app closes, and no secret is written in the clear.
-    if (!safeStorage.isEncryptionAvailable()) return;
+    if (!canKeepSecrets()) return;
     mkdirSync(app.getPath('userData'), { recursive: true });
     writeFileSync(data('connection'), safeStorage.encryptString(JSON.stringify(s)), { mode: 0o600 });
   },
@@ -75,7 +78,7 @@ const savedAi = {
   write(s: SavedAi | undefined): void {
     this.now = s;
     if (!s) rmSync(data('ai-server'), { force: true });
-    else if (safeStorage.isEncryptionAvailable()) writeFileSync(data('ai-server'), safeStorage.encryptString(JSON.stringify(s)), { mode: 0o600 });
+    else if (canKeepSecrets()) writeFileSync(data('ai-server'), safeStorage.encryptString(JSON.stringify(s)), { mode: 0o600 });
   },
 };
 
@@ -100,19 +103,6 @@ function deviceId(): string {
     writeFileSync(data('device-id'), id);
     return id;
   }
-}
-
-/** The app's own, or else the machine's. Apps opened from the Finder do not get the shell's PATH, so the usual places are tried too. */
-function findFfmpeg(): string {
-  const places = [process.env['JELLYMIND_FFMPEG'], shipped(`vendor/ffmpeg-${process.platform}-${process.arch}/ffmpeg`), '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'];
-  const found = places.find((p) => p && existsSync(p));
-  if (found) return found;
-  try {
-    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
-  } catch {
-    console.warn('ffmpeg was not found; most files will not play');
-  }
-  return 'ffmpeg';
 }
 
 /** For a task: what it could not reach or was refused, in the words of the console. */
@@ -147,11 +137,11 @@ interface Connected {
 let connected: Connected | undefined;
 let status: Status = { phase: 'loading' };
 const setStatus = (s: Status) => {
-  status = s;
-  send('status', s);
+  status = s.phase === 'connect' && !canKeepSecrets() ? { ...s, forgets: true } : s;
+  send('status', status);
 };
 // For the end-to-end checks, which can reach the main process. The window cannot.
-Object.assign(globalThis, { jellymindRequests: () => connected?.client.log ?? [] });
+Object.assign(globalThis, { jellymindRequests: () => connected?.client.log ?? [], jellymindConversions: () => connected?.media.conversions ?? [] });
 const live = (): Connected => {
   if (!connected) throw new Friendly('Not connected to a server');
   return connected;
@@ -230,7 +220,7 @@ async function begin(client: JellyfinClient, username: string, fromEnvironment: 
     remote?.close();
     throw e;
   }
-  const media = await new MediaServer(client, findFfmpeg(), (key, run, cues) => send('cues', key, run, cues)).start();
+  const media = await new MediaServer(client, () => findFfmpeg(shipped, process.env['JELLYMIND_FFMPEG']), (key, run, cues) => send('cues', key, run, cues)).start();
 
   const follower = new Follower({
     fingerprint: () => fingerprint(client),
@@ -402,7 +392,7 @@ async function finish(client: JellyfinClient, username: string, o: Options, extr
   const before = chosen.read();
   if (o.server) chosen.write(o.server.url);
   try {
-    await begin(client, username, false, [], { ...now, remembered: o.remember && safeStorage.isEncryptionAvailable() });
+    await begin(client, username, false, [], { ...now, remembered: o.remember && canKeepSecrets() });
   } catch (e) {
     if (o.server) chosen.write(before);
     throw e;
@@ -690,6 +680,8 @@ function createWindow(): void {
     width: 1360, height: 860, minWidth: 900, minHeight: 600, backgroundColor: '#0A0C10', title: 'JellyMind',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 18, y: 26 },
+    // The other systems take the picture from the program itself.
+    ...(process.platform === 'linux' && app.isPackaged ? { icon: shipped('icon.png') } : {}),
     webPreferences: { preload: join(import.meta.dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -699,7 +691,10 @@ function createWindow(): void {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => window?.focus());
+  app.on('second-instance', () => {
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
   app.on('window-all-closed', () => app.quit());
   app.on('quit', () => connected?.stop());
   void app.whenReady().then(() => {

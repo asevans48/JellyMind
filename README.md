@@ -213,12 +213,42 @@ names your servers' addresses, so look through it before you give it to anyone.
 ## Package it
 
 ```sh
-pnpm package         # a disk image in out/, for Macs with Apple's processors
-pnpm package:check   # runs the app tests against the packaged app
+pnpm model           # once: the models, which are packaged with the app
+pnpm package         # makes the files below in out/, for the system it runs on
+pnpm package:check   # packages the app and runs the app tests against it
 ```
 
-It builds its own ffmpeg first, which takes a minute or two, once. The app is not signed with a developer
-account yet, so macOS warns before opening a copy that was downloaded.
+| System | Files in `out/` | To start it |
+| --- | --- | --- |
+| macOS 14 or later, Apple's processors | `JellyMind-<version>-darwin-arm64.dmg` | Drag JellyMind to Applications |
+| macOS 13.4 or later, Intel | `JellyMind-<version>-darwin-x64.dmg` | Drag JellyMind to Applications |
+| Windows 10 or later | `JellyMind-<version>-win32-x64-setup.exe` and `….zip` | Run the installer, which needs no administrator. Or unzip, and run `JellyMind.exe` |
+| Linux | `JellyMind-<version>-linux-x64.tar.gz` | Unpack, and run `JellyMind/JellyMind`. See below |
+
+Each is made on its own system. The Windows installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php); without it only the `.zip` is made.
+
+On macOS and Windows it first builds its own ffmpeg, which takes a few minutes, once. On Windows that needs [MSYS2](https://www.msys2.org) in
+`C:\msys64`, whose package manager then fetches the compiler. On a Mac with an Intel processor, install `nasm` first (`brew install nasm`), or
+large videos will be slow.
+
+**The app is not signed**, because that takes a paid account with Apple and Microsoft. A copy that was downloaded is stopped the first time:
+
+- macOS says that it could not check JellyMind for malware. Choose Done, open System Settings, Privacy & Security, scroll down and choose
+  Open Anyway.
+- Windows shows "Windows protected your PC". Choose More info, then Run anyway.
+
+**On Linux** the app uses the ffmpeg of the machine, with its x264 encoder. Without it most videos do not play, and the app says so.
+Install it with your package manager, for example `sudo apt install ffmpeg`. If the app does not start and names `chrome-sandbox`, as on
+Ubuntu 24.04 and later, give that file the rights it needs:
+
+```sh
+sudo chown root:root JellyMind/chrome-sandbox && sudo chmod 4755 JellyMind/chrome-sandbox
+```
+
+To stay signed in, it needs a keyring such as GNOME Keyring or KWallet. Without one it asks again each time.
+
+GitHub makes the files for all four (`.github/workflows/release.yml`): on a push to a branch named `release/…` they are kept with the run for two
+weeks, and a tag such as `v0.1.0` also puts them in a draft release, which you publish yourself.
 
 ## Check it
 

@@ -1,9 +1,11 @@
 /**
  * Packages the built app, with the models and ffmpeg inside, for the system it runs on.
  *   node apps/desktop/package.ts [--test]
- * `--test` leaves out the disk image and keeps the switch that lets the end-to-end checks drive the app.
+ * In out/: a disk image on macOS; a .zip on Windows, and an installer if Inno Setup is there; a .tar.gz on Linux.
+ * `--test` puts the app itself in out/test/ instead, keeps the switch that lets the end-to-end checks drive it, and
+ * prints the program to start as its last line.
  *
- * It is not signed with a developer account, so macOS asks before opening a downloaded copy.
+ * Nothing is signed with a developer account, so macOS and Windows ask before opening a downloaded copy.
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -11,18 +13,22 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, sep } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { FuseV1Options, FuseVersion, flipFuses } from '@electron/fuses';
 import { packager } from '@electron/packager';
 import { BUILT_IN, SPEECH_BUILT_IN } from '@jellymind/ai';
 import { ftsExtensionIn } from '@jellymind/store-duckdb';
 import { licenceOf, type Licence } from './licence.ts';
+import { ffmpegIn, INTEL_ONNXRUNTIME_FOLDER, outputs, programIn, resourcesIn, shipsFfmpeg, TARGETS, UNPACKED, wanted } from './shipping.ts';
 
 const here = import.meta.dirname;
 const root = join(here, '../..');
 const testing = process.argv.includes('--test');
-if (process.platform !== 'darwin') throw new Error('Only macOS has been set up so far');
 const own = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')) as { version: string; productName: string };
-const target = `${process.platform}-${process.arch}`;
+const system = process.platform;
+const mac = system === 'darwin';
+const target = `${system}-${process.arch}`;
+if (!TARGETS.includes(target)) throw new Error(`The app is not packaged for ${target}, only for ${TARGETS.join(', ')}`);
 const name = own.productName;
 
 const work = mkdtempSync(join(tmpdir(), 'jellymind-package-'));
@@ -31,10 +37,10 @@ try {
   const resources = join(work, 'resources');
   const vendor = join(root, 'vendor');
   const extension = dirname(ftsExtensionIn(vendor));
-  const ffmpeg = join(vendor, `ffmpeg-${target}`);
+  const ffmpeg = shipsFfmpeg(system) ? dirname(join(root, ffmpegIn(target))) : undefined;
   const models = [BUILT_IN.name, SPEECH_BUILT_IN.name].map((m) => join(root, 'models', m));
-  for (const [folder, from] of [...models.map((m) => ['models', m]), ['vendor', extension], ['vendor', ffmpeg]] as [string, string][]) {
-    if (!existsSync(from)) throw new Error(`${from} is missing. Run: pnpm model && scripts/build-ffmpeg.sh`);
+  for (const [folder, from] of [...models.map((m) => ['models', m]), ['vendor', extension], ...(ffmpeg ? [['vendor', ffmpeg]] : [])] as [string, string][]) {
+    if (!existsSync(from)) throw new Error(`${from} is missing. Run: pnpm model && pnpm ffmpeg`);
     cpSync(from, join(resources, folder, basename(from)), { recursive: true });
   }
 
@@ -45,61 +51,59 @@ try {
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'jellymind', productName: name, version: own.version, type: 'module', main: 'dist/main.js' }));
   const packages = JSON.parse(readFileSync(join(here, 'dist/packages.json'), 'utf8')) as Licence[];
   rmSync(join(app, 'dist/packages.json'));
-  const mine = join(process.platform, process.arch);
   const copy = (pkg: string, from: string): string => {
     const dir = realpathSync(join(from, 'node_modules', pkg));
     cpSync(dir, join(app, 'node_modules', pkg), {
-      recursive: true, dereference: true,
-      // onnxruntime carries every system's files, and on macOS the same library twice. Its short name is loaded.
-      filter: (f) => !f.slice(dir.length).includes('node_modules') && !/libonnxruntime\.\d+\.\d+\.\d+\.dylib$/.test(f) &&
-        (!/napi-v\d+[\\/]/.test(f) || mine.startsWith(f.split(/napi-v\d+[\\/]/)[1] ?? '') || f.includes(sep + mine)),
+      recursive: true, dereference: true, filter: (f) => wanted(f.slice(dir.length), target, (folder) => readdirSync(join(dir, folder))),
     });
     packages.push(licenceOf(dir));
     return dir.slice(0, dir.lastIndexOf(`${sep}node_modules${sep}`));
   };
   const bindings = copy('@duckdb/node-bindings', copy('@duckdb/node-api', here));
   copy(`@duckdb/node-bindings-${target}`, bindings);
-  copy('onnxruntime-common', copy('onnxruntime-node', here));
+  // Its newer versions have nothing for Intel's Macs.
+  const intel = join(vendor, INTEL_ONNXRUNTIME_FOLDER);
+  if (target === 'darwin-x64' && !existsSync(intel)) throw new Error(`${intel} is missing. Run: pnpm model`);
+  copy('onnxruntime-common', copy('onnxruntime-node', target === 'darwin-x64' ? intel : here));
 
   const licences = join(resources, 'licences');
   cpSync(join(here, 'licences'), licences, { recursive: true });
-  cpSync(join(ffmpeg, 'COPYING.LGPLv2.1'), join(licences, 'ffmpeg-LGPL-2.1.txt'));
+  if (ffmpeg) cpSync(join(ffmpeg, 'COPYING.LGPLv2.1'), join(licences, 'ffmpeg-LGPL-2.1.txt'));
   writeFileSync(join(licences, 'licences.txt'), [
     `${name} ${own.version} includes the software below.`,
     `Search model\n${readFileSync(join(models[0] as string, 'Notice.txt'), 'utf8').trim()}\nThe terms and the use restrictions that come with them are in gemma-terms.txt and gemma-prohibited-use.txt beside this file.`,
     `Speech model\n${SPEECH_BUILT_IN.name} by Useful Sensors, MIT licence. https://huggingface.co/${SPEECH_BUILT_IN.repository}`,
-    `ffmpeg\n${readFileSync(join(ffmpeg, 'README.txt'), 'utf8').trim()}\nThe licence is in ffmpeg-LGPL-2.1.txt beside this file.`,
+    ...(ffmpeg ? [`ffmpeg\n${readFileSync(join(ffmpeg, 'README.txt'), 'utf8').trim()}\nThe licence is in ffmpeg-LGPL-2.1.txt beside this file.`] : []),
+    'ONNX Runtime\nIts licence is in onnxruntime-MIT.txt beside this file.',
     'Electron and Chromium\nTheir licences are in electron.txt and chromium.html beside this file.',
     ...packages.toSorted((a, b) => a.name.localeCompare(b.name)).map((p) => `${p.name} ${p.version} (${p.licence})\n${p.text}`),
   ].join(`\n\n${'-'.repeat(72)}\n\n`));
 
-  const icons = join(work, 'icon.iconset');
-  mkdirSync(icons);
-  for (const size of [16, 32, 128, 256, 512]) {
-    for (const [scale, end] of [[1, ''], [2, '@2x']] as const) {
-      execFileSync('sips', ['-s', 'format', 'png', '-z', String(size * scale), String(size * scale), join(here, 'icon/icon.svg'), '--out', join(icons, `icon_${size}x${size}${end}.png`)], { stdio: 'ignore' });
-    }
-  }
-  execFileSync('iconutil', ['-c', 'icns', icons, '-o', join(work, 'icon.icns')]);
-
+  if (system === 'linux') cpSync(join(here, 'icon/icon.png'), join(resources, 'icon.png'));
   const electronVersion = (createRequire(import.meta.url)('electron/package.json') as { version: string }).version;
   const [out] = await packager({
     dir: app, out: join(work, 'out'), electronVersion, name, prune: false, quiet: true, appVersion: own.version,
-    asar: { unpack: '**/*.{node,dylib}' }, extraResource: readdirSync(resources).map((r) => join(resources, r)),
-    icon: join(work, 'icon.icns'), appBundleId: 'app.jellymind.desktop', appCategoryType: 'public.app-category.entertainment',
+    asar: { unpack: UNPACKED }, extraResource: readdirSync(resources).map((r) => join(resources, r)),
+    // Linux programs have no picture of their own: the window shows the one in the resources.
+    ...(mac ? { icon: drawIcns() } : system === 'win32' ? { icon: join(here, 'icon/icon.ico') } : {}),
+    win32metadata: { CompanyName: name, FileDescription: name, ProductName: name },
+    appBundleId: 'app.jellymind.desktop', appCategoryType: 'public.app-category.entertainment',
     extendInfo: {
+      // What ONNX Runtime was built for, which is later than what Electron needs.
+      LSMinimumSystemVersion: target === 'darwin-x64' ? '13.4' : '14.0',
       NSMicrophoneUsageDescription: 'JellyMind listens while you hold the microphone button, and writes down what you said on this computer.',
       NSLocalNetworkUsageDescription: 'JellyMind connects to your Jellyfin server.',
       // Home servers mostly speak plain HTTP.
       NSAppTransportSecurity: { NSAllowsArbitraryLoads: true },
     },
   }) as [string];
-  const bundle = join(out, `${name}.app`);
-  const inside = join(bundle, 'Contents/Resources/licences');
-  cpSync(join(out, 'LICENSE'), join(inside, 'electron.txt'));
-  cpSync(join(out, 'LICENSES.chromium.html'), join(inside, 'chromium.html'));
+  // Electron's own licences come beside a macOS app, and in the folder of the others, where nobody would look for them.
+  const bundle = mac ? join(out, `${name}.app`) : out;
+  const inside = join(resourcesIn(bundle, system), 'licences');
+  renameSync(join(out, 'LICENSE'), join(inside, 'electron.txt'));
+  renameSync(join(out, 'LICENSES.chromium.html'), join(inside, 'chromium.html'));
 
-  await flipFuses(bundle, {
+  await flipFuses(mac ? bundle : programIn(bundle, system), {
     version: FuseVersion.V1,
     // The app cannot be used to run other code with its permissions, such as the microphone.
     [FuseV1Options.RunAsNode]: false,
@@ -108,31 +112,33 @@ try {
     [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
     [FuseV1Options.OnlyLoadAppFromAsar]: true,
   });
-  // macOS keeps the Local Network permission by the id inside each program. Electron's is the same in every app
-  // made with it, so without one of its own this app can be refused without the viewer ever being asked.
-  const frameworks = join(bundle, 'Contents/Frameworks');
-  for (const program of [bundle, ...readdirSync(frameworks).filter((f) => f.endsWith('.app')).map((f) => join(frameworks, f))]) {
-    ownId(join(program, 'Contents/MacOS', basename(program, '.app')));
-  }
-  // Apple's processors run nothing without at least this signature, which names no one.
-  execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'pipe' });
-  execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'pipe' });
+  if (mac) signForNoOne(bundle);
 
   const done = join(root, 'out', testing ? 'test' : '.');
   mkdirSync(done, { recursive: true });
-  const final = join(done, `${name}.app`);
-  rmSync(final, { recursive: true, force: true });
   if (testing) {
+    const final = join(done, mac ? `${name}.app` : name);
+    rmSync(final, { recursive: true, force: true });
     cpSync(bundle, final, { recursive: true, verbatimSymlinks: true });
-    console.log(final);
+    console.log(programIn(final, system));
   } else {
+    const { archive, installer } = outputs(name, own.version, target);
+    // What people find when they open it: one thing with the app's name.
     const disk = join(work, 'disk');
+    const inDisk = join(disk, mac ? `${name}.app` : name);
     mkdirSync(disk);
-    renameSync(bundle, join(disk, `${name}.app`));
-    symlinkSync('/Applications', join(disk, 'Applications'));
-    const image = join(done, `${name}-${own.version}-${target}.dmg`);
-    execFileSync('hdiutil', ['create', '-volname', name, '-srcfolder', disk, '-format', 'ULMO', '-ov', image], { stdio: 'pipe' });
-    console.log(image);
+    renameSync(bundle, inDisk);
+    const to = join(done, archive);
+    rmSync(to, { force: true });
+    if (mac) {
+      symlinkSync('/Applications', join(disk, 'Applications'));
+      await makeDiskImage(disk, to);
+    } else if (system === 'win32') {
+      // The tar that comes with Windows writes zip files. Another one can come first on the PATH, and does not.
+      execFileSync(join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32/tar.exe'), ['-a', '-c', '-f', to, '-C', disk, name], { stdio: 'pipe' });
+    } else execFileSync('tar', ['-czf', to, '-C', disk, name], { stdio: 'pipe' });
+    console.log(to);
+    if (installer) makeInstaller(inDisk, installer, done);
   }
 } finally {
   rmSync(work, { recursive: true, force: true });
@@ -151,4 +157,56 @@ function ownId(file: string): void {
     return writeFileSync(file, program);
   }
   throw new Error(`${file} has no id`);
+}
+
+/** The icon of a macOS app, in every size it is shown in. */
+function drawIcns(): string {
+  const icons = join(work, 'icon.iconset');
+  mkdirSync(icons);
+  for (const size of [16, 32, 128, 256, 512]) {
+    for (const [scale, end] of [[1, ''], [2, '@2x']] as const) {
+      execFileSync('sips', ['-s', 'format', 'png', '-z', String(size * scale), String(size * scale), join(here, 'icon/icon.svg'), '--out', join(icons, `icon_${size}x${size}${end}.png`)], { stdio: 'ignore' });
+    }
+  }
+  const icon = join(work, 'icon.icns');
+  execFileSync('iconutil', ['-c', 'icns', icons, '-o', icon]);
+  return icon;
+}
+
+/** Makes a macOS app that runs, without saying who made it. */
+function signForNoOne(bundle: string): void {
+  // macOS keeps the Local Network permission by the id inside each program. Electron's is the same in every app
+  // made with it, so without one of its own this app can be refused without the viewer ever being asked.
+  const frameworks = join(bundle, 'Contents/Frameworks');
+  for (const program of [bundle, ...readdirSync(frameworks).filter((f) => f.endsWith('.app')).map((f) => join(frameworks, f))]) {
+    ownId(join(program, 'Contents/MacOS', basename(program, '.app')));
+  }
+  // Apple's processors run nothing without at least this signature, which names no one.
+  execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'pipe' });
+  execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'pipe' });
+}
+
+/**
+ * While another program, such as the one that looks through new files for viruses, still has the image open, hdiutil
+ * gives up with "Resource busy". That passes by itself, so only that is tried again, and the last time counts.
+ */
+async function makeDiskImage(folder: string, to: string): Promise<void> {
+  for (let left = 4; ; left--) {
+    try {
+      execFileSync('hdiutil', ['create', '-volname', name, '-srcfolder', folder, '-format', 'ULMO', '-ov', to], { stdio: 'pipe' });
+      return;
+    } catch (e) {
+      if (!left || !/Resource busy/i.test(String((e as { stderr?: Buffer }).stderr))) throw e;
+      console.log(`The disk image could not be made because something was busy. Trying again, ${left} more at most`);
+      await pause(15_000);
+    }
+  }
+}
+
+/** Windows only. Installs for one person, without an administrator. */
+function makeInstaller(app: string, file: string, folder: string): void {
+  const compiler = [process.env['ProgramFiles(x86)'], process.env['ProgramFiles']].map((p) => join(p ?? '', 'Inno Setup 6/ISCC.exe')).find((p) => existsSync(p));
+  if (!compiler) return console.log('No installer was made, because Inno Setup 6 is not on this computer. The .zip holds the same app.');
+  execFileSync(compiler, ['/Q', `/DVersion=${own.version}`, `/DApp=${app}`, `/O${folder}`, `/F${basename(file, '.exe')}`, join(here, 'installer.iss')], { stdio: ['ignore', 'inherit', 'inherit'] });
+  console.log(join(folder, file));
 }

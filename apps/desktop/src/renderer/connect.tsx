@@ -100,7 +100,7 @@ export function Connect({ status }: { status: Extract<Status, { phase: 'connect'
           setAsking('');
         }}>Use a JellyMind server</button>}
         {status.again && <button type="button" className="text-button" onClick={() => void api.retry()}>Try the last connection again</button>}
-        {remember && <p className="meta">Your password is not kept. The sign-in is encrypted with a key in this device's keychain.</p>}
+        {remember && <p className="meta">{status.forgets ? 'This computer has no keyring to keep a sign-in safe, so you will be signed out when JellyMind closes.' : 'Your password is not kept. The sign-in is encrypted with a key that this device keeps for you.'}</p>}
       </form>
     </main>
   );

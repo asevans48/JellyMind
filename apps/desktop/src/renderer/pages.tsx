@@ -808,7 +808,7 @@ export function Settings() {
         {status.fromEnvironment ? <p className="meta">This connection comes from your settings files.</p>
           : (
             <>
-              <p className="meta">{status.remembered ? "You stay signed in on this device. The sign-in is encrypted with a key in its keychain." : 'You will be signed out when JellyMind closes.'}</p>
+              <p className="meta">{status.remembered ? "You stay signed in on this device. The sign-in is encrypted with a key that it keeps for you." : 'You will be signed out when JellyMind closes.'}</p>
               <ApiKey />
               <button type="button" className="secondary" onClick={() => void api.signOut()}>Sign out</button>
             </>

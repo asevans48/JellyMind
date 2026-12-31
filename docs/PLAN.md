@@ -639,8 +639,9 @@ described the title from memory without naming it, and each method had to find i
   `pnpm model` writes, a copy of the terms, and the terms' use restrictions in JellyMind's own licence
   or terms of use. The model files are not in git.
 - Works in a packaged macOS app, in a utility process (`pnpm spike:model`). The runtime adds about
-  45 MB. It has no build for Intel Macs, which would need the AI server or full text only. Windows
-  and Linux are untested.
+  45 MB. The version in use has no files for Intel Macs; their package carries the last one that has
+  (1.23.2, pinned by checksum, section 6.8). Windows and Linux run it in the packaged app on GitHub's
+  machines.
 - The trial was in English only. A library in other languages needs its own.
 
 ### 4.10 Recommendations
@@ -1066,7 +1067,9 @@ Finish watching row for movies.
 - Direct play of an MP4 started in 1.4 seconds in Phase 1. The 10-second start sampled in Phase 0 has
   not come back.
 - The packaged app carries its own ffmpeg (section 6.8). While developing, the machine's is used when
-  `scripts/build-ffmpeg.sh` has not been run. The Windows and Linux encoders have not been tried.
+  `scripts/build-ffmpeg.sh` has not been run. On Windows it is built the same way, with the encoder that
+  is in Windows (`h264_mf`); on GitHub's Windows machine it converted the test video and the packaged app
+  played to the end. The Linux app has none of its own and uses the machine's (section 6.8).
 - The desktop app never asks the server to convert: it keeps `allowTranscode` off.
 - Text subtitles inside the file are drawn by the app. Most subtitles here are DVD images, which ffmpeg
   draws into the picture locally. Subtitles in separate files are not supported yet.
@@ -1533,6 +1536,11 @@ commit 8384079, not merged), on the virtual device only. Pictures in `out/web-sp
 Next, when the owner has the stick in hand: install that branch's build, open Web, youtube.com, play one
 video. If it plays, a small version is worth building; if it stalls as here, the idea is dropped.
 
+Seen twice on the virtual device, 2026-12-31, both times while other heavy work ran on the same Mac: back
+from the page that renames or deletes a channel, the guide had no focus, and the walk's next keys went
+elsewhere. Alone on the machine the walk passes. Either the walk's fixed waits are too short on a busy
+machine or the guide can lose the focus; to look at with the stick in hand.
+
 ### 6.1 Phase 0 results
 
 | Item | Result |
@@ -1650,7 +1658,30 @@ Still to do before a public release:
 - **Signing and notarisation** need an Apple developer account. Until then macOS warns about a downloaded copy, and
   it has to be allowed in System Settings, under Privacy & Security. Auto-update on macOS needs signing too.
 - **A licence for JellyMind itself.** The owner's choice. It must pass on the Gemma use restrictions (section 4.9).
-- Intel Macs, Windows and Linux: not built. There is no built-in search model for Intel Macs.
+- **Intel Macs, Windows and Linux: packaged on GitHub since 2026-12-31**, by `.github/workflows/release.yml`,
+  on a tag such as `v0.1.0` or a push to a branch named `release/…`. Each system packages itself, starts the
+  packaged app against the mock, plays videos to their end and searches, and only then keeps its files. A tag
+  also puts them in a draft release, which a person publishes. Nothing is signed. The third run passed on all
+  four; nobody has opened one of these files on a real computer.
+  - *Windows:* a .zip and an installer (Inno Setup, for one person, no administrator), which the run
+    installs, starts and removes. Its ffmpeg is built in MSYS2 from the same source and with the same
+    limits as the Mac's. Before a Windows release: `DirectML.dll` and `dxcompiler.dll`, which come with
+    ONNX Runtime, ship without their licence texts. Windows N editions lack the encoder, and a video that
+    needs its picture converted fails there with the general message.
+  - *Linux:* a .tar.gz, without an ffmpeg. No encoder for H.264 is at once LGPL, free of outside libraries
+    and independent of the hardware, so the app uses the machine's, and says what to install when there is
+    none. Without a keyring the sign-in is not kept, and the form says so. Started with its sandbox in the run.
+  - *Intel Macs:* a .dmg, with ONNX Runtime 1.23.2. GitHub drops its Intel Macs in 2027 and Homebrew no
+    longer supports them, so this one has about a year unless it is built elsewhere.
+  - *Not checked on any of the three:* the microphone, a real Linux keyring, how the window looks, and the
+    README's words about SmartScreen and Gatekeeper.
+  - *What the runs found.* Making the disk image can fail with "Resource busy" on a busy Mac, and is now tried
+    again. An episode once did not reach its end within 25 seconds on the Intel machine; that was not
+    reproduced, and looking for it found a fault for everyone: each jump in a converted video left the old
+    conversion running until the browser tidied up, up to three at a time. The player now lets go of the old
+    one at once, and a failed test says where the player stood and what ffmpeg last said. Also fixed: the
+    font licences would have been missing on Windows, ONNX Runtime's licence text was not shipped, and the
+    app claimed macOS 13 on Apple's processors where its runtime needs 14.
 - Listening to the app with VoiceOver. The review itself was done on 2026-12-30, as far as the tree
   Chromium builds and the keyboard show:
   - No control was without a name before it. What was wrong was focus that fell to nothing after most

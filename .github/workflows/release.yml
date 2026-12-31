@@ -1,0 +1,151 @@
+# Packages the desktop app on each system it is for, and drives the packaged app there against the mock Jellyfin.
+# A tag such as v0.1.0 also puts the files in a draft release, which is published by hand. Push a branch whose name
+# starts with release/ to try it without one. Nothing is signed, and no secret is used.
+name: Release
+on:
+  push:
+    tags: ['v*']
+    branches: ['release/**']
+permissions: { contents: read }
+concurrency: { group: 'release-${{ github.ref }}', cancel-in-progress: true }
+defaults: { run: { shell: bash } }
+jobs:
+  sample:
+    name: A video to test with
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .node-version, package-manager-cache: false }
+      - name: Compare the tag with the version of the app
+        if: github.ref_type == 'tag'
+        run: .github/noted.sh 'Version' node -e "const v = 'v' + require('./apps/desktop/package.json').version; if (v !== process.env.GITHUB_REF_NAME) throw new Error('The app says it is ' + v)"
+      - name: Install ffmpeg
+        run: .github/noted.sh 'Install ffmpeg' sudo sh -c 'apt-get update && apt-get install -y ffmpeg'
+      # The other systems' machines have no ffmpeg, and the app's own can make neither MPEG-2 nor a file.
+      - name: Make it
+        run: .github/noted.sh 'Make the test video' node apps/desktop/test/sample.ts sample.mkv
+      - uses: actions/upload-artifact@v7
+        with: { name: sample, path: sample.mkv, if-no-files-found: error, retention-days: 1, compression-level: 0 }
+
+  package:
+    name: ${{ matrix.target }}
+    needs: sample
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-latest, encoder: h264_videotoolbox -allow_sw 1 }
+          - { target: darwin-x64, runner: macos-26-intel, encoder: h264_videotoolbox -allow_sw 1 }
+          - { target: win32-x64, runner: windows-latest, encoder: h264_mf }
+          - { target: linux-x64, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      FFMPEG: vendor/ffmpeg-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .node-version, cache: pnpm }
+      - name: Install packages
+        run: .github/noted.sh 'Install packages' pnpm install --frozen-lockfile
+      - name: Fetch the models
+        run: .github/noted.sh 'Fetch the models' pnpm model
+
+      # ffmpeg: built here for macOS and Windows, and the machine's own on Linux.
+      - name: Look for an ffmpeg built before
+        id: built
+        if: runner.os != 'Linux'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.FFMPEG }}
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Install nasm
+        if: matrix.target == 'darwin-x64' && steps.built.outputs.cache-hit != 'true'
+        run: .github/noted.sh 'Install nasm' brew install nasm
+      - name: Build ffmpeg
+        if: runner.os != 'Linux' && steps.built.outputs.cache-hit != 'true'
+        run: .github/noted.sh 'Build ffmpeg' node scripts/build-ffmpeg.ts
+      # Right away, so that a failure further on does not cost the next run another build.
+      - name: Keep it for the next run
+        if: runner.os != 'Linux' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.FFMPEG }}
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - name: Install ffmpeg, as the README asks
+        if: runner.os == 'Linux'
+        run: .github/noted.sh 'Install ffmpeg' sudo sh -c 'apt-get update && apt-get install -y ffmpeg xvfb'
+      - uses: actions/download-artifact@v8
+        with: { name: sample }
+      # Windows Server can lack the part of Windows that holds the encoder. Windows itself has it, except its N editions.
+      - name: Add Media Foundation if it is missing
+        if: runner.os == 'Windows'
+        run: >-
+          .github/noted.sh 'Media Foundation' powershell -NoProfile -Command
+          "if (Test-Path C:/Windows/System32/mfplat.dll) { 'it is there' } else { Install-WindowsFeature Server-Media-Foundation }"
+      - name: Convert two seconds with it
+        if: runner.os != 'Linux'
+        run: >-
+          .github/noted.sh 'Convert a video' bash -c
+          '"$FFMPEG"/ffmpeg -v warning -i pipe:0 -t 2 -vf bwdif=mode=send_frame -c:v ${{ matrix.encoder }} -b:v 2M -pix_fmt yuv420p -c:a aac -ac 2
+          -movflags frag_keyframe+empty_moov -f mp4 pipe:1 < sample.mkv > converted.mp4; code=$?; ls -l converted.mp4; test $code = 0 -a -s converted.mp4'
+
+      - name: Build the app
+        run: .github/noted.sh 'Build the app' pnpm build
+      - name: Package it for the test
+        run: |
+          .github/noted.sh 'Package it for the test' node apps/desktop/package.ts --test | tee package.log
+          echo "JELLYMIND_TEST_APP=$(tail -n 1 package.log | tr -d '\r')" >> "$GITHUB_ENV"
+          echo "JELLYMIND_TEST_SAMPLE=$(node -p "require('node:path').resolve('sample.mkv')")" >> "$GITHUB_ENV"
+      # The test tool turns Chromium's sandbox off on Linux, so a start as a person would do it is tried first.
+      - name: Start it with its sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo chown root "$(dirname "$JELLYMIND_TEST_APP")/chrome-sandbox"
+          sudo chmod 4755 "$(dirname "$JELLYMIND_TEST_APP")/chrome-sandbox"
+          .github/noted.sh 'Start it' bash -c 'JELLYMIND_DATA_DIR=$(mktemp -d) timeout 20 xvfb-run -a "$JELLYMIND_TEST_APP"; code=$?; echo "ended with $code; 124 means it was still running"; test $code = 124'
+      - name: Sign in, and play videos to their end
+        run: .github/noted.sh 'Test of playing' ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node apps/desktop/test/e2e.ts endings pictures/endings
+      # Needs DuckDB, its extension, ONNX Runtime and the search model, which all are compiled for each system.
+      - name: Search and look around
+        if: ${{ !cancelled() && env.JELLYMIND_TEST_APP != '' }}
+        run: .github/noted.sh 'Test of searching' ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node apps/desktop/test/e2e.ts read-only pictures/read-only
+      - name: Keep the pictures of a failed test
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with: { name: 'pictures-${{ matrix.target }}', path: pictures, if-no-files-found: ignore, retention-days: 7 }
+
+      # Also after a failed test, to learn in the same run whether it works. The files are only kept when all went well.
+      - name: Package it
+        if: ${{ !cancelled() && env.JELLYMIND_TEST_APP != '' }}
+        run: .github/noted.sh 'Package it' node apps/desktop/package.ts
+      - name: Try the installer
+        if: runner.os == 'Windows'
+        run: .github/noted.sh 'Try the installer' powershell -NoProfile -ExecutionPolicy Bypass -File .github/try-installer.ps1
+      - uses: actions/upload-artifact@v7
+        with: { name: 'JellyMind-${{ matrix.target }}', path: out/JellyMind-*, if-no-files-found: error, retention-days: 14, compression-level: 0 }
+
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: 'JellyMind-*', path: files, merge-multiple: true }
+      # This job has no copy of the repository, so the note is made here.
+      - name: Make a draft with the files
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag --title "JellyMind $GITHUB_REF_NAME" \
+            --notes 'Not signed: macOS and Windows warn before the first start. The README says what to do, under "Package it".' > draft.log 2>&1 && cat draft.log && exit 0
+          cat draft.log
+          echo "::error title=Draft release::$(tail -n 20 draft.log | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1

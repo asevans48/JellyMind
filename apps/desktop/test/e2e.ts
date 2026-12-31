@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
-import { launch, moving } from './app.ts';
+import { atTheEnd, essentials, launch, moving } from './app.ts';
 import { dvdRip } from './sample.ts';
 import { alike, faults, tree } from './tree.ts';
 
@@ -36,6 +36,7 @@ const step = async (name: string, f: () => Promise<unknown>) => {
     console.log(`ok    ${name}`);
   } catch (e) {
     console.log(`FAIL  ${name}`);
+    console.log(await essentials(app, page));
     // A window that has closed cannot be pictured, and that must not hide what went wrong.
     if (shots) await page.screenshot({ path: join(shots, 'failure.png') }).catch(() => console.log('      no picture: the window could not be pictured'));
     throw e;
@@ -53,7 +54,17 @@ const secondsShown = async () => (await positionText()).split(':').reduce((s, x)
 const toTheEnd = async () => {
   const bar = await page.getByLabel('Position').boundingBox();
   assert(bar);
+  // Held on to, to see afterwards what became of it.
+  await page.evaluate(() => Object.assign(globalThis, { before: document.querySelector('video') }));
   await page.mouse.click(bar.x + bar.width * 0.992, bar.y + bar.height / 2);
+  // Told apart from an end that does not come. The end itself can be there already.
+  await page.waitForFunction(() => {
+    const shown = document.querySelector('.scrub span')?.textContent ?? '';
+    return !!document.querySelector('.end') || shown.split(':').reduce((t, x) => t * 60 + Number(x), 0) >= 390;
+  }).catch(() => assert.fail('the click on the bar did not move the position'));
+  // Otherwise ffmpeg goes on for the old one until the browser drops it, which can take as long as the new one needs to start.
+  const kept = await page.evaluate(() => (globalThis as unknown as { before?: HTMLVideoElement }).before?.hasAttribute('src'));
+  assert.equal(kept, false, 'the player did not let go of the video from before the jump');
 };
 const connectReadOnly = async (url = mock.url) => {
   await page.getByLabel('Server address').fill(url);
@@ -287,7 +298,7 @@ try {
       await button(new RegExp(`^Play ${row},`)).click();
       await moving(page);
       await toTheEnd();
-      await page.locator('.up-next').waitFor({ timeout: 40_000 });
+      console.log(`      the end after ${await atTheEnd(app, page)} ms`);
       await page.keyboard.press('Escape');
     };
     await finish('Glass Harbor');
@@ -426,7 +437,7 @@ try {
     await moving(page);
     await toTheEnd();
     // The movie is over, and the show is next.
-    await page.locator('.up-next', { hasText: 'Hollow Pines' }).waitFor({ timeout: 40_000 });
+    console.log(`      the end after ${await atTheEnd(app, page, 'Hollow Pines')} ms`);
     await shot('watch-later-next');
     await page.keyboard.press('Escape');
     await page.getByRole('radio', { name: 'Watch later 1' }).waitFor();
@@ -618,7 +629,7 @@ try {
     await page.locator('.episode-main').first().click();
     await moving(page);
     await toTheEnd();
-    await page.locator('.up-next').waitFor({ timeout: 25_000 });
+    console.log(`      the end after ${await atTheEnd(app, page)} ms`);
     await page.locator('.up-next', { hasText: /Starts in \d+ s/ }).waitFor();
     await shot('end');
     // Left alone, the next episode starts by itself.
@@ -634,7 +645,7 @@ try {
     await page.locator('.episode-main').last().click();
     await moving(page);
     await toTheEnd();
-    await page.locator('.up-next', { hasText: 'No episodes left' }).waitFor({ timeout: 25_000 });
+    console.log(`      the end after ${await atTheEnd(app, page, 'No episodes left')} ms`);
     await page.locator('.up-next', { hasText: /S1 E1/ }).waitFor();
     await shot('end-show');
     await page.locator('.end').getByRole('button', { name: 'Back' }).click();
@@ -648,7 +659,7 @@ try {
     await page.locator('.hero').getByRole('button', { name: 'Play', exact: true }).click();
     await moving(page);
     await toTheEnd();
-    await page.locator('.up-next', { hasText: 'Like Low Tide' }).waitFor({ timeout: 25_000 });
+    console.log(`      the end after ${await atTheEnd(app, page, 'Like Low Tide')} ms`);
     const name = (await page.locator('.up-next h2').textContent()) ?? '';
     await shot('end-movie');
     await page.locator('.end').waitFor({ state: 'detached', timeout: 15_000 });
@@ -851,8 +862,7 @@ try {
     same(mine[1] ?? '', await playing());
     await toTheEnd();
     // The next on the channel, and not the next episode of this show.
-    const next = page.locator('.up-next');
-    await next.waitFor({ timeout: 40_000 });
+    await atTheEnd(app, page);
     await shot('channel-next');
     await button('Play now').click();
     await moving(page);
@@ -1821,7 +1831,7 @@ try {
       await start();
       await page.getByLabel('Position').focus();
       await press('End');
-      await page.locator('.up-next').waitFor({ timeout: 30_000 });
+      console.log(`      the end after ${await atTheEnd(app, page)} ms`);
       await announced('Finished. Up next: ');
       await focusOn(/^Play now$/);
       await button("Don't start").press('Enter');

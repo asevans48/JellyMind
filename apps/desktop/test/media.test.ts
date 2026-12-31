@@ -45,7 +45,7 @@ describe.skipIf(!hasFfmpeg)('converting a DVD rip on this machine', () => {
     await client.connect();
     library = new LibraryService(client);
     await library.load();
-    media = await new MediaServer(client, 'ffmpeg', (_, run, list) => cues.push(...list.map((cue) => ({ run, cue })))).start();
+    media = await new MediaServer(client, () => 'ffmpeg', (_, run, list) => cues.push(...list.map((cue) => ({ run, cue })))).start();
   }, 60_000);
   afterAll(async () => {
     media.stop();
@@ -74,6 +74,15 @@ describe.skipIf(!hasFfmpeg)('converting a DVD rip on this machine', () => {
     expect(mine.map((c) => c.text)).toEqual(['Line at 371 seconds', 'Line at 381 seconds', 'Line at 391 seconds']);
     expect(mine[0]?.start).toBeCloseTo(371, 1);
   }, 30_000);
+
+  it('says what is missing when there is no ffmpeg, before anything is opened', async () => {
+    const without = await new MediaServer(client, () => undefined).start();
+    try {
+      await expect(openPlayback(client, library, without, id, { hevc: false })).rejects.toThrow('needs ffmpeg');
+    } finally {
+      without.stop();
+    }
+  });
 
   it('serves the original in pieces, exactly', async () => {
     const p = await open();

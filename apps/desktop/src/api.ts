@@ -5,8 +5,8 @@ import type { Answer, ChannelCard, ChannelPage, ChannelSearch, Details, OnChanne
 
 /** Everything the window may ask the main process for. The window has no other way out. */
 export type Status =
-  /** `again`: there is a saved connection that can be tried once more. */
-  | { phase: 'connect'; url: string; username?: string; problem?: string; again?: boolean; server?: FoundServer }
+  /** `again`: there is a saved connection that can be tried once more. `forgets`: this computer has nowhere safe to keep a sign-in. */
+  | { phase: 'connect'; url: string; username?: string; problem?: string; again?: boolean; server?: FoundServer; forgets?: boolean }
   | { phase: 'loading' }
   | { phase: 'ready'; user: string; server: string; version: string; readOnly: boolean; fromEnvironment: boolean; warnings: string[]; localChanges: number; remembered: boolean; hasApiKey: boolean }
   | { phase: 'error'; message: string };
@@ -19,7 +19,7 @@ export interface ConnectOptions {
   server?: FoundServer;
   /** Nothing about the library is changed on the server. */
   readOnly: boolean;
-  /** Kept in this device's keychain. Otherwise it lasts until the app closes. */
+  /** Kept, encrypted with a key that this device keeps. Otherwise it lasts until the app closes. */
   remember: boolean;
   /** Lists the viewer's playlists, which a sign-in alone cannot. */
   apiKey?: string;
@@ -40,6 +40,8 @@ export interface Playback {
   startAt: number;
   /** The window can play the file as it is, so nothing needs converting. */
   direct: boolean;
+  /** Why nothing can be converted, when that is so. */
+  cannotConvert?: string;
   audio: Track[];
   subtitles: Track[];
   intro?: { start: number; end: number };

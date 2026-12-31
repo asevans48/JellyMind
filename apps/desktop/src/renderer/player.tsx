@@ -176,6 +176,15 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
     }, 100);
     return () => clearInterval(timer);
   }, []);
+  // Each jump gets a new <video>. The old one would keep its connection, and with it the ffmpeg behind it, until the
+  // browser tidies up, and only so many connections can be open at once.
+  useEffect(() => {
+    const v = video.current;
+    return () => {
+      v?.removeAttribute('src');
+      v?.load();
+    };
+  }, [run.n, ended]);
   useEffect(() => {
     if (video.current) {
       video.current.volume = volume;
@@ -237,7 +246,10 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
   const choose = (audio: number, subtitle: number | undefined) => {
     if (menu) closeMenu();
     // Only the first audio track without subtitles can be played from the file as it is.
-    start({ audio, subtitle, direct: p.direct && audio === 0 && subtitle === undefined });
+    const direct = p.direct && audio === 0 && subtitle === undefined;
+    // What plays now is better than nothing.
+    if (!direct && p.cannotConvert) return toast(p.cannotConvert);
+    start({ audio, subtitle, direct });
   };
   /** Carries out a typed command, and says what happened. */
   const obey = (text: string): string => {
@@ -322,7 +334,7 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
       />
       {line && <p className="cue">{line}</p>}
       {waiting && !failed && <div className="player-message pass"><Spinner /></div>}
-      {failed && <div className="player-message"><p role="alert">This video stopped unexpectedly.</p><button type="button" className="secondary" onClick={() => start({})}>Try again</button></div>}
+      {failed && <div className="player-message"><p role="alert">{p.cannotConvert ?? 'This video stopped unexpectedly.'}</p><button type="button" className="secondary" onClick={() => start({})}>Try again</button></div>}
       <div className="player-top">
         <IconButton icon="back" label="Back" onClick={close} />
         <div><strong role="heading" aria-level={1}>{p.title}</strong><span className="meta">{p.subtitle}</span></div>

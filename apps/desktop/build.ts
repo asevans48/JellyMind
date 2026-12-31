@@ -18,7 +18,8 @@ const collect: Plugin = {
   generateBundle(_, bundle) {
     const files = Object.values(bundle).flatMap((b) => (b.type === 'chunk' ? b.moduleIds : b.originalFileNames.map((f) => join(root, 'src/renderer', f))));
     for (const f of files) {
-      const dir = /^\0?(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(f)?.[1];
+      // Windows has the other slash in some of them.
+      const dir = /^\0?(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(f.replaceAll('\\', '/'))?.[1];
       if (dir) used.add(dir);
     }
   },

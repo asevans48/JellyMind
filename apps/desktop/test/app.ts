@@ -1,22 +1,32 @@
 import { existsSync, mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
+import { programIn } from '../shipping.ts';
 
 const root = join(import.meta.dirname, '..');
 
-/** A packaged app to check instead, such as out/test/JellyMind.app. It gets no settings and no PATH, so it must stand on its own. */
-const packaged = process.env['JELLYMIND_TEST_APP'];
+/** A packaged app to check instead: the program that `package.ts --test` names, or a macOS app. It gets no settings and only the system's PATH, so it must stand on its own. */
+const given = process.env['JELLYMIND_TEST_APP'];
+const packaged = given && resolve(given.endsWith('.app') ? programIn(given, 'darwin') : given);
+/** What programs need to start at all on each system. */
+const system = (): Record<string, string> => {
+  const keep = process.platform === 'win32'
+    ? ['SystemRoot', 'SystemDrive', 'windir', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'NUMBER_OF_PROCESSORS']
+    : ['HOME', 'DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR'];
+  const kept = Object.fromEntries(keep.flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k] as string]])));
+  return process.platform === 'win32' ? { ...kept, PATH: join(kept['SystemRoot'] ?? 'C:\\Windows', 'System32') } : { ...kept, TMPDIR: tmpdir(), PATH: '/usr/bin:/bin' };
+};
 
 /** Starts the built app with its own empty data folder, away from the user's settings and keychain. */
 export async function launch(env: Record<string, string>, data = mkdtempSync(join(tmpdir(), 'jellymind-app-')), flags: string[] = []): Promise<{ app: ElectronApplication; page: Page; data: string; problems: string[] }> {
   if (!packaged && !existsSync(join(root, 'dist/main.js'))) throw new Error('Build the app first: node apps/desktop/build.ts');
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !k.startsWith('JELLYMIND_') && k !== 'ELECTRON_RUN_AS_NODE')) as Record<string, string>;
   const app = await _electron.launch({
-    executablePath: packaged ? join(packaged, 'Contents/MacOS/JellyMind') : (createRequire(import.meta.url)('electron') as string),
+    executablePath: packaged || (createRequire(import.meta.url)('electron') as string),
     args: [...(packaged ? [] : [root]), '--use-mock-keychain', ...flags],
-    env: { ...(packaged ? { HOME: process.env['HOME'] ?? '', TMPDIR: tmpdir(), PATH: '/usr/bin:/bin' } : clean), ...env, JELLYMIND_DATA_DIR: data },
+    env: { ...(packaged ? system() : clean), ...env, JELLYMIND_DATA_DIR: data },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(15_000);
@@ -47,4 +57,52 @@ export async function moving(page: Page, limit = 30_000): Promise<number> {
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error('the video did not start');
+}
+
+/** What is in the player and what ffmpeg did for it. Nothing here waits for long, so it also works on an app that is stuck. */
+async function player(app: ElectronApplication, page: Page) {
+  const soon = <T>(p: Promise<T>) => Promise.race([p, new Promise<undefined>((r) => setTimeout(r, 5000))]).catch(() => undefined);
+  const window = await soon(page.evaluate(() => {
+    const v = document.querySelector('video');
+    const round = (n: number) => Math.round(n * 10) / 10;
+    return {
+      position: document.querySelector('.scrub span')?.textContent,
+      alert: document.querySelector('.player [role=alert]')?.textContent,
+      video: v && {
+        run: v.src.replace(/^.*\?/, ''), time: round(v.currentTime), loaded: v.buffered.length ? round(v.buffered.end(v.buffered.length - 1)) : 0,
+        ready: v.readyState, network: v.networkState, paused: v.paused, ended: v.ended, error: v.error && `${v.error.code} ${v.error.message}`,
+      },
+    };
+  }));
+  const conversions = await soon(app.evaluate(() => (globalThis as unknown as { jellymindConversions(): { from: number; bytes: number; ended?: string; said: string }[] }).jellymindConversions().slice(-3)));
+  return { window, conversions };
+}
+
+/** The essentials of a failure in words, because the pictures of a run on GitHub cannot always be fetched. */
+export async function essentials(app: ElectronApplication, page: Page): Promise<string> {
+  const { window, conversions } = await player(app, page);
+  const text = await Promise.race([page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')), new Promise<string>((r) => setTimeout(r, 5000, 'the window does not answer'))]).catch((e: Error) => e.message);
+  return [
+    `player: ${JSON.stringify(window) ?? 'the window does not answer'}`,
+    ...(conversions ?? []).map((c) => `ffmpeg from ${c.from.toFixed(1)} s: ${c.bytes} bytes, ${c.ended ?? 'still running'}${c.said && `, said: ${c.said.trim()}`}`),
+    `on the screen: ${text.slice(0, 500)}`,
+  ].map((l) => `      ${l}`).join('\n');
+}
+
+/**
+ * Waits for the screen after the end. A slow machine gets the time it needs as long as something still moves: the video,
+ * what is loaded of it, or ffmpeg. It is given up when the player reports a fault, when nothing moves, or when it is so slow that nobody would watch it.
+ */
+export async function atTheEnd(app: ElectronApplication, page: Page, text?: string | RegExp, limits = { still: 25_000, all: 180_000 }): Promise<number> {
+  const start = Date.now();
+  const screen = page.locator('.up-next', text ? { hasText: text } : {});
+  for (let last = '', moved = start; ; await new Promise((r) => setTimeout(r, 200))) {
+    if (await screen.isVisible()) return Date.now() - start;
+    const now = await player(app, page);
+    if (now.window?.alert) throw new Error(`the player reported a fault before the end: ${now.window.alert}`);
+    const seen = JSON.stringify([now.window?.video?.run, now.window?.video?.time, now.window?.video?.loaded, now.conversions?.at(-1)?.bytes, now.window?.video === null]);
+    if (seen !== last) [last, moved] = [seen, Date.now()];
+    if (Date.now() - moved > limits.still) throw new Error(`the end did not come, and nothing has moved for ${limits.still / 1000} s`);
+    if (Date.now() - start > limits.all) throw new Error(`the end did not come in ${limits.all / 1000} s, though the video still moves: this machine is too slow`);
+  }
 }
