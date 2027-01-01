@@ -1452,6 +1452,17 @@ Open, and to settle before the app is used daily:
 - `node scripts/pick-tests.ts` picks the tests a change can have broken, from the packages and their
   imports and a table of rules. Work is done in batches and followed by what it picks; `--all --run`
   is the full round, at the end. The run on the real library and the installer start only when asked.
+- Tests stay off the screen of whoever works on the computer (since 2027-01-01, after the owner could not
+  work for the windows that kept coming up). The desktop tests start the app through `test/unseen.cjs`:
+  its window is made unshown and can not be shown, macOS is told the app may never come to the front, a
+  copy of Electron marked as having no Dock icon is used, sound goes nowhere, and the system's questions
+  and error dialogs are answered or printed. A window shown in any other way ends the test. The page
+  still draws and plays as if visible, and every part passes that way. The Fire TV walk already ran
+  without a window and now runs without sound. `JELLYMIND_TEST_SHOW=1` shows everything; the release runs
+  on GitHub set it, so a visible window stays tested there. Nothing of this is in the shipped app.
+  Checked by asking macOS several times a second which app is in front and which windows and sounds
+  there are: none from a test in some 9,000 samples; a flash shorter than the gap could be missed.
+  Builders run nothing that opens a window, and window tests run once per batch of several pieces.
 
 ### Fire TV: search, channels and My list
 

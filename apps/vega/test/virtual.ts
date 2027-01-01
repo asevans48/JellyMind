@@ -52,7 +52,7 @@ export class VirtualDevice {
   }
 
   /**
-   * As `vega virtual-device start` does it, without a window and with one door more. None of Vega's own ways to take a
+   * As `vega virtual-device start` does it, without a window or a sound, unless JELLYMIND_TEST_SHOW=1, and with one door more. None of Vega's own ways to take a
    * picture works on this device, and the emulator below it can. Of all that the emulator lets a program do through that
    * door, the list allows the picture alone, and only from this machine.
    */
@@ -60,11 +60,12 @@ export class VirtualDevice {
     if (await answers(DEVICE_PORT)) throw new Error('A virtual device is running already. Stop it first, as this test needs its own');
     const { agent, instance } = installed();
     const folder = mkdtempSync(join(tmpdir(), 'jellymind tv device '));
+    const unseen = process.env['JELLYMIND_TEST_SHOW'] === '1' ? [] : ['-no-window', '-audio', 'none'];
     const allowed = join(folder, 'allowed.json');
     writeFileSync(allowed, JSON.stringify({ unprotected: [PICTURE], allowlist: [] }));
     const child = spawn(join(agent, 'emulator'), [
       '-avd-arch', 'arm64', '-skindir', join(agent, 'skins'), '-skin', 'tv-remote', '-ports', `${DEVICE_PORT},${DEVICE_PORT + 1}`, '-dns-server', 'auto',
-      '-sysdir', instance, '-datadir', instance, '-data', join(instance, 'userdata.qcow2'), '-no-window',
+      '-sysdir', instance, '-datadir', instance, '-data', join(instance, 'userdata.qcow2'), ...unseen,
       '-grpc', String(PICTURES_PORT), '-grpc-use-jwt', '-grpc-allowlist', allowed, '-keyboard-mapping', 'KEY_ESC:KEY_BACK',
     ], { stdio: 'ignore' });
     const device = new VirtualDevice(child, folder);

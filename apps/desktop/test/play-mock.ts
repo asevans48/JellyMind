@@ -4,6 +4,7 @@ import { launch } from './app.ts';
 import { dvdRip } from './sample.ts';
 
 const mock = await new MockJellyfin({ media: dvdRip() }).start();
+process.env['JELLYMIND_TEST_SHOW'] = '1';
 const { app, page } = await launch({});
 await page.getByLabel('Server address').fill(mock.url);
 await page.getByRole('switch').click();

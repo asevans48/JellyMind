@@ -2,8 +2,8 @@
  * Packages the built app, with the models and ffmpeg inside, for the system it runs on.
  *   node apps/desktop/package.ts [--test]
  * In out/: a disk image on macOS; a .zip on Windows, and an installer if Inno Setup is there; a .tar.gz on Linux.
- * `--test` puts the app itself in out/test/ instead, keeps the switch that lets the end-to-end checks drive it, and
- * prints the program to start as its last line.
+ * `--test` puts the app itself in out/test/ instead, keeps the switch that lets the end-to-end checks drive it, puts in
+ * what keeps it off the screen while they do, and prints the program to start as its last line.
  *
  * Nothing is signed with a developer account, so macOS and Windows ask before opening a downloaded copy.
  */
@@ -48,7 +48,11 @@ try {
   const app = join(work, 'app');
   mkdirSync(app, { recursive: true });
   cpSync(join(here, 'dist'), join(app, 'dist'), { recursive: true });
-  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'jellymind', productName: name, version: own.version, type: 'module', main: 'dist/main.js' }));
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'jellymind', productName: name, version: own.version, type: 'module', main: testing ? 'dist/test.js' : 'dist/main.js' }));
+  if (testing) {
+    cpSync(join(here, 'test/unseen.cjs'), join(app, 'dist/unseen.cjs'));
+    writeFileSync(join(app, 'dist/test.js'), "import './unseen.cjs';\nawait import('./main.js');\n");
+  }
   const packages = JSON.parse(readFileSync(join(here, 'dist/packages.json'), 'utf8')) as Licence[];
   rmSync(join(app, 'dist/packages.json'));
   const copy = (pkg: string, from: string): string => {
@@ -98,6 +102,8 @@ try {
       NSLocalNetworkUsageDescription: 'JellyMind connects to your Jellyfin server.',
       // Home servers mostly speak plain HTTP.
       NSAppTransportSecurity: { NSAllowsArbitraryLoads: true },
+      // No place in the Dock, which macOS would give it before any of its code runs.
+      ...(testing ? { LSUIElement: true } : {}),
     },
   }) as [string];
   // Electron's own licences come beside a macOS app, and in the folder of the others, where nobody would look for them.

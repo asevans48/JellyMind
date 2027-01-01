@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import { programIn } from '../shipping.ts';
 
@@ -19,14 +20,45 @@ const system = (): Record<string, string> => {
   return process.platform === 'win32' ? { ...kept, PATH: join(kept['SystemRoot'] ?? 'C:\\Windows', 'System32') } : { ...kept, TMPDIR: tmpdir(), PATH: '/usr/bin:/bin' };
 };
 
+/** The tests stay off the screen unless this says otherwise. How is in unseen.cjs. */
+const shown = () => process.env['JELLYMIND_TEST_SHOW'] === '1';
+
+/**
+ * Electron for the app that was built and not packaged. macOS gives a program its place in the Dock before any of its
+ * code runs, so for the tests there is a copy that says it wants none. On an Apple disk a copy takes no space.
+ */
+function electron(): string {
+  const require = createRequire(import.meta.url);
+  const program = require('electron') as string;
+  if (process.platform !== 'darwin' || shown()) return program;
+  const bundle = resolve(program, '../../..');
+  const folder = join(root, '../../out/unseen', readFileSync(join(dirname(bundle), 'version'), 'utf8').trim());
+  const copy = join(folder, 'Electron.app');
+  if (!existsSync(copy)) {
+    mkdirSync(folder, { recursive: true });
+    const making = mkdtempSync(join(folder, 'making-'));
+    execFileSync('cp', ['-cR', bundle, making]);
+    execFileSync('plutil', ['-insert', 'LSUIElement', '-bool', 'true', join(making, 'Electron.app/Contents/Info.plist')]);
+    try {
+      renameSync(join(making, 'Electron.app'), copy);
+    } catch (e) {
+      // Another test was faster.
+      if (!existsSync(copy)) throw e;
+    }
+    rmSync(making, { recursive: true, force: true });
+  }
+  return join(copy, 'Contents/MacOS/Electron');
+}
+
 /** Starts the built app with its own empty data folder, away from the user's settings and keychain. */
 export async function launch(env: Record<string, string>, data = mkdtempSync(join(tmpdir(), 'jellymind-app-')), flags: string[] = []): Promise<{ app: ElectronApplication; page: Page; data: string; problems: string[] }> {
   if (!packaged && !existsSync(join(root, 'dist/main.js'))) throw new Error('Build the app first: node apps/desktop/build.ts');
   const clean = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !k.startsWith('JELLYMIND_') && k !== 'ELECTRON_RUN_AS_NODE')) as Record<string, string>;
   const app = await _electron.launch({
-    executablePath: packaged || (createRequire(import.meta.url)('electron') as string),
-    args: [...(packaged ? [] : [root]), '--use-mock-keychain', ...flags],
-    env: { ...(packaged ? system() : clean), ...env, JELLYMIND_DATA_DIR: data },
+    executablePath: packaged || electron(),
+    // A packaged app takes nothing that runs before it, so `package.ts --test` puts the same file inside.
+    args: [...(packaged ? [] : ['-r', join(import.meta.dirname, 'unseen.cjs'), root]), '--use-mock-keychain', ...flags],
+    env: { ...(packaged ? system() : clean), ...env, JELLYMIND_DATA_DIR: data, ...(shown() ? {} : { JELLYMIND_TEST_UNSEEN: '1' }) },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(15_000);

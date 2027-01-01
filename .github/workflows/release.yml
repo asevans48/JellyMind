@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 60
     env:
       FFMPEG: vendor/ffmpeg-${{ matrix.target }}
+      # Nobody sits at these computers, and the app is tried there as people see it.
+      JELLYMIND_TEST_SHOW: 1
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }

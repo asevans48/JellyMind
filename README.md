@@ -263,6 +263,9 @@ pnpm e2e        # drives the app against the mock server
 pnpm live:app   # drives the app against your server, reading only; prints counts, never titles
 ```
 
+The tests that drive the app stay off your screen: no window, no icon in the Dock, no sound, and the keyboard stays with what you are doing.
+The same goes for the virtual Fire TV. To watch one, put `JELLYMIND_TEST_SHOW=1` in front of the command. Only tests know this switch; the app itself does not.
+
 Only what a change can have broken:
 
 ```sh
