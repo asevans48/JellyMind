@@ -7,7 +7,7 @@ const StepReply = z.object({
   kind: z.enum(['playlist', 'collection']).nullable().describe('For create'),
   list: z.string().nullable().describe('Name of the list to work on, or of the channel for the steps that change a channel. Null for create and channel, and for the one worked on last'),
   title: z.string().nullable().describe('Name for a new list, or the new name for rename and renameChannel'),
-  find: z.string().nullable().describe('Which titles, as a short description of genre, mood, plot, people, years, length, watched or not'),
+  find: z.string().nullable().describe('Which titles, as a short description of genre, mood, plot, people, years, length, watched or not, and what to leave out'),
   titles: z.array(z.string()).describe('Which titles, by exact name. Only names the viewer gave or that are shown below'),
   by: z.enum(SORTS).nullable().describe('For sort'),
   rules: z.object({
@@ -24,7 +24,7 @@ rename, delete, sort: change a list itself.
 channel: a new TV channel, only when the viewer asks for a channel or station. Give it a short name in "title". It either starts from "titles", one to six that show what it is about, and fills itself with others like them, or it follows "rules". Take titles from "libraryTitles" or the request, and genres from "libraryGenres".
 renameChannel, deleteChannel: a channel from "channels", with its name in "list". Only when the viewer means a channel and not a list. If more than one could be meant, or none, give no steps and ask which, with their names.
 takeOffChannel, putBackOnChannel: single movies or shows, by name in "titles", that should not play on a channel from "channels", or that may play there again after they were taken off. Nothing else about what plays on a channel can be changed here.
-"find" is a search. The app runs it over the whole library, which you are not shown, and picks the titles itself. It understands genres, moods, plots, people, years, length, ratings, counts and what the viewer has or has not watched. So never ask which titles to use when the viewer described them.
+"find" is a search. The app runs it over the whole library, which you are not shown, and picks the titles itself. It understands genres, moods, plots, people, years, length, ratings, counts, what the viewer has or has not watched, and what to leave out, as in "comedies, no animation". So never ask which titles to use when the viewer described them.
 Examples:
 "something for a night in with my parents, not too long" -> create, title "Night in with my parents", find "warm family movies under 2 hours"
 "more westerns in Dusty" -> add, list "Dusty", find "western movies"

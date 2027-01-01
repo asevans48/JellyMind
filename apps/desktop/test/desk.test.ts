@@ -30,9 +30,9 @@ const mind: Mind & { view(): { usable: boolean } } = {
   plan: async () => undefined,
   find: async (plan: QueryPlan, { only, not }) => {
     const f = plan.filters;
-    const found = LIBRARY.filter((i) => i.Type !== 'Episode' && f.genres.every((g) => i.Genres?.includes(g)) && (!f.types.length || f.types.includes(i.Type)) &&
+    const found = LIBRARY.filter((i) => i.Type !== 'Episode' && f.genres.every((g) => i.Genres?.includes(g)) && !f.notGenres.some((g) => i.Genres?.includes(g)) && (!f.types.length || f.types.includes(i.Type)) &&
       (!only || only.includes(i.Id)) && !not?.includes(i.Id));
-    return { titles: found.map((i) => ({ id: i.Id, score: 1, why: [] })), episodes: [], meaning: false } as unknown as PlanAnswer;
+    return { titles: found.map((i) => ({ id: i.Id, score: 1, why: [] })), episodes: [], meaning: false, leftOut: { genres: true, meaning: true } } as unknown as PlanAnswer;
   },
 };
 async function open(readOnly: boolean, as = MOCK_USER) {
@@ -82,6 +82,19 @@ it('keeps lists on this device in read-only mode, and sends nothing', async () =
   expect(again.desk.view().tasks).toHaveLength(desk.view().tasks.length);
   await again.tell('delete Pines');
   expect(again.list('Pines')).toBeUndefined();
+});
+
+it('makes and changes lists without a genre', async () => {
+  const { tell, names } = await open(true);
+  await tell('make a playlist called Light with drama movies, no mysteries');
+  expect(names('Light')?.toSorted()).toEqual(['Fern Valley', 'Glass Harbor', 'Paper Lanterns', 'The Long Orbit', 'Two Desk Lamps']);
+  await tell('add mystery movies but no drama to Light');
+  expect(names('Light')).toHaveLength(8);
+  expect(names('Light')).not.toContain('Winter Observatory');
+  // "Everything but" takes away the others, and not the ones it names.
+  await tell('remove everything but dramas from Light');
+  expect(names('Light')).toHaveLength(5);
+  expect(names('Light')).not.toContain('Night Ferry');
 });
 
 it('changes playlists on the server, only after approval', async () => {

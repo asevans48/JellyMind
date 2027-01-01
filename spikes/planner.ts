@@ -3,7 +3,7 @@
  * from the library is sent. Run with `scripts/with-env.sh node spikes/planner.ts [model]`.
  */
 import { AiError, OpenAiCompatibleProvider } from '@jellymind/ai';
-import { loadConfig, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
+import { loadConfig, AskedPlanSchema, type QueryPlan } from '@jellymind/contracts';
 
 const { ai } = loadConfig(process.env);
 if (!ai) throw new Error('Set JELLYMIND_AI_BASE_URL');
@@ -38,7 +38,7 @@ const times: number[] = [];
 for (const [user, expected] of cases) {
   const started = performance.now();
   try {
-    const plan = await provider.chatJson({ system, user, name: 'query_plan', schema: QueryPlanSchema });
+    const plan = await provider.chatJson({ system, user, name: 'query_plan', schema: AskedPlanSchema });
     valid++;
     const ok = expected(plan);
     if (ok) right++;

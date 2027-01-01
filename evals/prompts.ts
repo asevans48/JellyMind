@@ -23,6 +23,10 @@ const years = (from: number | null, to: number | null): Test => (p) => f(p).year
 const named = (intent: QueryPlan['intent'], t: string): Test => (p) => p.intent === intent && (p.referenceTitle ?? '').toLowerCase().includes(t);
 const type = (t: 'Movie' | 'Series'): Test => (p) => f(p).types.join() === t;
 const under = (m: number): Test => (p) => f(p).maxRuntimeMinutes === m;
+const not = (...g: string[]): Test => (p) => f(p).notGenres.toSorted().join() === g.toSorted().join() && !f(p).genres.some((x) => g.includes(x));
+/** Each word is one to avoid, and none is looked for. */
+const avoids = (...words: string[]): Test => (p) => words.every((w) => p.avoid.some((a) => a.includes(w)) && !`${p.semanticQuery}`.toLowerCase().includes(w));
+const nothingLeftOut: Test = (p) => !p.avoid.length && !f(p).notGenres.length;
 const unwatched: Test = (p) => f(p).unwatchedOnly;
 
 /** The last part says which must be right without a language model too. */
@@ -55,13 +59,24 @@ const CASES: [string, Test, 'both' | 'model'][] = [
   ['comedies in the lost at sea collection', and(genre('Comedy'), (p) => f(p).list === 'Lost at Sea'), 'both'],
   ['play my friday night playlist', (p) => p.intent === 'play' && (f(p).list === 'Friday Night' || /friday/i.test(p.referenceTitle ?? '')), 'both'],
   ['something to cheer me up after a bad day', about('cheer', 'uplift', 'happy', 'feel', 'light', 'comfort', 'funny'), 'both'],
-  ['a short one before bed, nothing scary', (p) => (f(p).maxRuntimeMinutes ?? 0) > 0 && !f(p).genres.includes('Horror'), 'model'],
+  ['a short one before bed, nothing scary', and((p) => (f(p).maxRuntimeMinutes ?? 0) > 0, not('Horror'), avoids('scar')), 'both'],
+  ['a detective show, but not too dark', and(type('Series'), about('detective'), not(), avoids('dark')), 'both'],
+  ['comedies, no animation', and(genre('Comedy'), not('Animation')), 'both'],
+  ['sci-fi without romance from the 80s', and(genre('Sci-fi'), not('Romance'), years(1980, 1989)), 'both'],
+  ['anything but war movies', not('War'), 'both'],
+  ['no horror or thrillers', not('Horror', 'Thriller'), 'both'],
+  ['dramas, nothing sad', and(genre('Drama'), avoids('sad')), 'both'],
+  ['something like low tide, but not too dark', and(named('similar_to', 'low tide'), avoids('dark')), 'both'],
+  ['a heist movie, no clowns', and(about('heist'), avoids('clown')), 'both'],
+  ['a comedy, not too long', and(genre('Comedy'), (p) => (f(p).maxRuntimeMinutes ?? 0) > 0, nothingLeftOut), 'both'],
+  ['a man with no name rides into town', and(about('name', 'rides', 'stranger', 'nameless'), nothingLeftOut), 'both'],
+  ['something cheerful for a rainy day', and(about('cheer', 'rain'), nothingLeftOut), 'both'],
+  ['I had enough of blood and guts, give me a gentle mystery', and(genre('Mystery'), (p) => p.avoid.some((a) => /blood|gor|guts|viol/.test(a))), 'model'],
   ['put that ferry movie on', named('play', 'ferry'), 'model'],
   ['we are in the mood for the kind of film second sun is', named('similar_to', 'second sun'), 'model'],
   ['old black and white crime pictures', and(genre('Crime'), about('black')), 'model'],
   ['what can the kids watch in under an hour and a half', and(under(90), (p) => f(p).genres.includes('Family') || /kid|famil|child/i.test(p.semanticQuery ?? '')), 'model'],
   ['pick up hollow pines where I left off', (p) => (p.intent === 'resume' || p.intent === 'continue_series') && /hollow/i.test(p.referenceTitle ?? ''), 'model'],
-  ['a detective show, but not too dark', and(type('Series'), about('detective', 'dark')), 'model'],
   ['films from the decade before last with ivo harrow', and(years(2000, 2009), (p) => f(p).people.join() === 'Ivo Harrow'), 'model'],
 ];
 const NOW = new Date();

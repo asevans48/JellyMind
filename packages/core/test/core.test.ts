@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { AiError, FakeAiProvider, FakeEmbedder, Gate, recogniserFor } from '@jellymind/ai';
 import { DuckDbStore } from '@jellymind/store-duckdb';
 import { describe, expect, it, vi } from 'vitest';
-import { EMPTY_PLAN } from '@jellymind/contracts';
+import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import { Core, TitleIndex, documentText, type IndexItem } from '../src/index.ts';
 import { ftsExtension, item, LIBRARY } from './library.ts';
 
@@ -77,6 +77,69 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
     // What the model reads of a title has nothing of it.
     expect(c.items.get('ferry')?.genres).not.toContain('Sci-fi');
     await c.close();
+  });
+  describe('leaving things out', () => {
+    const more = [
+      ...LIBRARY, item('circus', 'Sawdust', { overview: 'Clowns run a travelling circus by the harbours.', rating: 9 }),
+      item('gang', 'Red Noses', { overview: 'A gang of clowns robs a bank near the harbours.', rating: 8 }), item('boat', 'Slipway', { overview: 'Two brothers build a boat near the harbours.', rating: 7 }),
+    ];
+    const plan = (over: Partial<QueryPlan>, filters: Partial<QueryPlan['filters']> = {}): QueryPlan => ({ ...EMPTY_PLAN, ...over, filters: { ...EMPTY_PLAN.filters, ...filters } });
+    it('leaves out a genre with words, without, and beside a title', async () => {
+      const c = await core();
+      await c.embedded();
+      const mystery = { notGenres: ['Mystery'] };
+      expect(ids((await c.find(plan({}, mystery))).titles).toSorted()).toEqual(['keys', 'orbit', 'sun']);
+      const words = await c.find(plan({ semanticQuery: 'a passenger lost between harbours' }, mystery));
+      expect(ids(words.titles).toSorted()).toEqual(['keys', 'orbit', 'sun']);
+      expect(words.leftOut).toEqual({ genres: true, meaning: true });
+      expect(ids((await c.find(plan({ intent: 'similar_to', referenceTitle: 'Low Tide' }, mystery))).titles).toSorted()).toEqual(['keys', 'orbit', 'sun']);
+      await c.close();
+    });
+    it('leaves out the episodes of a show as well, which list no genres', async () => {
+      const c = await core();
+      await c.embedded();
+      const words = { semanticQuery: 'footprints quarry' };
+      expect(ids((await c.find(plan(words, { notGenres: ['Comedy'] }))).episodes)).toEqual(['frost']);
+      expect(ids((await c.find(plan(words, { notGenres: ['Mystery'] }))).episodes)).toEqual([]);
+      expect(ids((await c.find(plan({}, { types: ['Episode'], notGenres: ['Mystery'] }))).titles)).toEqual([]);
+      // Unless the viewer took the genre off the show. The same the other way round.
+      expect(ids((await c.find(plan(words, { notGenres: ['Mystery'] }), { also: ['pines'] })).episodes)).toEqual(['frost']);
+      expect(ids((await c.find(plan(words, { notGenres: ['Comedy'] }), { not: ['pines'] })).episodes)).toEqual([]);
+      await c.close();
+    });
+    it('goes by what the viewer changed by hand', async () => {
+      const c = await core();
+      await c.embedded();
+      for (const semanticQuery of [null, 'a passenger lost between harbours']) {
+        const found = ids((await c.find(plan({ semanticQuery }, { notGenres: ['Mystery'] }), { also: ['tide'], not: ['sun'] })).titles);
+        expect(found.toSorted()).toEqual(['keys', 'orbit', 'tide']);
+      }
+      await c.close();
+    });
+    it('steers away from a theme, and drops what is about little else', async () => {
+      const c = await core({ items: more });
+      await c.embedded();
+      const harbours = { semanticQuery: 'near the harbours' };
+      expect(ids((await c.find(plan(harbours))).titles)).toEqual(expect.arrayContaining(['circus', 'gang', 'boat']));
+      const without = await c.find(plan({ ...harbours, avoid: ['clowns'] }));
+      expect(without.leftOut).toEqual({ genres: true, meaning: true });
+      expect(ids(without.titles)[0]).toBe('boat');
+      expect(ids(without.titles).slice(0, 3)).not.toContain('circus');
+      // With nothing else asked for, the order stays.
+      expect(ids((await c.find(plan({}))).titles).slice(0, 3)).toEqual(['circus', 'gang', 'boat']);
+      expect(ids((await c.find(plan({ avoid: ['clowns'] }))).titles)[0]).toBe('boat');
+      expect(ids((await c.find(plan({ intent: 'similar_to', referenceTitle: 'Slipway', avoid: ['clowns'] }))).titles)).not.toContain('circus');
+      await c.close();
+    });
+    it('says that it cannot go by meaning without an embedder, and still leaves out the genre', async () => {
+      const c = await core({ embedders: [] });
+      for (const semanticQuery of [null, 'harbours']) {
+        const found = await c.find(plan({ semanticQuery, avoid: ['scary'] }, { notGenres: ['Sci-fi'] }));
+        expect(found.leftOut).toEqual({ genres: true, meaning: false });
+        expect(ids(found.titles)).not.toContain('sun');
+      }
+      await c.close();
+    });
   });
   it('offers episodes only when their own words match', async () => {
     const c = await core();

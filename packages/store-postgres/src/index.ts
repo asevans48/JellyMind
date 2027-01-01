@@ -205,6 +205,7 @@ export class PostgresStore implements SearchStore {
     const add = (condition: (p: string) => string, value: unknown) => sql.push(condition(`$${values.push(value)}`));
     if (f.types?.length) add((p) => `i.type = ANY(${p}::text[])`, f.types);
     if (f.genres?.length) add((p) => `i.genres @> ${p}::text[]`, f.genres.map((g) => g.toLowerCase()));
+    if (f.notGenres?.length) add((p) => `NOT i.genres && ${p}::text[]`, f.notGenres.map((g) => g.toLowerCase()));
     for (const name of f.people ?? []) add((p) => `strpos(i.people, ${p}::text) > 0`, name.toLowerCase());
     if (f.yearFrom !== undefined) add((p) => `i.year >= ${p}::int`, f.yearFrom);
     if (f.yearTo !== undefined) add((p) => `i.year <= ${p}::int`, f.yearTo);

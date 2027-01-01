@@ -1,4 +1,4 @@
-import { AiError, BUILT_IN_MODELS, embedQuery, Gate, isBusy, refused, type AiProvider, type Asks, type Embedder, type Hearing, type Kind, type QueueStatus, type Resource } from '@jellymind/ai';
+import { AiError, BUILT_IN_MODELS, embedQueries, Gate, isBusy, refused, type AiProvider, type Asks, type Embedder, type Hearing, type Kind, type QueueStatus, type Resource } from '@jellymind/ai';
 import type { Filter, Hit, IndexItem, ItemType, Look, SearchStore } from '@jellymind/store';
 import type { Found, PlanAnswer, Reading, SearchAnswer, Why } from '@jellymind/app-logic';
 import type { QueryPlan } from '@jellymind/contracts';
@@ -6,6 +6,7 @@ import { keyOf, matchGenres, withMatched, type Matched } from './genres.ts';
 import { correct } from './hearing.ts';
 import { planPrompt, readPrompt, type Vocabulary } from './prompt.ts';
 import { recommend, type Recommendations, type Taste } from './recommend.ts';
+import { avoidedText, closest, scoresOf, spared, steered, unwanted, type Scores } from './steer.ts';
 import { TitleIndex, toStored } from './text.ts';
 import { findThemes, nameTheme, type Theme, type ThemeState } from './themes.ts';
 import { between, diversify, dot, standardised } from './vectors.ts';
@@ -53,6 +54,8 @@ export interface IndexStatus {
  */
 export const WORDS_WEIGHT = 0.05;
 const RANK = 60;
+/** Things to avoid in one question. Each is a search of its own. */
+const MOST_AVOIDED = 5;
 /** The ids one viewer may see. Undefined when the whole index is theirs. */
 export type Visible = ReadonlySet<string> | undefined;
 const TITLES: ItemType[] = ['Movie', 'Series'];
@@ -560,23 +563,30 @@ export class Core {
 
   // ---- Asking it ----
 
-  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal | undefined; viewer?: string | undefined; also?: ReadonlySet<string> } = {}): Promise<SearchAnswer> {
-    const { filter = {}, limit = 60, episodes = 12, signal, viewer, also } = options;
+  async search(text: string, options: { filter?: Filter; limit?: number; episodes?: number; signal?: AbortSignal | undefined; viewer?: string | undefined; also?: ReadonlySet<string>; /** What the titles should not be about. */ avoid?: readonly string[] } = {}): Promise<SearchAnswer> {
+    const { filter = {}, limit = 60, episodes = 12, signal, viewer, also, avoid = [] } = options;
     const words = text.trim();
     if (!words) return { titles: [], episodes: [], meaning: false };
-    const asked = await embedQuery(words, this.#ready().map((e) => this.#embedderFor(e, 'query', viewer)), signal);
-    signal?.throwIfAborted();
+    const asked = await this.#embedded([words, ...avoid.map(avoidedText)], viewer, signal);
     const types = filter.types ?? TITLES;
     const wantsTitles = types.filter((t) => t !== 'Episode');
     const one = async (of: ItemType[], size: number): Promise<Found[]> => {
       // The store does not know the viewer's own genres, so with those it gives everything, to choose from here.
       const own = also?.size ? { ...filter, types: of } : undefined;
-      const [f, most] = own ? [{ ...own, genres: undefined }, Math.max(size, this.#items.size)] : [{ ...filter, types: of }, size];
+      const [f, most] = own ? [{ ...own, genres: undefined, notGenres: undefined }, Math.max(size, this.#items.size)] : [{ ...filter, types: of }, avoid.length ? this.#items.size : size];
       const kept = (hits: Hit[]) => (own ? hits.filter((h) => fits(this.#items.get(h.id), own, also)).slice(0, size) : hits);
-      const [byWord, near] = (await Promise.all([
-        this.#store.lexical(words, f, most),
-        asked ? this.#store.nearest(asked.fingerprint, asked.vector, f, most) : [],
-      ])).map(kept) as [Hit[], Hit[]];
+      const [vector, ...away] = asked?.vectors ?? [];
+      const [found, [wanted, ...rest]] = await Promise.all([
+        Promise.all([this.#store.lexical(words, f, most), asked && vector ? this.#store.nearest(asked.fingerprint, vector, f, most) : []]),
+        asked && vector && away.length ? this.#scores(asked.fingerprint, [vector, ...away], of) : [],
+      ]);
+      let [byWord, near] = found.map(kept) as [Hit[], Hit[]];
+      if (wanted) {
+        const avoided = closest(rest);
+        byWord = byWord.filter((h) => !unwanted(h.id, avoided, wanted));
+        near = steered(near.map((h) => h.id), avoided, wanted).map((id) => ({ id, score: wanted.get(id) ?? 0 }));
+        return this.#merge(words, byWord.slice(0, size), near.slice(0, size), of, filter).filter((x) => !unwanted(x.id, avoided, wanted)).slice(0, size);
+      }
       return this.#merge(words, byWord, near, of, filter).slice(0, size);
     };
     const [titles, parts] = await Promise.all([
@@ -588,6 +598,16 @@ export class Core {
       // An episode is only offered beside movies and shows when its own name was typed or its plot says so.
       episodes: types.includes('Episode') ? parts : parts.filter((p) => p.why.includes('words') || p.why.includes('title')),
     };
+  }
+
+  async #embedded(texts: readonly string[], viewer?: string, signal?: AbortSignal): Promise<{ fingerprint: string; vectors: number[][] } | undefined> {
+    const found = await embedQueries(texts, this.#ready().map((e) => this.#embedderFor(e, 'query', viewer)), signal);
+    signal?.throwIfAborted();
+    return found;
+  }
+  /** How close every title of these types is to each vector. */
+  #scores(fingerprint: string, vectors: readonly number[][], types: ItemType[]): Promise<Scores[]> {
+    return Promise.all(vectors.map(async (v) => scoresOf(await this.#store.nearest(fingerprint, v, { types }, this.#items.size))));
   }
 
   #vocabulary(lists: readonly string[]): Vocabulary {
@@ -618,20 +638,32 @@ export class Core {
 
   /**
    * Carries out a plan. `only`, `not` and `also` are ids that depend on the viewer: `not` may be what they have watched, and
-   * `also` are titles they put under the genres that are asked for.
+   * `also` are titles that fit the genres by what they changed by hand.
    */
   async find(plan: QueryPlan, options: { only?: string[] | undefined; not?: string[] | undefined; also?: string[] | undefined; limit?: number; visible?: Visible; signal?: AbortSignal; viewer?: string } = {}): Promise<PlanAnswer> {
     const { limit = 60, visible, signal, viewer } = options;
     const { filters: f, sort } = plan;
     const filter: Filter = {
-      genres: f.genres, people: f.people, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
+      genres: f.genres, notGenres: f.notGenres, people: f.people, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
       maxRuntime: f.maxRuntimeMinutes === null ? undefined : f.maxRuntimeMinutes * 60 + 59, minRating: f.minRating ?? undefined,
       ...(f.types.length ? { types: f.types } : {}),
     };
     const only = options.only && new Set(options.only);
     const not = new Set(options.not);
     const also = new Set(options.also);
-    const open = (id: string) => (visible?.has(id) ?? true) && !not.has(id) && (only?.has(id) ?? true);
+    // An episode often lists no genres, and has those of its show.
+    const spares = (id: string) => {
+      const show = f.notGenres.length ? this.#items.get(id)?.seriesId : undefined;
+      return !show || (!not.has(show) && (also.has(show) || !this.#items.has(show) || matches(this.#items.get(show), { notGenres: f.notGenres })));
+    };
+    const open = (id: string) => (visible?.has(id) ?? true) && !not.has(id) && (only?.has(id) ?? true) && spares(id);
+    const avoid = plan.avoid.slice(0, MOST_AVOIDED).map((a) => a.slice(0, 100));
+    const types = f.types.length ? f.types : TITLES;
+    /** For a list that no text has put in order. Says whether it could. */
+    const spare = async (list: Found[]): Promise<[Found[], boolean]> => {
+      const asked = avoid.length ? await this.#embedded(avoid.map(avoidedText), viewer, signal) : undefined;
+      return asked ? [spared(list, closest(await this.#scores(asked.fingerprint, asked.vectors, types))), true] : [list, !avoid.length];
+    };
     const arrange = (list: Found[]) => {
       const kept = list.filter((x) => open(x.id));
       if (sort === 'relevance') return kept.slice(0, limit);
@@ -647,16 +679,18 @@ export class Core {
     const text = [plan.semanticQuery, plan.lexicalQuery].filter(Boolean).join(' ');
     if (plan.intent === 'similar_to' && reference) {
       const alike = (await this.similar(reference.id, 200, visible)).filter((x) => fits(this.#items.get(x.id), filter, also));
-      return { titles: arrange(alike), episodes: [], meaning: true, reference };
+      const [list, meaning] = await spare(alike.filter((x) => open(x.id)));
+      return { titles: arrange(list), episodes: [], meaning: true, reference, leftOut: { genres: true, meaning } };
     }
     if (text) {
       // Enough to still fill the page after the viewer's own limits.
-      const found = await this.search(text, { filter, signal, viewer, also, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible ? { episodes: 200 } : {}) });
-      return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference };
+      const found = await this.search(text, { filter, signal, viewer, also, avoid, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible || f.notGenres.length ? { episodes: 200 } : {}) });
+      return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference, leftOut: { genres: true, meaning: found.meaning || !avoid.length } };
     }
     const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && fits(i, filter, also));
     const titles = all.toSorted((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).map((i): Found => ({ id: i.id, score: i.rating ?? 0, why: [] }));
-    return { titles: arrange(titles), episodes: [], meaning: false, reference };
+    const [list, meaning] = await spare(titles.filter((x) => open(x.id)));
+    return { titles: arrange(list), episodes: [], meaning: false, reference, leftOut: { genres: true, meaning } };
   }
 
   #merge(text: string, byWord: Hit[], near: Hit[], types: ItemType[], filter: Filter): Found[] {
@@ -755,14 +789,15 @@ function matches(i: IndexItem | undefined, f: Filter): boolean {
   const people = i.people.join('\n').toLowerCase();
   return (
     (!f.types?.length || f.types.includes(i.type)) && (f.genres ?? []).every((g) => genres.includes(g.toLowerCase())) &&
+    !(f.notGenres ?? []).some((g) => genres.includes(g.toLowerCase())) &&
     (f.people ?? []).every((p) => people.includes(p.toLowerCase())) &&
     (f.yearFrom === undefined || (i.year ?? -Infinity) >= f.yearFrom) && (f.yearTo === undefined || (i.year ?? Infinity) <= f.yearTo) &&
     (f.maxRuntime === undefined || (i.runtime ?? Infinity) <= f.maxRuntime) && (f.minRating === undefined || (i.rating ?? 0) >= f.minRating)
   );
 }
 
-/** The same, where the viewer put some titles under the genres by hand. */
-const fits = (i: IndexItem | undefined, f: Filter, also: ReadonlySet<string> | undefined): boolean => matches(i, i && also?.has(i.id) ? { ...f, genres: undefined } : f);
+/** The same, where the viewer changed the genres of some titles by hand. */
+const fits = (i: IndexItem | undefined, f: Filter, also: ReadonlySet<string> | undefined): boolean => matches(i, i && also?.has(i.id) ? { ...f, genres: undefined, notGenres: undefined } : f);
 
 /** How much two titles share in genres, people and age, from 0 to 1. */
 function onPaper(a: IndexItem, b: IndexItem): number {

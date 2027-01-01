@@ -608,6 +608,24 @@ try {
     await button('Remove Drama').waitFor({ state: 'detached' });
     assert((await shown()).length > fewer.length);
   });
+  await step('what a prompt leaves out is a chip, and comes back without it', async () => {
+    const shown = () => page.locator('main .grid .card-text strong').allTextContents();
+    await page.getByLabel('Search', { exact: true }).fill('dramas, no mysteries, not too sad');
+    await button('Remove Drama').waitFor();
+    await button('Remove Not Mystery').waitFor();
+    await button('Remove Less sad').waitFor();
+    const less = await shown();
+    assert(less.includes('Fern Valley') && !less.includes('Winter Observatory') && !less.includes('Glass Harbor'), less.join(', '));
+    await shot('prompt-left-out');
+    await button('Remove Not Mystery').click();
+    await page.locator('main .grid .card-text strong', { hasText: 'Winter Observatory' }).waitFor();
+    await button('Remove Not Mystery').waitFor({ state: 'detached' });
+    await button('Remove Less sad').waitFor();
+    // This one is a mystery in no way, but sad.
+    assert(!(await shown()).includes('Glass Harbor'));
+    await button('Remove Less sad').click();
+    await page.locator('main .grid .card-text strong', { hasText: 'Glass Harbor' }).waitFor();
+  });
   await step('"play night ferry" starts on Enter, and the player takes commands', async () => {
     await page.getByLabel('Search', { exact: true }).fill('play night ferry');
     await page.locator('h1', { hasText: 'Play Night Ferry' }).waitFor();

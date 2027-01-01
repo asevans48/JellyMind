@@ -16,17 +16,22 @@ export async function embeddersFor(
   return [server, local].filter((e) => e !== undefined);
 }
 
-/** Asks each in turn, and says which one answered so the matching index is searched. */
-export async function embedQuery(
-  text: string, embedders: readonly Embedder[], signal?: AbortSignal,
-): Promise<{ fingerprint: string; vector: number[] } | undefined> {
+/** Asks each in turn, and says which one answered so the matching index is searched. All texts go to the same one. */
+export async function embedQueries(
+  texts: readonly string[], embedders: readonly Embedder[], signal?: AbortSignal,
+): Promise<{ fingerprint: string; vectors: number[][] } | undefined> {
   for (const e of embedders) {
     try {
-      const [vector] = await e.embed([text], 'query', signal);
-      if (vector) return { fingerprint: e.fingerprint, vector };
+      const vectors = await e.embed(texts, 'query', signal);
+      if (vectors.length === texts.length) return { fingerprint: e.fingerprint, vectors };
     } catch {
       signal?.throwIfAborted();
     }
   }
   return undefined;
+}
+export async function embedQuery(text: string, embedders: readonly Embedder[], signal?: AbortSignal): Promise<{ fingerprint: string; vector: number[] } | undefined> {
+  const found = await embedQueries([text], embedders, signal);
+  const [vector] = found?.vectors ?? [];
+  return found && vector && { fingerprint: found.fingerprint, vector };
 }

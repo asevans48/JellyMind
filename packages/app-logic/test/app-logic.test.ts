@@ -272,6 +272,13 @@ describe('what the app understood', () => {
   it.each([[null, 1979, 'Before 1980'], [2010, null, '2010 or later'], [2004, 2004, '2004'], [1996, 1999, '1996–1999']])('years %s to %s', (yearFrom, yearTo, want) =>
     expect(labels(plan({ yearFrom, yearTo }))).toEqual([want]));
   it('says nothing about words on their own', () => expect(chipsOf(plan({}, { semanticQuery: 'a heist' }))).toEqual([]));
+  it('names what is left out so that it is not taken for a wish, and takes it back', () => {
+    const all = plan({ genres: ['Comedy'], notGenres: ['Horror', 'War'] }, { avoid: ['dark', 'clowns'], semanticQuery: 'a heist' });
+    expect(labels(all)).toEqual(['Comedy', 'Not Horror', 'Not War', 'Less dark', 'Less about clowns', '“a heist”']);
+    const without = (label: string) => chipsOf(all).find((c) => c.label === label)?.without;
+    expect(without('Not Horror')).toEqual({ ...all, filters: { ...all.filters, notGenres: ['War'] } });
+    expect(without('Less dark')).toEqual({ ...all, avoid: ['clowns'] });
+  });
   it('takes away one part and keeps the rest', () => {
     const all = plan({ genres: ['Comedy', 'Crime'], unwatchedOnly: true });
     expect(chipsOf(all).find((c) => c.label === 'Crime')?.without).toEqual(plan({ genres: ['Comedy'], unwatchedOnly: true }));
@@ -279,6 +286,9 @@ describe('what the app understood', () => {
   it('compares meaning, not wording', () => {
     expect(differs(plan({}, { semanticQuery: 'a heist' }), plan({}, { semanticQuery: 'heists' }))).toBe(false);
     expect(differs(plan({}), plan({ genres: ['Crime'] }))).toBe(true);
+    expect(differs(plan({}), plan({ notGenres: ['Crime'] }))).toBe(true);
+    expect(differs(plan({}, { avoid: ['dark'] }), plan({}, { avoid: ['gloomy'] }))).toBe(false);
+    expect(differs(plan({}, { avoid: ['dark'] }), plan({}))).toBe(true);
   });
 });
 

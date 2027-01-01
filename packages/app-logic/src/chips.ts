@@ -1,4 +1,5 @@
 import type { QueryPlan } from '@jellymind/contracts';
+import { moodOf } from './moods.ts';
 
 /** One thing the app understood. Taking it away gives `without`. */
 export interface Chip { id: string; label: string; without: QueryPlan }
@@ -15,6 +16,7 @@ export function chipsOf(plan: QueryPlan): Chip[] {
   }
   for (const t of f.types) add(`type:${t}`, { Movie: 'Movies', Series: 'Shows', Episode: 'Episodes' }[t], { types: f.types.filter((x) => x !== t) });
   for (const g of f.genres) add(`genre:${g}`, g, { genres: f.genres.filter((x) => x !== g) });
+  for (const g of f.notGenres) add(`not:${g}`, `Not ${g}`, { notGenres: f.notGenres.filter((x) => x !== g) });
   for (const p of f.people) add(`person:${p}`, `With ${p}`, { people: f.people.filter((x) => x !== p) });
   const { yearFrom: from, yearTo: to } = f;
   if (from !== null || to !== null) {
@@ -29,6 +31,8 @@ export function chipsOf(plan: QueryPlan): Chip[] {
   if (f.unwatchedOnly) add('unwatched', 'Unwatched', { unwatchedOnly: false });
   if (f.savedOnly) add('saved', 'In my list', { savedOnly: false });
   if (f.list) add('list', f.list, { list: null });
+  // Not "not dark": these titles come last, and only the darkest are gone.
+  for (const a of plan.avoid) chips.push({ id: `avoid:${a}`, label: moodOf(a) ? `Less ${a}` : `Less about ${a}`, without: { ...plan, avoid: plan.avoid.filter((x) => x !== a) } });
   if (plan.sort !== 'relevance') chips.push({ id: 'sort', label: SORTS[plan.sort], without: { ...plan, sort: 'relevance' } });
   // Last, since it is the least exact. On its own it is just what was typed.
   if (plan.semanticQuery && chips.length) chips.push({ id: 'about', label: `“${plan.semanticQuery}”`, without: { ...plan, semanticQuery: null } });
@@ -37,4 +41,4 @@ export function chipsOf(plan: QueryPlan): Chip[] {
 
 /** Whether a second reading would change what is shown, beyond how the description is worded. */
 export const differs = (a: QueryPlan, b: QueryPlan): boolean =>
-  JSON.stringify([a.intent, a.referenceTitle, a.filters, a.sort]) !== JSON.stringify([b.intent, b.referenceTitle, b.filters, b.sort]);
+  JSON.stringify([a.intent, a.referenceTitle, a.filters, a.sort, a.avoid.length]) !== JSON.stringify([b.intent, b.referenceTitle, b.filters, b.sort, b.avoid.length]);

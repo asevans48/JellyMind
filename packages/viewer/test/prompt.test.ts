@@ -1,4 +1,4 @@
-import { EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
+import { EMPTY_PLAN, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
 import { readPrompt, TitleIndex, type PlanAnswer } from '@jellymind/core';
 import { JellyfinClient } from '@jellymind/jellyfin';
 import { LIBRARY, LISTS, MOCK_API_KEY, MockJellyfin } from '@jellymind/jellyfin-mock';
@@ -99,4 +99,39 @@ it('narrows what was asked before', async () => {
   const first = await ask(m.mind, library, 'drama');
   await ask(m.mind, library, 'under 2 hours', { before: first.plan });
   expect(m.asked[1]?.plan.filters).toMatchObject({ genres: ['Drama'], maxRuntimeMinutes: 120 });
+});
+
+it('goes by the genres the viewer changed when it leaves one out', async () => {
+  const drama = library.titles().find((t) => t.genres.includes('Drama') && !t.genres.includes('Comedy'));
+  const other = library.titles().find((t) => !t.genres.includes('Drama') && !t.genres.includes('Comedy'));
+  await library.setGenre(drama?.id ?? '', 'Drama', false);
+  await library.setGenre(other?.id ?? '', 'Drama', true);
+  const m = stub();
+  await ask(m.mind, library, 'no drama');
+  expect(m.asked[0]).toMatchObject({ also: [drama?.id], not: [other?.id], plan: { filters: { notGenres: ['Drama'] } } });
+  await library.clearGenres();
+});
+
+it('narrows with what is not wanted, and shows it', async () => {
+  const m = stub({ answer: { leftOut: { genres: true, meaning: true } } });
+  const first = await ask(m.mind, library, 'under 2 hours');
+  const then = await ask(m.mind, library, 'no comedies, nothing sad', { before: first.plan });
+  expect(then.plan).toMatchObject({ avoid: ['sad'], filters: { notGenres: ['Comedy'], maxRuntimeMinutes: 120 } });
+  expect(then).not.toHaveProperty('unmet');
+});
+it('does not claim to have left out what the index could not', async () => {
+  const words = 'no comedies, nothing sad';
+  const noModel = await ask(stub({ answer: { leftOut: { genres: true, meaning: false } } }).mind, library, words);
+  expect(noModel).toMatchObject({ unmet: ['sad'], plan: { avoid: [], filters: { notGenres: ['Comedy'] } } });
+  // A JellyMind server from before this drops what it does not know, and says nothing of it.
+  const old = await ask(stub().mind, library, words);
+  expect(old).toMatchObject({ unmet: ['Comedy', 'sad'], plan: { avoid: [], filters: { notGenres: [] } } });
+});
+it('takes a plan from before something could be left out', async () => {
+  const { avoid: _, filters: { notGenres: __, ...filters }, ...rest } = EMPTY_PLAN;
+  const older = { ...rest, filters: { ...filters, genres: ['Drama'] } } as unknown as QueryPlan;
+  const m = stub({ answer: { leftOut: { genres: true, meaning: true } } });
+  expect((await ask(m.mind, library, '', { plan: older })).plan).toMatchObject({ avoid: [], filters: { genres: ['Drama'], notGenres: [] } });
+  expect((await ask(m.mind, library, 'no comedies', { before: older })).plan.filters).toMatchObject({ genres: ['Drama'], notGenres: ['Comedy'] });
+  expect(QueryPlanSchema.parse(older)).toEqual({ ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, genres: ['Drama'] } });
 });

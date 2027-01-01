@@ -67,6 +67,8 @@ export function openDesk({ library, channels, mind, llm, file, changed, listsCha
       if (!answer.sure) answer = (await think(core, library, text, undefined, within).catch(() => undefined)) ?? answer;
       const { plan } = answer;
       const described = plan.semanticQuery !== null || plan.lexicalQuery !== null || plan.referenceTitle !== null;
+      // What is left out by its mood is a guess as well.
+      const certain = !described && !plan.avoid.length && !answer.unmet;
       if (described && !within && text.split(' ').length <= 5) {
         const meant = byName()(text, NAMED);
         // "play …" and the like name a title; so does a name with a slip in it.
@@ -74,8 +76,8 @@ export function openDesk({ library, channels, mind, llm, file, changed, listsCha
       }
       const cards = (answer.titles.length ? answer.titles : answer.episodes).map((m) => m.card);
       const ids = within && new Set(within);
-      if (ids) return { entries: [...answer.titles, ...answer.episodes].map((m) => entry(m.card)).filter((e) => ids.has(e.id)), certain: !described };
-      return { entries: await playable(library, cards, kind, plan.filters.types.includes('Series')), certain: !described };
+      if (ids) return { entries: [...answer.titles, ...answer.episodes].map((m) => entry(m.card)).filter((e) => ids.has(e.id)), certain };
+      return { entries: await playable(library, cards, kind, plan.filters.types.includes('Series')), certain };
     },
     named: async (names, kind) => {
       const find = byName();

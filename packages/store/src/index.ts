@@ -33,6 +33,8 @@ export interface IndexItem {
 export interface Filter {
   types?: ItemType[] | undefined;
   genres?: string[] | undefined;
+  /** Has none of these. */
+  notGenres?: string[] | undefined;
   /** Part of a name is enough. */
   people?: string[] | undefined;
   yearFrom?: number | undefined;

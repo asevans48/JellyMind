@@ -1,8 +1,9 @@
 import { isBusy, type Asks } from '@jellymind/ai';
 import { GENRE_WORDS, readControl, type Reading } from '@jellymind/app-logic';
-import { EMPTY_PLAN, QueryPlanSchema, type QueryPlan } from '@jellymind/contracts';
+import { AskedPlanSchema, EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import type { TitleIndex } from './text.ts';
 import { plain } from './text.ts';
+import { readWithout } from './without.ts';
 
 /** Names a prompt can refer to. */
 export interface Vocabulary {
@@ -18,7 +19,7 @@ const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an
 const DECADES: Record<string, number> = { twenties: 1920, thirties: 1930, forties: 1940, fifties: 1950, sixties: 1960, seventies: 1970, eighties: 1980, nineties: 1990 };
 /** What is left when everything else was understood. Alone they mean nothing. */
 const FILLER = new Set(
-  ('a an the some any something anything stuff me us i we want wanna to watch see show find get give please can could you put on in of from with and or that ' +
+  ('a an the some any something anything stuff me us i we want wanna to watch see show find get give please can could you put on in of from with and or but that ' +
     'which is are for my tonight now let lets have has good great nice movie movies film films series shows tv title titles ones only just about but starring by').split(' '),
 );
 
@@ -27,16 +28,33 @@ const FILLER = new Set(
  * such as genres, years and names. The rest is what the title should be about.
  */
 export function readPrompt(text: string, vocabulary: Vocabulary, now = new Date()): Reading {
+  return read(text, vocabulary, now, true);
+}
+/** `whole` is off for the part in front of a "no", which has none of its own left. */
+function read(text: string, vocabulary: Vocabulary, now: Date, whole: boolean): Reading {
   const said = text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '');
   const command = readCommand(said, vocabulary);
-  if (command) return command;
+  if (command && command.plan.intent !== 'similar_to') return command;
   // Someone typing a name is not describing anything.
   const named = vocabulary.titles.find(said, { limit: 1 })[0];
   if (named && named.score >= 0.95) return { plan: { ...EMPTY_PLAN, lexicalQuery: said }, sure: true };
 
-  const plan = structuredClone(EMPTY_PLAN);
+  // First, so that what is not wanted is not taken for a wish.
+  const less = whole ? readWithout(said, vocabulary.genres, vocabulary.people, (before) => read(before, vocabulary, now, false).sure) : undefined;
+  const like = less ? readCommand(less.rest, vocabulary) : command;
+  const plan = structuredClone(like?.plan.intent === 'similar_to' ? like.plan : EMPTY_PLAN);
   const { filters } = plan;
-  let rest = ` ${said.toLowerCase().replace(/[,;:"“”]/g, ' ').replace(/\bsci-fi\b/g, 'sci fi').replace(/\s+/g, ' ')} `;
+  if (less) {
+    plan.avoid = less.avoid;
+    if (less.short) filters.maxRuntimeMinutes = 120;
+  }
+  if (like?.plan.intent === 'similar_to') {
+    filters.notGenres = less?.notGenres ?? [];
+    if (less?.type) filters.types = [less.type];
+    return { plan, sure: less?.sure ?? true };
+  }
+  const wanted = less?.rest ?? said;
+  let rest = ` ${wanted.toLowerCase().replace(/[,;:"“”]/g, ' ').replace(/\bsci-fi\b/g, 'sci fi').replace(/\s+/g, ' ')} `;
   const take = (pattern: RegExp, use: (m: RegExpExecArray) => void): boolean => {
     const m = pattern.exec(rest);
     if (!m) return false;
@@ -102,19 +120,24 @@ export function readPrompt(text: string, vocabulary: Vocabulary, now = new Date(
   }
   const [movies, shows] = [/ (?:movies?|films?)(?= )/, / (?:tv shows?|tv series|shows|series|sitcoms?)(?= )/];
   const m = take(movies, () => {});
-  const s = take(shows, () => {});
-  if (m !== s) filters.types = [m ? 'Movie' : 'Series'];
+  // The word is also what one says to be shown something.
+  const s = take(shows, () => {}) || take(/(?<=\S)(?<! (?:you|please|to|and|can|could|just|will)) show(?= )(?! me )/, () => {});
+  if (less?.type) filters.types = [less.type];
+  else if (m !== s) filters.types = [m ? 'Movie' : 'Series'];
   // "funny movies" is a genre in full, so its last word was taken with it.
-  else if (!m && !filters.types.length && / movies? /.test(` ${said.toLowerCase()} `) && filters.genres.length) filters.types = ['Movie'];
+  else if (!m && !filters.types.length && / movies? /.test(` ${wanted.toLowerCase()} `) && filters.genres.length) filters.types = ['Movie'];
+
+  // What is asked for as well stays: "horror, but not too scary".
+  filters.notGenres = less?.notGenres.filter((g) => !filters.genres.includes(g)) ?? [];
 
   const left = rest.trim().split(' ').filter((w) => w && !FILLER.has(w));
-  if (left.length) plan.semanticQuery = hasFilters(plan) ? tidy(rest) : said;
-  return { plan, sure: !left.length };
+  if (left.length) plan.semanticQuery = less || hasFilters(plan) ? tidy(rest) : said;
+  return { plan, sure: !left.length && (less?.sure ?? true) };
 }
-const tidy = (s: string) => s.trim().replace(/^(?:(?:show|find|get|give|me|us|a|an|the|some|any|i want|to watch|and|with|about|that|is|are) )+/, '').replace(/(?: (?:and|with|about|from|in|that|is|are|a|the))+$/, '');
+const tidy = (s: string) => s.trim().replace(/^(?:(?:show|find|get|give|me|us|a|an|the|some|any|one|ones|something|anything|i want|to watch|and|with|about|that|is|are) )+/, '').replace(/(?: (?:and|with|about|from|in|that|is|are|a|the))+$/, '');
 
 export const hasFilters = ({ filters: f, sort }: QueryPlan): boolean =>
-  f.types.length + f.genres.length + f.people.length > 0 || f.unwatchedOnly || f.savedOnly || sort !== 'relevance' ||
+  f.types.length + f.genres.length + f.notGenres.length + f.people.length > 0 || f.unwatchedOnly || f.savedOnly || sort !== 'relevance' ||
   [f.yearFrom, f.yearTo, f.maxRuntimeMinutes, f.minRating, f.list].some((x) => x !== null);
 
 function readCommand(said: string, { titles, lists }: Vocabulary): Reading | undefined {
@@ -144,7 +167,12 @@ Intents: play = start a named title now; resume = carry on something half watche
 continue_series = the next episode of a named series; similar_to = titles like a named one;
 control = a command to the player, such as pause, skip or subtitles; question = asks for a fact; search = everything else.
 referenceTitle is the title the request names, for play, resume, continue_series and similar_to.
-semanticQuery holds mood, theme or plot, as a short description of the title being looked for. Leave out what a filter already says.
+semanticQuery holds mood, theme or plot, as a short description of the title being looked for. Leave out what a filter already says, and never write there what the request does not want.
+notGenres holds genres the request does not want: "no horror", "anything but musicals", "comedies without animation".
+avoid holds moods or themes it does not want, one or two words each and without "not" or "too": "not too dark" gives "dark", "nothing sad" gives "sad", "no clowns" gives "clowns".
+"nothing scary" goes in both when Horror is a known genre: notGenres "Horror" and avoid "scary".
+Both stay empty unless the request itself says no, not, nothing, without, except or less. Never add the opposite of a wish: "something cheerful" avoids nothing.
+Lengths, ages and what was watched are filters and are never avoided: "not too long" is maxRuntimeMinutes 120, "nothing old" is yearFrom, "not seen yet" is unwatchedOnly.
 people holds full names of actors and directors. lexicalQuery holds a title the request names in a search.
 Today is ${now.toISOString().slice(0, 10)}.`;
 
@@ -153,7 +181,7 @@ export async function planPrompt(text: string, llm: Asks, v: Vocabulary, options
   const { signal, now = new Date() } = options;
   for (let i = 0; i < 2; i++) {
     try {
-      const plan = await llm.chatJson({ system: system(v, now), user: text, name: 'query_plan', schema: QueryPlanSchema, ...(signal ? { signal } : {}) });
+      const plan = await llm.chatJson({ system: system(v, now), user: text, name: 'query_plan', schema: AskedPlanSchema, ...(signal ? { signal } : {}) });
       return checked(plan, v);
     } catch (e) {
       signal?.throwIfAborted();
@@ -163,20 +191,30 @@ export async function planPrompt(text: string, llm: Asks, v: Vocabulary, options
   }
   return undefined;
 }
+/** Said of a length, an age or what was watched, which the filters hold. */
+const FILTERED = /^(?:(?:long|short|old|new|recent|seen|watched|unwatched)(?:er)?|\d.*)$/;
+/** A search by meaning does not know "not": "a detective, not dark" finds dark ones. */
+const withoutNo = (s: string | null) => s?.replace(/(?:^|,? (?:but |and )?)\b(?:not|no|nothing|without)\b[^,.;]*/gi, '').replace(/^[ ,.;]+/, '').trim() || null;
 /** Keeps only names that exist, so an invented one cannot empty the results. */
 function checked(plan: QueryPlan, v: Vocabulary): QueryPlan {
   const match = (all: readonly string[], name: string | null) => (name ? all.find((x) => plain(x) === plain(name)) : undefined);
   const f = plan.filters;
   const strangers = f.people.filter((p) => !v.people.has(p.toLowerCase()));
-  const genres = f.genres.flatMap((g) => match(v.genres, g) ?? v.genres.find((k) => (GENRE_WORDS[k] ?? []).includes(plain(g))) ?? []);
+  const genre = (g: string) => match(v.genres, g) ?? v.genres.find((k) => (GENRE_WORDS[k] ?? []).includes(plain(g)));
+  const genres = f.genres.flatMap((g) => genre(g) ?? []);
+  // A genre that is asked for is not left out as well. One the library does not know may still be a theme.
+  const notGenres = f.notGenres.flatMap((g) => genre(g) ?? []).filter((g) => !genres.includes(g));
+  const words = (s: string) => s.toLowerCase().replace(/^(?:(?:not|no|nothing|too|very|so|anything|any|a|an|the) )+/, '').replace(/[.,!]+$/, '').trim();
+  const avoid = [...plan.avoid, ...f.notGenres.filter((g) => !genre(g))].map(words).filter((w) => w && w.length <= 40 && !FILTERED.test(w) && !v.people.has(w));
   const positive = (n: number | null) => (n !== null && n > 0 ? n : null);
   return {
     ...plan,
     // An actor nobody in the library matches is still worth looking for in the text.
-    semanticQuery: [plan.semanticQuery, ...strangers].filter(Boolean).join(', ') || null,
+    semanticQuery: [notGenres.length + avoid.length ? withoutNo(plan.semanticQuery) : plan.semanticQuery, ...strangers].filter(Boolean).join(', ') || null,
     lexicalQuery: plan.lexicalQuery || null, referenceTitle: plan.referenceTitle || null,
+    avoid: [...new Set(avoid)].slice(0, 5),
     filters: {
-      ...f, genres: [...new Set(genres)], people: f.people.flatMap((p) => v.people.get(p.toLowerCase()) ?? []),
+      ...f, genres: [...new Set(genres)], notGenres: [...new Set(notGenres)], people: f.people.flatMap((p) => v.people.get(p.toLowerCase()) ?? []),
       types: [...new Set(f.types)], list: match(v.lists, f.list) ?? null,
       yearFrom: positive(f.yearFrom), yearTo: positive(f.yearTo), maxRuntimeMinutes: positive(f.maxRuntimeMinutes), minRating: positive(f.minRating),
     },

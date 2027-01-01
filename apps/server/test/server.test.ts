@@ -59,11 +59,23 @@ it('indexes the whole library, and answers in full to somebody with no limits', 
   expect(found.titles[0]?.id).toBe(id('Night Ferry'));
   expect(await ok<Found[]>('demo', `similar?id=${id('Night Ferry')}`)).not.toHaveLength(0);
 });
+it('leaves things out, and says so', async () => {
+  expect(await ok<Reading>('demo', 'read', { text: 'no mysteries, nothing too sad' })).toMatchObject({ sure: true, plan: { avoid: ['sad'], filters: { notGenres: ['Mystery'] } } });
+  const found = await ok<PlanAnswer>('demo', 'find', { plan: plan({ semanticQuery: 'a passenger vanishes between two harbours', avoid: ['sad'] }, { notGenres: ['mystery'] }) });
+  expect(found.leftOut).toEqual({ genres: true, meaning: true });
+  const genres = new Map(LIBRARY.map((i) => [i.Id, i.Genres ?? []]));
+  expect(found.titles.length).toBeGreaterThan(3);
+  expect(found.titles.filter((f) => genres.get(f.id)?.includes('Mystery'))).toEqual([]);
+  // An app from before this sends neither field.
+  const { avoid: _, filters: { notGenres: __, ...filters }, ...rest } = EMPTY_PLAN;
+  expect((await ok<PlanAnswer>('demo', 'find', { plan: { ...rest, filters } })).titles.length).toBeGreaterThan(3);
+});
 
 describe('somebody with parental limits', () => {
   it('never gets a hidden id, whatever they ask', async () => {
     const asked = [
       plan({}), plan({}, { types: ['Episode'] }), plan({}, { genres: ['Mystery'] }), plan({}, { people: ['Ivo Harrow'] }), plan({ sort: 'rating' }),
+      plan({}, { notGenres: ['Comedy'] }), plan({ avoid: ['dark'] }), plan({ semanticQuery: 'night ferry', avoid: ['sad'] }, { notGenres: ['Sci-fi'] }),
       ...['night ferry', 'low tide', 'a passenger vanishes between two harbours', 'ranger old case', 'arrival', 'thriller'].flatMap((t) => [
         plan({ semanticQuery: t }), plan({ lexicalQuery: t }), plan({ intent: 'play', referenceTitle: t }), plan({ intent: 'similar_to', referenceTitle: t }),
       ]),
