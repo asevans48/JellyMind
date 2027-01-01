@@ -19,7 +19,7 @@ import { packager } from '@electron/packager';
 import { BUILT_IN, SPEECH_BUILT_IN } from '@jellymind/ai';
 import { ftsExtensionIn } from '@jellymind/store-duckdb';
 import { licenceOf, type Licence } from './licence.ts';
-import { ffmpegIn, INTEL_ONNXRUNTIME_FOLDER, outputs, programIn, resourcesIn, shipsFfmpeg, TARGETS, UNPACKED, wanted } from './shipping.ts';
+import { ffmpegIn, INTEL_ONNXRUNTIME_FOLDER, noticesOf, outputs, programIn, resourcesIn, RUNTIME, shipsFfmpeg, TARGETS, UNPACKED, wanted } from './shipping.ts';
 
 const here = import.meta.dirname;
 const root = join(here, '../..');
@@ -67,14 +67,17 @@ try {
   copy('onnxruntime-common', copy('onnxruntime-node', target === 'darwin-x64' ? intel : here));
 
   const licences = join(resources, 'licences');
-  cpSync(join(here, 'licences'), licences, { recursive: true });
+  // Each version of ONNX Runtime has its own, and a new one needs its own fetched: see licences/sources.txt.
+  const notices = noticesOf(packages.find((p) => p.name === 'onnxruntime-node')?.version ?? '');
+  if (!existsSync(join(here, 'licences', notices))) throw new Error(`${notices} is missing from apps/desktop/licences`);
+  cpSync(join(here, 'licences'), licences, { recursive: true, filter: (f) => !f.endsWith('-ThirdPartyNotices.txt') || basename(f) === notices });
   if (ffmpeg) cpSync(join(ffmpeg, 'COPYING.LGPLv2.1'), join(licences, 'ffmpeg-LGPL-2.1.txt'));
   writeFileSync(join(licences, 'licences.txt'), [
     `${name} ${own.version} includes the software below.`,
     `Search model\n${readFileSync(join(models[0] as string, 'Notice.txt'), 'utf8').trim()}\nThe terms and the use restrictions that come with them are in gemma-terms.txt and gemma-prohibited-use.txt beside this file.`,
     `Speech model\n${SPEECH_BUILT_IN.name} by Useful Sensors, MIT licence. https://huggingface.co/${SPEECH_BUILT_IN.repository}`,
     ...(ffmpeg ? [`ffmpeg\n${readFileSync(join(ffmpeg, 'README.txt'), 'utf8').trim()}\nThe licence is in ffmpeg-LGPL-2.1.txt beside this file.`] : []),
-    'ONNX Runtime\nIts licence is in onnxruntime-MIT.txt beside this file.',
+    `ONNX Runtime\nIts licence is in onnxruntime-MIT.txt beside this file, and the notices for the software inside it are in ${notices}. Where both came from is in sources.txt.`,
     'Electron and Chromium\nTheir licences are in electron.txt and chromium.html beside this file.',
     ...packages.toSorted((a, b) => a.name.localeCompare(b.name)).map((p) => `${p.name} ${p.version} (${p.licence})\n${p.text}`),
   ].join(`\n\n${'-'.repeat(72)}\n\n`));
@@ -207,6 +210,6 @@ async function makeDiskImage(folder: string, to: string): Promise<void> {
 function makeInstaller(app: string, file: string, folder: string): void {
   const compiler = [process.env['ProgramFiles(x86)'], process.env['ProgramFiles']].map((p) => join(p ?? '', 'Inno Setup 6/ISCC.exe')).find((p) => existsSync(p));
   if (!compiler) return console.log('No installer was made, because Inno Setup 6 is not on this computer. The .zip holds the same app.');
-  execFileSync(compiler, ['/Q', `/DVersion=${own.version}`, `/DApp=${app}`, `/O${folder}`, `/F${basename(file, '.exe')}`, join(here, 'installer.iss')], { stdio: ['ignore', 'inherit', 'inherit'] });
+  execFileSync(compiler, ['/Q', `/DVersion=${own.version}`, `/DApp=${app}`, `/DRuntimeMajor=${RUNTIME.major}`, `/DRuntimeMinor=${RUNTIME.minor}`, `/DRuntimeAddress=${RUNTIME.address}`, `/O${folder}`, `/F${basename(file, '.exe')}`, join(here, 'installer.iss')], { stdio: ['ignore', 'inherit', 'inherit'] });
   console.log(join(folder, file));
 }

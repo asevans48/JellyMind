@@ -30,15 +30,22 @@ const mock = await new MockJellyfin({ media: dvdRip() }).start();
 const MICROPHONE = ['--use-fake-device-for-media-stream'];
 let { app, page, data, problems } = await launch({}, undefined, part === 'screen-reader' ? MICROPHONE : []);
 const all = [...problems];
+const explained = new Set<unknown>();
+/** Says and pictures what the app shows at a failure, once. A step that opens a second app calls it before closing that one, as the first has nothing to do with the failure. */
+const explain = async (e: unknown) => {
+  if (explained.has(e)) return;
+  explained.add(e);
+  console.log(await essentials(app, page));
+  // A window that has closed cannot be pictured, and that must not hide what went wrong.
+  if (shots) await page.screenshot({ path: join(shots, 'failure.png') }).catch(() => console.log('      no picture: the window could not be pictured'));
+};
 const step = async (name: string, f: () => Promise<unknown>) => {
   try {
     await f();
     console.log(`ok    ${name}`);
   } catch (e) {
     console.log(`FAIL  ${name}`);
-    console.log(await essentials(app, page));
-    // A window that has closed cannot be pictured, and that must not hide what went wrong.
-    if (shots) await page.screenshot({ path: join(shots, 'failure.png') }).catch(() => console.log('      no picture: the window could not be pictured'));
+    await explain(e);
     throw e;
   }
 };
@@ -51,17 +58,39 @@ const button = (name: string | RegExp, exact = true) => page.getByRole('button',
 const tab = (name: string) => page.locator('.nav-tabs').getByRole('button', { name }).click();
 const positionText = async () => (await page.locator('.scrub span').first().textContent()) ?? '';
 const secondsShown = async () => (await positionText()).split(':').reduce((s, x) => s * 60 + Number(x), 0);
-const toTheEnd = async () => {
+/** What is under a point of the window, in words. */
+const under = (point: { x: number; y: number }) => page.evaluate(({ x, y }) => {
+  const e = document.elementFromPoint(x, y);
+  return `${e?.tagName.toLowerCase()} ${e?.getAttribute('aria-label') ?? e?.className ?? ''}`.trim();
+}, point);
+/** Clicks the bar as a person does, who sees it before pressing. */
+const clickBar = async (fraction: number) => {
   const bar = await page.getByLabel('Position').boundingBox();
   assert(bar);
+  const point = { x: bar.x + bar.width * fraction, y: bar.y + bar.height / 2 };
+  await page.mouse.move(point.x, point.y - 3);
+  for (let tries = 0; (await under(point)) !== 'input Position'; tries++) {
+    assert(tries < 50, `the mouse is over the bar, but what is there is: ${await under(point)}`);
+    await page.waitForTimeout(100);
+  }
+  await page.evaluate(() => addEventListener('pointerdown', (e) => {
+    const on = e.target as Element;
+    Object.assign(globalThis, { pressed: `${on.tagName.toLowerCase()} ${on.getAttribute('aria-label') ?? on.className}`.trim() });
+  }, { capture: true, once: true }));
+  await page.mouse.click(point.x, point.y);
+};
+const toTheEnd = async () => {
   // Held on to, to see afterwards what became of it.
   await page.evaluate(() => Object.assign(globalThis, { before: document.querySelector('video') }));
-  await page.mouse.click(bar.x + bar.width * 0.992, bar.y + bar.height / 2);
+  await clickBar(0.992);
   // Told apart from an end that does not come. The end itself can be there already.
   await page.waitForFunction(() => {
     const shown = document.querySelector('.scrub span')?.textContent ?? '';
     return !!document.querySelector('.end') || shown.split(':').reduce((t, x) => t * 60 + Number(x), 0) >= 390;
-  }).catch(() => assert.fail('the click on the bar did not move the position'));
+  }).catch(async () => {
+    const pressed = await page.evaluate(() => (globalThis as unknown as { pressed?: string }).pressed);
+    assert.fail(`the click on the bar did not move the position. It landed on: ${pressed ?? 'nothing'}`);
+  });
   // Otherwise ffmpeg goes on for the old one until the browser drops it, which can take as long as the new one needs to start.
   const kept = await page.evaluate(() => (globalThis as unknown as { before?: HTMLVideoElement }).before?.hasAttribute('src'));
   assert.equal(kept, false, 'the player did not let go of the video from before the jump');
@@ -89,6 +118,17 @@ const clearing = async (count: string | RegExp) => {
   await bar.getByText(count).waitFor();
   await bar.getByRole('button', { name: 'Clear', exact: true }).click();
   return bar;
+};
+/** A sentence as the speech model takes it: from the Mac's voice, or a file made before with another system's. */
+const spoken = (text: string): Buffer | undefined => {
+  let file = process.env['JELLYMIND_TEST_SPEECH'];
+  if (!file && process.platform === 'darwin') {
+    file = join(data, 'spoken.wav');
+    execFileSync('say', ['-v', 'Samantha', '-o', file, '--file-format=WAVE', '--data-format=LEI16@16000', text]);
+  }
+  if (!file) return undefined;
+  const wav = readFileSync(file);
+  return wav.subarray(wav.indexOf('data') + 8);
 };
 const state = (task: ReturnType<typeof page.locator>, words: string) => task.getByRole('status').filter({ hasText: words }).waitFor();
 const writes = (route: string) => mock.writes.filter((r) => r.route === route);
@@ -226,9 +266,7 @@ try {
     await button('Audio and subtitles').click();
     await shot('player');
     await page.getByRole('radio', { name: 'English', exact: true }).click();
-    const bar = await page.getByLabel('Position').boundingBox();
-    assert(bar);
-    await page.mouse.click(bar.x + bar.width / 2, bar.y + bar.height / 2);
+    await clickBar(0.5);
     console.log(`      picture after ${await moving(page)} ms`);
     const at = await secondsShown();
     assert(at > 190 && at < 215, `at ${at} s`);
@@ -618,9 +656,79 @@ try {
     await page.locator('.preview').waitFor();
     await shot('preview');
   });
+  await step('the search model and the speech model run', async () => {
+    // Asked directly, because the app gets by without either, and a packaged one must have both.
+    const view = async () => page.evaluate(() => (globalThis as unknown as { jellymind: { index(): Promise<{ ok: { state: string; builtIn: boolean; items: number; learned: number } }> } }).jellymind.index());
+    for (let i = 0; (await view()).ok.state !== 'ready' && i < 60; i++) await page.waitForTimeout(1000);
+    const { items, learned, ...now } = (await view()).ok;
+    assert.deepEqual({ state: now.state, builtIn: now.builtIn, all: items > 0 && learned >= items }, { state: 'ready', builtIn: true, all: true });
+    const said = spoken('play night ferry');
+    // Without a voice to hand, a tone at least has to pass through the model.
+    const sound = said ?? Buffer.from(Int16Array.from({ length: 32_000 }, (_, i) => 10_000 * Math.sin(i / 10)).buffer);
+    const heard = await page.evaluate((base64) => (globalThis as unknown as { jellymind: { hear(pcm: Uint8Array): Promise<{ ok?: string; problem?: string }> } })
+      .jellymind.hear(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))), sound.toString('base64'));
+    const told = `${learned} titles learned; the speech model heard ${JSON.stringify(heard)} in ${said ? 'a spoken sentence' : 'a tone'}`;
+    console.log(`      ${told}`);
+    // The log of a run that went well cannot be read without signing in to GitHub.
+    if (process.env['GITHUB_ACTIONS']) console.log(`::notice title=Models on ${process.platform}-${process.arch}::${told}`);
+    assert.equal(heard.problem, undefined);
+    if (said) assert.match(heard.ok ?? '', /night|ferry/i);
+  });
+  await step('without the index process, titles are found by their words and play, and Settings says what is wrong', async () => {
+    const here = { app, page, problems };
+    ({ app, page, problems } = await launch({}));
+    try {
+      const windows = await app.evaluate(({ utilityProcess }) => {
+        const fork = utilityProcess.fork.bind(utilityProcess);
+        utilityProcess.fork = (_, args, options) => fork('/there-is-no-such-file.js', args, options);
+        // Where the app looks for the C++ runtime on Windows, which the machine of this test has.
+        const root = process.env['SystemRoot'];
+        if (process.platform === 'win32') process.env['SystemRoot'] = 'C:\\there-is-no-such-folder';
+        return root;
+      });
+      await connectReadOnly();
+      const remedy = "Microsoft's Visual C++ runtime, which is not on this computer. Install it from https://aka.ms/vc14/vc_redist.x64.exe";
+      if (process.platform === 'win32') await page.locator('.toast', { hasText: remedy }).waitFor();
+      await button('Settings').click();
+      await page.getByText('The search index is not running. Search only matches words in titles and descriptions.').waitFor({ timeout: 30_000 });
+      assert.equal(await page.locator('.warning', { hasText: remedy }).count(), process.platform === 'win32' ? 1 : 0);
+      await shot('no-index');
+      // ffmpeg gets it from the app, and cannot open a connection without the real one.
+      if (windows) await app.evaluate((_, root) => { process.env['SystemRoot'] = root; }, windows);
+      await page.getByLabel('Search', { exact: true }).fill('low tide');
+      await page.locator('main .grid .card-main', { hasText: 'Low Tide' }).click();
+      await page.locator('.hero').getByRole('button', { name: 'Play', exact: true }).click();
+      await moving(page);
+      await page.keyboard.press('Escape');
+      all.push(...problems);
+    } catch (e) {
+      await explain(e);
+      throw e;
+    } finally {
+      await app.close();
+      ({ app, page, problems } = here);
+    }
+  });
   }
   if (part === 'endings' || part === 'all') {
   if (part === 'endings') await connectReadOnly();
+  await step('the controls wait for a video that is slow to start', async () => {
+    await tab('Movies');
+    await page.locator('.grid .card-main', { hasText: 'Copper Wire' }).click();
+    mock.hold = new Promise((r) => setTimeout(r, 5000));
+    await page.locator('.hero').getByRole('button', { name: 'Play', exact: true }).click();
+    const bar = await page.getByLabel('Position').boundingBox();
+    assert(bar);
+    const middle = { x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 };
+    await mock.hold;
+    mock.hold = undefined;
+    await moving(page);
+    // Without a move of the mouse, which would bring them back. A click there paused the video while they were hidden.
+    assert.equal(await under(middle), 'input Position', 'the controls were gone when the picture came');
+    await page.locator('.player.idle').waitFor({ timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    await page.locator('.player').waitFor({ state: 'detached' });
+  });
   await step('an episode plays to its end and offers the next', async () => {
     await tab('Shows');
     await page.locator('.grid .card-main').first().click();
@@ -867,9 +975,7 @@ try {
     await button('Play now').click();
     await moving(page);
     same(mine[2] ?? '', await playing());
-    const bar = await page.getByLabel('Position').boundingBox();
-    assert(bar);
-    await page.mouse.click(bar.x + bar.width / 2, bar.y + bar.height / 2);
+    await clickBar(0.5);
     await moving(page);
     await leave();
     // Half-way through, it is on now and began earlier.
@@ -1272,7 +1378,7 @@ try {
         await f();
         all.push(...problems);
       } catch (e) {
-        if (shots) await page.screenshot({ path: join(shots, 'failure-elsewhere.png') });
+        await explain(e);
         throw e;
       } finally {
         await app.close();
@@ -1484,7 +1590,7 @@ try {
           await page.getByText(`The index is on the JellyMind server at 127.0.0.1:${SERVER_PORT}`).waitFor();
           all.push(...problems);
         } catch (e) {
-          if (shots) await page.screenshot({ path: join(shots, 'failure-elsewhere.png') });
+          await explain(e);
           throw e;
         } finally {
           await app.close();

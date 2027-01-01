@@ -67,6 +67,7 @@ async function player(app: ElectronApplication, page: Page) {
     const round = (n: number) => Math.round(n * 10) / 10;
     return {
       position: document.querySelector('.scrub span')?.textContent,
+      controls: document.querySelector('.player.idle') ? 'hidden' : 'shown',
       alert: document.querySelector('.player [role=alert]')?.textContent,
       video: v && {
         run: v.src.replace(/^.*\?/, ''), time: round(v.currentTime), loaded: v.buffered.length ? round(v.buffered.end(v.buffered.length - 1)) : 0,

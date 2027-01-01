@@ -237,6 +237,11 @@ large videos will be slow.
   Open Anyway.
 - Windows shows "Windows protected your PC". Choose More info, then Run anyway.
 
+**On Windows** search by meaning, recommendations and speech need Microsoft's Visual C++ runtime, version 14.44 or later. Most computers have it,
+because other programs brought it. Where it is missing, the installer says so and lets you go on or stop, and the app says so when it starts and in
+Settings. Nothing is downloaded for you: get it from Microsoft, at <https://aka.ms/vc14/vc_redist.x64.exe>, and start JellyMind again. Until then it
+plays your videos and finds them by the words in their titles and descriptions.
+
 **On Linux** the app uses the ffmpeg of the machine, with its x264 encoder. Without it most videos do not play, and the app says so.
 Install it with your package manager, for example `sudo apt install ffmpeg`. If the app does not start and names `chrome-sandbox`, as on
 Ubuntu 24.04 and later, give that file the rights it needs:

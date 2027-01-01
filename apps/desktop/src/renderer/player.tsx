@@ -86,6 +86,8 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
   const [paused, setPaused] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const [failed, setFailed] = useState(false);
+  /** The last run that has shown a picture. */
+  const [begun, setBegun] = useState(0);
   const [ended, setEnded] = useState(false);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
@@ -201,7 +203,7 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
   useEffect(() => {
     wake();
     return () => clearTimeout(idleTimer.current);
-  }, [wake]);
+  }, [wake, begun]);
 
   const louder = useCallback((by: number) => {
     const to = Math.round(Math.max(0, Math.min(1, volume + by)) * 100) / 100;
@@ -312,7 +314,7 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
 
   if (ended) return <EndScreen p={p} nextId={nextId} playNext={playNext} close={close} />;
   return (
-    <Frame ref={box} className={idle && !paused && !menu ? 'idle' : ''} onMouseMove={wake} onFocus={wake}>
+    <Frame ref={box} className={idle && begun === run.n && !paused && !menu ? 'idle' : ''} onMouseMove={wake} onFocus={wake}>
       <video
         key={run.n} ref={video} src={src} autoPlay onClick={toggle} onDoubleClick={full}
         onLoadedMetadata={(e) => {
@@ -320,7 +322,12 @@ function Screen({ p, request, close, hears, more }: { p: Playback; request: Play
           e.currentTarget.muted = muted;
           if (run.direct && run.from) e.currentTarget.currentTime = run.from;
         }}
-        onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onWaiting={() => setWaiting(true)} onPlaying={() => setWaiting(false)}
+        onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onWaiting={() => setWaiting(true)} onPlaying={() => {
+          setWaiting(false);
+          // The controls stay until there is something to see, and then as long as after any move. Otherwise those of a
+          // video that takes long to start are gone when it does, and a click where they were pauses it.
+          setBegun(run.n);
+        }}
         onCanPlay={() => setWaiting(false)} onSeeked={() => setWaiting(false)}
         onEnded={() => {
           position.current = p.duration;

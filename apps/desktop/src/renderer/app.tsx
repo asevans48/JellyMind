@@ -79,16 +79,26 @@ function Main({ status }: { status: Extract<Status, { phase: 'ready' }> }) {
   }, [toast]);
   useEffect(() => {
     void refresh();
-    void api.index().then((i) => setHears(i.hears), () => {});
+    void api.index().then((i) => {
+      setHears(i.hears);
+      tellRemedy(i.remedy);
+    }, () => {});
     const learn = () => void api.home().then((home) => home && setParts(home), () => {});
     // Recommended rows appear as soon as movies and shows have been learned.
     let usable = false;
+    // Once: it starts several times before it gives up. Settings goes on saying it.
+    let told = false;
+    const tellRemedy = (remedy?: string) => {
+      if (remedy && !told) toast(remedy);
+      told ||= !!remedy;
+    };
     const off = [
       api.onLibraryChanged(() => void refresh()), api.onHomeChanged(learn),
       api.onIndex((i) => {
         if (i.usable && !usable) learn();
         usable = i.usable;
         setHears(i.hears);
+        tellRemedy(i.remedy);
       }),
     ];
     return () => off.forEach((f) => f());

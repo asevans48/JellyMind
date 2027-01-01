@@ -96,6 +96,7 @@ export const PARTS: readonly Row<readonly Part[]>[] = [
   ['apps/desktop/src/main/ffmpeg.ts', PLAYS, 'finds what converts the videos that are played'],
   ['apps/desktop/src/main/remote-core.ts', ['remote'], 'only used with a JellyMind server'],
   ['apps/desktop/src/main/main.ts', ALL, 'starts the app and answers every call'],
+  ['apps/desktop/src/main/runtime.ts', ['read-only'], 'says why the index does not start on Windows'],
   ['apps/desktop/src/main/core-host.ts', ALL, 'starts the index, the search model and the speech model'],
   ['apps/desktop/src/main/store-file.ts', ALL, 'every file the app keeps'],
   ['apps/desktop/src/worker/', ALL, 'the process with the index and the models'],

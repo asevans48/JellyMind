@@ -633,6 +633,7 @@ function IndexPanel() {
     <section className="panel">
       <h2>Search</h2>
       <p>{indexLine(index)}</p>
+      {index.remedy && <p className="warning">{index.remedy}.</p>}
       {index.sorted && index.sorted.done < index.sorted.total && index.state !== 'failed' && <p className="meta">Matching titles to more genres: {index.sorted.done.toLocaleString()} of {index.sorted.total.toLocaleString()}. This runs once, and waits while you search.</p>}
       {index.server && <p className="meta">The index is on the JellyMind server at {index.server}, which every device can share. It also keeps your ratings, lists, channels and Watch later queue, so they are the same on all your devices.</p>}
       {index.server && index.queue && <p className="meta">Its AI server takes {queueLine(index.queue)}</p>}

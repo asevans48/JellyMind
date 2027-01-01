@@ -1661,13 +1661,25 @@ Still to do before a public release:
 - **Intel Macs, Windows and Linux: packaged on GitHub since 2026-12-31**, by `.github/workflows/release.yml`,
   on a tag such as `v0.1.0` or a push to a branch named `release/…`. Each system packages itself, starts the
   packaged app against the mock, plays videos to their end and searches, and only then keeps its files. A tag
-  also puts them in a draft release, which a person publishes. Nothing is signed. The third run passed on all
-  four; nobody has opened one of these files on a real computer.
+  also puts them in a draft release, which a person publishes. Nothing is signed. The runs pass on all four
+  (last on 2027-01-01); nobody has opened one of these files on a real computer.
   - *Windows:* a .zip and an installer (Inno Setup, for one person, no administrator), which the run
     installs, starts and removes. Its ffmpeg is built in MSYS2 from the same source and with the same
-    limits as the Mac's. Before a Windows release: `DirectML.dll` and `dxcompiler.dll`, which come with
-    ONNX Runtime, ship without their licence texts. Windows N editions lack the encoder, and a video that
-    needs its picture converted fails there with the general message.
+    limits as the Mac's. `DirectML.dll` and `dxcompiler.dll`, which come with ONNX Runtime for graphics
+    cards, are left out: nothing uses them, and the run fails if they come back. Windows N editions lack
+    the encoder, and a video that needs its picture converted fails there with the general message.
+  - *Windows and Microsoft's Visual C++ runtime:* ONNX Runtime needs it, version 14.44 or later (a unit test
+    reads the version and the five file names from ONNX Runtime's own files). It is not shipped. The
+    installer reads the version from the registry and, where it is missing or older, says so with
+    Microsoft's address and asks whether to go on; installed silently it asks nothing. The app says the
+    same once at start and in Settings, when the index did not start and the files or the version are not
+    there. Neither downloads or runs anything. Without it the app plays and finds titles by the words in
+    their titles and descriptions; search by meaning, recommendations and speech are missing. Shipping
+    Microsoft's files inside the app would spare people the step, and is the owner's decision, because it
+    means accepting Microsoft's terms for passing them on. Not seen: a real PC without the runtime (that the
+    index stops there is expected, not observed), the installer's question on screen, a really old runtime.
+    Seen on GitHub's Windows, which has 14.52: the installer finds it, and reports it missing when told to
+    look under a key that does not exist; the app shows its message when told to look in an empty folder.
   - *Linux:* a .tar.gz, without an ffmpeg. No encoder for H.264 is at once LGPL, free of outside libraries
     and independent of the hardware, so the app uses the machine's, and says what to install when there is
     none. Without a keyring the sign-in is not kept, and the form says so. Started with its sandbox in the run.
@@ -1676,12 +1688,22 @@ Still to do before a public release:
   - *Not checked on any of the three:* the microphone, a real Linux keyring, how the window looks, and the
     README's words about SmartScreen and Gatekeeper.
   - *What the runs found.* Making the disk image can fail with "Resource busy" on a busy Mac, and is now tried
-    again. An episode once did not reach its end within 25 seconds on the Intel machine; that was not
-    reproduced, and looking for it found a fault for everyone: each jump in a converted video left the old
-    conversion running until the browser tidied up, up to three at a time. The player now lets go of the old
-    one at once, and a failed test says where the player stood and what ffmpeg last said. Also fixed: the
-    font licences would have been missing on Windows, ONNX Runtime's licence text was not shipped, and the
-    app claimed macOS 13 on Apple's processors where its runtime needs 14.
+    again. An episode twice did not reach its end on the Intel machine, the slowest of the four. Looking
+    for it found two faults for everyone. Each jump in a converted video left the old conversion running
+    until the browser tidied up, up to three at a time; the player now lets go of the old one at once. And
+    the player's controls hid three seconds after it opened, even when no picture had come yet, so a click
+    where the position bar had been paused the video instead; they now stay until the first picture. A
+    test holds the video back for five seconds to keep that so, and a failed test says where the player
+    stood, whether its controls were shown, what a click landed on and what ffmpeg last said. Also fixed:
+    the font licences would have been missing on Windows, ONNX Runtime's licence text was not shipped, and
+    the app claimed macOS 13 on Apple's processors where its runtime needs 14.
+  - *Licence texts of ONNX Runtime:* its MIT licence and Microsoft's notices for the software inside it, as
+    published at the tag of each version (1.31.1, and 1.23.2 for Intel Macs; the two differ). Each package
+    carries the notices of its version, `licences/sources.txt` has the addresses and checksums, and
+    packaging stops when a new version has none.
+  - *The models in the packaged app:* each run now requires the search model to have covered every title and
+    the speech model to answer. Windows and both Macs let a voice of the system say "play night ferry",
+    and the model heard it; Linux has no voice and hears a tone.
 - Listening to the app with VoiceOver. The review itself was done on 2026-12-30, as far as the tree
   Chromium builds and the keyboard show:
   - No control was without a name before it. What was wrong was focus that fell to nothing after most

@@ -30,9 +30,16 @@ export const outputs = (name: string, version: string, target: string): { archiv
 /** Compiled files cannot be run from inside the archive that holds the code, so they are kept beside it. */
 export const UNPACKED = '**/*.{node,dylib,dll,so,so.*}';
 
+/**
+ * What ONNX Runtime uses to run models on a graphics card under Windows. JellyMind runs them on the processor. The library
+ * only opens these when a graphics card is asked for, and they come under licences of their own.
+ */
+const FOR_GRAPHICS_CARDS = /[\\/]napi-v\d+[\\/]win32[\\/]\w+[\\/](?:DirectML|dxcompiler|dxil)\.dll$/i;
+
 /** Whether a file of a compiled package belongs in the app for this system. `file` is its path in the package. */
 export function wanted(file: string, target: string, files: (folder: string) => string[]): boolean {
   if (/(^|[\\/])node_modules([\\/]|$)/.test(file)) return false;
+  if (FOR_GRAPHICS_CARDS.test(file)) return false;
   // onnxruntime carries the files of every system.
   const [, system, arch] = /[\\/]napi-v\d+[\\/]([^\\/]+)(?:[\\/]([^\\/]+))?/.exec(file) ?? [];
   if (system && target !== [system, arch ?? target.split('-')[1]].join('-')) return false;
@@ -47,3 +54,18 @@ export const INTEL_ONNXRUNTIME = [
   { name: 'onnxruntime-common', version: '1.23.2', sha512: '5LFsC9Dukzp2WV6kNHYLNzp8sT6V02IubLCbzw2Xd6X5GOlr65gAX6xiJwyi2URJol/s71gaQLC5F2C25AAR2w==' },
 ];
 export const INTEL_ONNXRUNTIME_FOLDER = `onnxruntime-${INTEL_ONNXRUNTIME[0]?.version}-darwin-x64`;
+
+/** The notices of other people's code inside ONNX Runtime, as Microsoft published them with that version. */
+export const noticesOf = (version: string): string => `onnxruntime-${version}-ThirdPartyNotices.txt`;
+
+/**
+ * Microsoft's Visual C++ runtime, which ONNX Runtime needs on Windows. It is not shipped. The version is that of the compiler
+ * that made ONNX Runtime: an older runtime may not do. Microsoft names these places in the registry for finding out which
+ * one is installed: https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
+ */
+export const RUNTIME = {
+  major: 14, minor: 44,
+  files: ['MSVCP140.dll', 'MSVCP140_1.dll', 'MSVCP140_ATOMIC_WAIT.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'],
+  keys: ['SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\X64', 'SOFTWARE\\Wow6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\X64'],
+  address: 'https://aka.ms/vc14/vc_redist.x64.exe',
+};

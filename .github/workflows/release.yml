@@ -111,7 +111,12 @@ jobs:
           .github/noted.sh 'Start it' bash -c 'JELLYMIND_DATA_DIR=$(mktemp -d) timeout 20 xvfb-run -a "$JELLYMIND_TEST_APP"; code=$?; echo "ended with $code; 124 means it was still running"; test $code = 124'
       - name: Sign in, and play videos to their end
         run: .github/noted.sh 'Test of playing' ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node apps/desktop/test/e2e.ts endings pictures/endings
-      # Needs DuckDB, its extension, ONNX Runtime and the search model, which all are compiled for each system.
+      # DirectML.dll and dxcompiler.dll of ONNX Runtime are left out of the Windows app. The next test then has to run both
+      # models without them, the speech model on a sentence that a voice of Windows says.
+      - name: Look at the compiled files, and say a sentence
+        if: runner.os == 'Windows'
+        run: .github/noted.sh 'Compiled files' powershell -NoProfile -ExecutionPolicy Bypass -File .github/compiled-files.ps1
+      # Needs DuckDB, its extension, ONNX Runtime and both models. The compiled ones differ on each system.
       - name: Search and look around
         if: ${{ !cancelled() && env.JELLYMIND_TEST_APP != '' }}
         run: .github/noted.sh 'Test of searching' ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} node apps/desktop/test/e2e.ts read-only pictures/read-only
@@ -122,10 +127,11 @@ jobs:
 
       # Also after a failed test, to learn in the same run whether it works. The files are only kept when all went well.
       - name: Package it
+        id: packaged
         if: ${{ !cancelled() && env.JELLYMIND_TEST_APP != '' }}
         run: .github/noted.sh 'Package it' node apps/desktop/package.ts
       - name: Try the installer
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.packaged.outcome == 'success' }}
         run: .github/noted.sh 'Try the installer' powershell -NoProfile -ExecutionPolicy Bypass -File .github/try-installer.ps1
       - uses: actions/upload-artifact@v7
         with: { name: 'JellyMind-${{ matrix.target }}', path: out/JellyMind-*, if-no-files-found: error, retention-days: 14, compression-level: 0 }

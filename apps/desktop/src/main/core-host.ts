@@ -1,6 +1,7 @@
 import { utilityProcess, type UtilityProcess } from 'electron';
 import type { IndexItem, IndexStatus } from '@jellymind/core';
 import type { IndexView } from '../api.ts';
+import { missingRuntime } from './runtime.ts';
 import type { CoreCalls, OpenOptions, Reply } from '../worker/protocol.ts';
 
 /** The index, wherever it is. */
@@ -44,6 +45,7 @@ export class CoreHost implements Index {
   #status: IndexStatus | undefined;
   #phase: Phase = 'starting';
   #falls = 0;
+  #remedy: string | undefined;
   #closed = false;
   #syncing: Promise<void> | undefined;
   #again = false;
@@ -77,6 +79,8 @@ export class CoreHost implements Index {
       this.#waiting.clear();
       this.#child = undefined;
       if (this.#closed) return;
+      // Asked only now, because nearly everywhere nothing is missing.
+      if (!this.#status) this.#remedy = missingRuntime();
       this.#status = undefined;
       this.#set('failed');
       if (++this.#falls <= 3) setTimeout(() => !this.#closed && this.#start(), 2000 * this.#falls);
@@ -108,7 +112,7 @@ export class CoreHost implements Index {
   }
 
   view(): IndexView {
-    return viewOf(this.#phase, this.#status);
+    return { ...viewOf(this.#phase, this.#status), ...(this.#phase === 'failed' && this.#remedy ? { remedy: this.#remedy } : {}) };
   }
 
   /** Brings the index in line with the server. A call during a sync runs one more after it. */

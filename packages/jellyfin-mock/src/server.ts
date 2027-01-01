@@ -153,6 +153,8 @@ export class MockJellyfin {
   readonly #png: boolean;
   /** Can be turned off, as an administrator may. */
   quickConnect = true;
+  /** Media files are only sent once this is done, as from a server whose disk has to wake up. Can be changed. */
+  hold: Promise<unknown> | undefined;
   #server: Server | undefined;
   url = '';
 
@@ -179,7 +181,8 @@ export class MockJellyfin {
 
   async start(port = 0): Promise<this> {
     this.#server = createServer((req, res) => {
-      void this.#respond(req).then(({ status, body, raw }) => {
+      void this.#respond(req).then(async ({ status, body, raw }) => {
+        if (raw?.file && this.hold) await this.hold;
         if (raw?.file) return sendFile(raw.file, raw.type, req.headers.range, res);
         if (raw) return void res.writeHead(status, { 'Content-Type': raw.type }).end(raw.data);
         res.writeHead(status, body === undefined ? {} : { 'Content-Type': 'application/json' });

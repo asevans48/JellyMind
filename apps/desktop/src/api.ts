@@ -72,6 +72,8 @@ export interface IndexView {
   server?: string;
   /** Why that server cannot be used. */
   problem?: string;
+  /** What to do about an index that does not start on this computer, when that is known. */
+  remedy?: string;
 }
 
 /** The AI server chosen in Settings, or named by the settings files. */
