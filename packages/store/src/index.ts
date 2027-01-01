@@ -37,6 +37,8 @@ export interface Filter {
   notGenres?: string[] | undefined;
   /** Part of a name is enough. */
   people?: string[] | undefined;
+  /** Nobody of these, by their whole name. */
+  notPeople?: string[] | undefined;
   yearFrom?: number | undefined;
   yearTo?: number | undefined;
   /** Seconds. */

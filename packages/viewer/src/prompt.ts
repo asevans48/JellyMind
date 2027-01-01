@@ -62,9 +62,10 @@ async function carryOut(mind: Mind, library: LibraryService, plan: QueryPlan, su
   const start = !acts ? undefined : target ? { card: target, certain: (found.reference?.score ?? 0) >= CERTAIN } : list ? { list: list.id, title: list.title } : undefined;
   const alike = matches(found.titles);
   // Nothing is shown as left out that was not.
-  const { genres = false, meaning = false } = found.leftOut ?? {};
-  const unmet = [...(genres ? [] : plan.filters.notGenres), ...(meaning ? [] : plan.avoid)];
-  const kept = { ...plan, avoid: meaning ? plan.avoid : [], filters: { ...plan.filters, notGenres: genres ? plan.filters.notGenres : [] } };
+  const { genres = false, people = false, meaning = false } = found.leftOut ?? {};
+  const { notGenres, notPeople } = plan.filters;
+  const unmet = [...(genres ? [] : notGenres), ...(people ? [] : notPeople), ...(meaning ? [] : plan.avoid)];
+  const kept = { ...plan, avoid: meaning ? plan.avoid : [], filters: { ...plan.filters, notGenres: genres ? notGenres : [], notPeople: people ? notPeople : [] } };
   return {
     // What is about to start comes first.
     titles: acts && target ? [{ card: target }] : alike,
@@ -93,9 +94,9 @@ export async function think(mind: Mind, library: LibraryService, text: string, b
 }
 
 /** Titles for a description or a name, without the language model. Of what depends on the viewer only the genres count, of `titles` when they are given. */
-export async function titlesFor(mind: Mind, text: string, titles: readonly Card[] = []): Promise<{ hits: Hit[]; genres: string[] }> {
+export async function titlesFor(mind: Mind, text: string, titles: readonly Card[] = []): Promise<{ hits: Hit[]; genres: string[]; spared: boolean }> {
   const { plan } = await mind.read(text, []);
-  const { titles: found, reference } = await mind.find(plan, byHand(titles, plan.filters));
+  const { titles: found, reference, leftOut } = await mind.find(plan, byHand(titles, plan.filters));
   const rest = reference && plan.intent !== 'similar_to' ? [] : found;
-  return { hits: [...(reference ? [{ id: reference.id, score: rest[0]?.score ?? 1 }] : []), ...rest.map(({ id, score }) => ({ id, score }))], genres: plan.filters.genres };
+  return { hits: [...(reference ? [{ id: reference.id, score: rest[0]?.score ?? 1 }] : []), ...rest.map(({ id, score }) => ({ id, score }))], genres: plan.filters.genres, spared: leftOut?.meaning ?? false };
 }

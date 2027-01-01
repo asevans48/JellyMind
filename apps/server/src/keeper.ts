@@ -101,8 +101,11 @@ export class Keeper {
   async save(viewer: Viewer, channel: SentChannel, shared: boolean | undefined): Promise<ServerChannel | undefined> {
     const was = channel.id === undefined ? undefined : await this.#changing(viewer, channel.id);
     const id = channel.id ?? newId();
+    // An older app does not know of it, and would take it away by renaming the channel.
+    const { notGenres } = (was?.value as Kept | undefined) ?? {};
+    const sent: SentChannel = notGenres && !channel.notGenres ? { ...channel, notGenres } : channel;
     if ((!was || (was.deleted && was.viewer === viewer.userId)) && (await this.#own(viewer, [])) >= MOST.channels) throw full([MOST.channels, 'channels']);
-    const row = { id, viewer: was?.viewer ?? viewer.userId, shared: shared ?? was?.shared ?? false, deleted: false, value: { ...(was?.shared ? withUnseen(viewer, channel, was.value as Kept) : channel), id } };
+    const row = { id, viewer: was?.viewer ?? viewer.userId, shared: shared ?? was?.shared ?? false, deleted: false, value: { ...(was?.shared ? withUnseen(viewer, sent, was.value as Kept) : sent), id } };
     if (!(await this.#store.putChannel(this.#source, row))) throw new Refused(404, GONE);
     return this.#shown(viewer, row);
   }

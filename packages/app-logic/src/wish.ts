@@ -1,11 +1,16 @@
 import type { ChannelRules } from './channels.ts';
 import { GENRE_WORDS, KNOWN_GENRES } from './genres.ts';
 import { RUNTIMES } from './library.ts';
+import { readWithout, type Without } from './without.ts';
 
 /** What was said about the titles of a channel, as rules. */
 export interface Wish {
   rules: ChannelRules;
   unwatched?: true;
+  /** Genres that should not be on it. */
+  notGenres?: string[];
+  /** Moods and themes that should not, for which a channel has no rule. */
+  avoid?: string[];
   /** What no rule covers, as it was said. */
   left: string;
   /** Where a rule is not quite what was said. */
@@ -25,8 +30,27 @@ const FILLER = new Set(
 const quote = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const flat = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').replace(/[-"“”:;.!?]/g, ' ').replace(/\s+/g, ' ').trim();
 
-/** Reads genres, decades, kinds, lengths and "unwatched" from plain words. `genres` are those of the library. */
+/** Genres, moods and the like that a channel is asked to do without. Undefined when there are none. `names` knows a title, which may stand before them. */
+export const wishWithout = (text: string, genres: readonly string[] = KNOWN_GENRES, names: (before: string) => boolean = () => false): Without | undefined =>
+  // The library's own spelling last, since that one counts.
+  readWithout(text, [...KNOWN_GENRES.filter((g) => !genres.includes(g)), ...genres], new Map(), (before) => !wanted(before, genres).left || names(before));
+
+/** Reads genres, decades, kinds, lengths, "unwatched" and "no …" from plain words. `genres` are those of the library. */
 export function readWish(text: string, genres: readonly string[] = KNOWN_GENRES): Wish {
+  // First, so that what is not wanted is not taken for a wish.
+  const less = wishWithout(text, genres);
+  if (!less) return wanted(text, genres);
+  const wish = wanted(less.rest, genres);
+  const { rules } = wish;
+  // What is asked for as well stays: "horror, but not too scary".
+  const notGenres = less.notGenres.filter((g) => !rules.genres?.includes(g));
+  return {
+    ...wish, ...(notGenres.length ? { notGenres } : {}), ...(less.avoid.length ? { avoid: less.avoid } : {}),
+    rules: { ...rules, ...(less.type ? { type: less.type } : {}), ...(less.short && !rules.runtimes ? { runtimes: RUNTIMES.filter((r) => r <= 120) } : {}) },
+  };
+}
+
+function wanted(text: string, genres: readonly string[]): Wish {
   const wish: Wish = { rules: {}, left: '', notes: [] };
   const { rules, notes } = wish;
   let rest = ` ${flat(text).replace(/,/g, ' , ').replace(/\s+/g, ' ')} `;
@@ -47,6 +71,9 @@ export function readWish(text: string, genres: readonly string[] = KNOWN_GENRES)
     rules.runtimes = fit.filter(Number.isFinite);
   });
 
+  const YEARS = `(?:(?:19|20)?\\d0s|(?:19|20)\\d\\d|${DECADES.join('|')})`;
+  // "Nothing from the 80s" would otherwise ask for them.
+  if (take(`(?:(?:,|but|and) )*(?:no|not|nothing|without|except|excluding) (?:(?:from|in|of|the|movies|films|shows) )*${YEARS}(?: (?:or|and|,) (?:the )?${YEARS})*`)) notes.push('A channel cannot leave out years, so that part was not used');
   const decades = new Set<number>();
   const of = (d: string) => (d.length === 4 ? Number(d) : Number(d) >= 30 ? 1900 + Number(d) : 2000 + Number(d));
   const before = '(?:(?:and|or|,) )*(?:from |in |of |made in )?(?:the )?';

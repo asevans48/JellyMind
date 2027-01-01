@@ -1,5 +1,5 @@
 import { Refusal, type ChannelPlan, type ChannelStep, type Entry } from '@jellymind/agents';
-import { channelTitles, hasRules, KNOWN_GENRES, newSeed, readWish, type Card, type ChannelDraft, type ChannelRules } from '@jellymind/app-logic';
+import { asSaid, channelTitles, hasRules, KNOWN_GENRES, moodOf, newSeed, readWish, wishWithout, type Card, type ChannelDraft, type ChannelRules } from '@jellymind/app-logic';
 import type { ChannelService } from '@jellymind/viewer';
 
 /** Near enough for a name with a slip in it: of any stretch, and of one name by itself, as for "play …". */
@@ -61,9 +61,13 @@ export async function workOut(step: ChannelStep, loose: boolean, { titles, chann
   let unwatched = step.unwatched ?? false;
   let seeds: Card[] = [];
   let rules: ChannelRules = {};
+  const same = (g: string) => has.find((x) => x.toLowerCase() === g.toLowerCase()) ?? KNOWN_GENRES.find((x) => x.toLowerCase() === g.toLowerCase());
+  let notGenres = (step.notGenres ?? []).flatMap((g) => same(g) ?? []);
+  const nowhere = (step.notGenres ?? []).filter((g) => !same(g));
+  if (nowhere.length) notes.push(`Your library has no genre ${list(nowhere)} to leave out`);
+  let avoid = step.avoid ?? [];
   if (step.rules) {
     const { genres = [], ...rest } = step.rules;
-    const same = (g: string) => has.find((x) => x.toLowerCase() === g.toLowerCase()) ?? KNOWN_GENRES.find((x) => x.toLowerCase() === g.toLowerCase());
     const known = genres.flatMap((g) => same(g) ?? []);
     const strange = genres.filter((g) => !same(g));
     if (strange.length) notes.push(`Your library has no genre ${list(strange)}`);
@@ -74,15 +78,47 @@ export async function workOut(step: ChannelStep, loose: boolean, { titles, chann
   if (step.titles?.length) {
     const found = step.titles.map((name) => ({ name, card: find(name, EXACT) ?? find(name, 0.9) }));
     seeds = [...new Map(found.flatMap(({ card }) => (card ? [[card.id, card] as const] : []))).values()];
+    // Only a language model names titles this way, and it may not know their genres.
+    const fit = seeds.filter((c) => !c.genres.some((g) => notGenres.includes(g)));
+    if (fit.length) seeds = fit;
     const missing = found.filter((f) => !f.card).map((f) => f.name);
     if (missing.length && !seeds.length && !hasRules(rules) && !step.find) throw new Refusal(`Not in your library: ${list(missing.slice(0, 5))}`);
     if (missing.length) notes.push(`Not in your library, so left out: ${list(missing)}`);
     for (const { name, card } of found) if (card && !find(name, EXACT)) notes.push(`Took “${name}” to mean ${card.title}`);
   }
+  /** A genre stays off for good, whatever joins the channel later. The moods that have one become that, unless the channel is about it. */
+  const settle = () => {
+    const about = new Set([...(rules.genres ?? []), ...seeds.flatMap((c) => c.genres)]);
+    avoid = avoid.filter((w) => {
+      const genre = moodOf(w)?.genre;
+      if (!genre || about.has(genre)) return true;
+      if (!notGenres.includes(genre)) notes.push(`Channels leave out genres, so “${w}” became ${genre}`);
+      notGenres.push(genre);
+      return false;
+    });
+    notGenres = [...new Set(notGenres)].filter((g) => !rules.genres?.includes(g));
+  };
+  /** For the moods that are left, titles can only be chosen when the channel is made. */
+  let steered = false;
+  const sparing = async (text: string, among: readonly Card[]) => {
+    const found = avoid.length ? await channels.seedsSparing(text, avoid, among) : undefined;
+    steered = !!found?.length;
+    return found ?? [];
+  };
   const words = step.like ?? step.find;
   if (words && !seeds.length) {
-    const { cards, missing, guessed } = namedIn(words, find, step.like !== undefined);
+    const whole = namedIn(words, find, step.like !== undefined);
+    // "Night Ferry, no animation". A title that has such words in its name is found as it is.
+    const spare = (text: string) => wishWithout(text, has, (before) => namedIn(before, find, false).missing.length === 0);
+    const less = !whole.missing.length && whole.cards.some((c) => spare(c.title)) ? undefined : spare(words);
+    const wanted = less ? asSaid(less.rest, words) : words;
+    const part = less ? namedIn(wanted, find, step.like !== undefined) : whole;
+    const { cards, missing, guessed } = part.cards.length ? part : whole;
     seeds = cards;
+    if (less && (part.cards.length || !whole.cards.length)) {
+      notGenres.push(...less.notGenres);
+      avoid = [...avoid, ...less.avoid];
+    }
     notes.push(...guessed);
     if (cards.length && missing.length) notes.push(`Not in your library, so left out: ${list(missing)}`);
     if (!cards.length) {
@@ -90,33 +126,43 @@ export async function workOut(step: ChannelStep, loose: boolean, { titles, chann
       const genres = [...new Set([...(rules.genres ?? []), ...(wish.rules.genres ?? [])])];
       rules = { ...rules, ...wish.rules, ...(genres.length ? { genres } : {}) };
       unwatched ||= wish.unwatched ?? false;
+      settle();
       if (wish.left) {
         if (step.like !== undefined) throw new Refusal(`Nothing in your library is called “${words}”. Use the name of a title you have, or say what kind, such as “make a 90s comedy channel”`);
         if (!loose) throw new Refusal(`Nothing in your library is called “${words}”`);
-        const among = channelTitles(titles, { rules, unwatched });
-        seeds = await channels.seedsFor(wish.left, among);
+        const among = channelTitles(titles, { rules, unwatched, notGenres });
+        seeds = await sparing(wish.left, among);
+        if (!seeds.length) seeds = await channels.seedsFor(wish.left, among);
         if (!seeds.length) throw new Refusal(`Nothing in your library fits “${words}”. Name a few titles you have, or a kind, such as “make a 90s comedy channel”`);
         notes.push(hasRules(rules) ? `The channel starts from the titles of that kind that fit “${wish.left}” best, and fills itself with others like them`
           : `Nothing is called “${words}”, so the channel starts from what fits those words best`);
-        title ??= capital(words).slice(0, 100);
+        title ??= capital(wanted).slice(0, 100);
         rules = {};
       } else {
         notes.push(...wish.notes);
-        title ??= capital(words).slice(0, 100);
+        if (wanted) title ??= capital(wanted).slice(0, 100);
+        if (avoid.length && !loose) throw new Refusal(`A channel can leave out genres, but not ${list(avoid)}`);
+        seeds = wanted ? await sparing(wanted, channelTitles(titles, { rules, unwatched, notGenres })) : [];
+        if (seeds.length) rules = {};
       }
     }
+  }
+  settle();
+  if (avoid.length) {
+    notes.push(steered ? `The titles it starts from were chosen to be none that are ${list(avoid)}. What joins later goes by genre and by how like those it is, so take off what does not suit`
+      : `A channel can leave out genres, but not ${list(avoid)}, so that part was not used. Take off what does not suit`);
   }
   if (seeds.length && hasRules(rules)) {
     notes.push('A channel starts from titles or follows rules, not both, so this one starts from the titles');
     rules = {};
   }
-  if (!seeds.length && !hasRules(rules) && !unwatched) throw new Refusal(`Say what ${title ? `“${title}”` : 'the channel'} should play: a few titles you have, or a kind, such as “90s comedies”`);
+  if (!seeds.length && !hasRules(rules) && !unwatched && !notGenres.length) throw new Refusal(`Say what ${title ? `“${title}”` : 'the channel'} should play: a few titles you have, or a kind, such as “90s comedies”`);
   const alike = seeds.length > 0 && step.alike !== false;
-  title = (title || (seeds.length ? nameOf(seeds, alike) : (rules.genres?.join(rules.anyGenre ? ' or ' : ' ') || 'New channel'))).slice(0, 100);
+  title = (title || (seeds.length ? nameOf(seeds, alike) : (rules.genres?.join(rules.anyGenre ? ' or ' : ' ') || (notGenres.length ? `No ${notGenres.join(' or ')}` : 'New channel')))).slice(0, 100);
   const taken = channels.names().find((n) => n.toLowerCase() === title.toLowerCase());
   if (taken) throw new Refusal(`There already is a channel called “${taken}”. Ask again with “called” and another name`);
   const plan: Omit<ChannelPlan, 'id' | 'total' | 'first'> = {
-    title, seeds: seeds.map(entry), alike, ...(seeds.length ? {} : { rules }), ...(unwatched ? { unwatched } : {}),
+    title, seeds: seeds.map(entry), alike, ...(seeds.length ? {} : { rules }), ...(unwatched ? { unwatched } : {}), ...(notGenres.length ? { notGenres } : {}),
   };
   const on = await channels.preview(draftOf(plan));
   if (!on.length) throw new Refusal(`Nothing in your library fits “${title}”`);
@@ -124,7 +170,7 @@ export async function workOut(step: ChannelStep, loose: boolean, { titles, chann
 }
 
 /** As the editor would save it. */
-export function draftOf({ title, seeds, alike, rules, unwatched, without }: Pick<ChannelPlan, 'title' | 'seeds' | 'alike' | 'rules' | 'unwatched' | 'without'>): ChannelDraft {
-  const common = { title, seed: newSeed(), ...(unwatched ? { unwatched } : {}), ...(without?.length ? { without: without.map((e) => e.id) } : {}) };
+export function draftOf({ title, seeds, alike, rules, unwatched, without, notGenres }: Pick<ChannelPlan, 'title' | 'seeds' | 'alike' | 'rules' | 'unwatched' | 'without' | 'notGenres'>): ChannelDraft {
+  const common = { title, seed: newSeed(), ...(unwatched ? { unwatched } : {}), ...(without?.length ? { without: without.map((e) => e.id) } : {}), ...(notGenres?.length ? { notGenres } : {}) };
   return seeds.length ? { ...common, items: seeds.map((s) => s.id), alike } : { ...common, rules: rules ?? {} };
 }

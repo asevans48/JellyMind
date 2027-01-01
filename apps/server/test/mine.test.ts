@@ -139,6 +139,20 @@ describe.each(stores)('what a server keeps for its viewers, on %s', (_name, open
     await call('demo', 'channels/remove', { id: theirs });
   });
 
+  it('keeps what a channel leaves out when an older app changes the channel', async () => {
+    const draft = { title: 'Laughs', rules: { genres: ['Comedy'] } };
+    const saved = await call<ServerChannel>('demo', 'channels/save-leaving-out', { channel: { seed: 1, ...draft, notGenres: ['Animation'] } });
+    const made = saved.ok.channel;
+    expect(made).toMatchObject({ notGenres: ['Animation'] });
+    // An older app sends the channel without it, since it does not know it.
+    expect((await save('demo', { id: made.id, ...draft, title: 'Giggles' })).ok.channel).toMatchObject({ title: 'Giggles', notGenres: ['Animation'] });
+    expect((await channel('demo', made.id))?.channel).toMatchObject({ title: 'Giggles', notGenres: ['Animation'] });
+    // Nobody takes it away but one that says so.
+    expect((await save('demo', { id: made.id, ...draft, notGenres: [] })).ok.channel).toMatchObject({ notGenres: [] });
+    expect((await save('demo', { id: made.id, ...draft })).ok.channel).toMatchObject({ notGenres: [] });
+    expect((await save('demo', { ...draft, notGenres: ['x'.repeat(201)] })).status).toBe(400);
+    await call('demo', 'channels/remove', { id: made.id });
+  });
   it('keeps a channel of one\'s own private', async () => {
     const { ok: { channel: made } } = await save('demo', { title: 'Private', items: [orbit] });
     expect(await channel('demo', made.id)).toEqual({ channel: made, shared: false, mayChange: true });

@@ -290,12 +290,17 @@ export class ServerData implements ViewerData {
     },
   };
 
+  /** A server from before channels could leave genres out took this device's own ones without that. */
+  #whole(c: Channel): Channel {
+    const notGenres = c.notGenres ? undefined : this.#o.local.channels.all().find((own) => own.id === c.id)?.notGenres;
+    return notGenres ? { ...c, notGenres } : c;
+  }
   readonly channels: Channels = {
-    all: () => this.#channels.map((c) => received(c.channel)),
+    all: () => this.#channels.map((c) => this.#whole(received(c.channel))),
     about: (id) => this.#channels.find((c) => c.channel.id === id) ?? { shared: false, mayChange: true },
     put: (draft, shared) => this.#next(async () => {
       await this.#ready();
-      const kept = await this.#o.ask<ServerChannel>('POST', 'channels/save', { channel: swapped(draft as Channel, Infinity, LONGEST), ...(shared === undefined ? {} : { shared }) });
+      const kept = await this.#o.ask<ServerChannel>('POST', draft.notGenres?.length ? 'channels/save-leaving-out' : 'channels/save', { channel: swapped(draft as Channel, Infinity, LONGEST), ...(shared === undefined ? {} : { shared }) });
       this.#channels = [...this.#channels.filter((c) => c.channel.id !== kept.channel.id), kept];
       this.#changed();
       return kept.channel.id;

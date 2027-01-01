@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALIKE, boundaryOf, channelFor, channelTitles, closest, entriesAfter, episodesFrom, finishedAt, fitting, FLOORS, guideCells, hitsByWord, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
+import { ALIKE, boundaryOf, channelFor, channelTitles, closest, entriesAfter, episodesFrom, finishedAt, fitting, FLOORS, guideCells, hitsByWord, leavesOut, likeness, lineupOf, scheduleOf, START, startedAt, titleOf, type Card, type Channel, type Place } from '../src/index.ts';
 
 interface Turn { card: Card; episodes: Card[] }
 
@@ -184,6 +184,15 @@ describe('the titles of a channel', () => {
     expect(ids(channelTitles(titles, { rules: { genres: ['Comedy', 'Crime'] } }))).toEqual(['a']);
     expect(ids(channelTitles(titles, { rules: { genres: ['Comedy', 'Crime'], anyGenre: true, type: 'Movie' } }))).toEqual(['a', 'c']);
     expect(ids(channelTitles(titles, { rules: {}, unwatched: true }))).toEqual(['b', 'c']);
+  });
+  it('leave out genres, also of what comes to the library later, but not what the viewer chose', () => {
+    const c = { rules: {}, notGenres: ['crime'] };
+    expect(ids(channelTitles(titles, c))).toEqual(['c']);
+    expect(ids(channelTitles([...titles, card('e', { genres: ['Crime'] }), card('f')], c))).toEqual(['c', 'f']);
+    const alike = new Map([['b', ['a', 'c']], ['c', ['a']]]);
+    expect(ids(channelTitles(titles, { items: ['b', 'c'], alike: true }, alike))).toEqual(['b', 'c', 'a']);
+    expect(ids(channelTitles(titles, { items: ['b', 'c'], alike: true, notGenres: ['Crime'] }, alike))).toEqual(['b', 'c']);
+    expect([leavesOut({ rules: {}, notGenres: ['Crime', 'War'] } as never), leavesOut({ items: ['b'], notGenres: ['Crime'] }), leavesOut({ items: ['b'], alike: true, notGenres: [] })]).toEqual(['Not Crime or War', '', '']);
   });
   it('are filled up with titles like those chosen, each bringing one in turn', () => {
     const c = { items: ['c', 'b'], alike: true };

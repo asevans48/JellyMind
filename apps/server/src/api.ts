@@ -54,6 +54,10 @@ function limitIn(issues: readonly z.core.$ZodIssue[]): string | undefined {
 }
 
 interface Call { core: Core; keeper: Keeper; usage: () => Usage; shift: () => ShiftStatus | undefined; viewer: Viewer; url: URL; body: () => Promise<unknown>; bytes: () => Promise<Buffer>; signal: AbortSignal }
+const saveChannel = async ({ keeper, viewer, body }: Call): Promise<unknown> => {
+  const { channel, shared } = SaveChannelSchema.parse(await body());
+  return keeper.save(viewer, channel, shared);
+};
 const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
   'GET /v1/status': async ({ core, usage, shift, viewer }) => {
     const { worker, ...process } = shift() ?? { role: 'both', working: true };
@@ -97,10 +101,9 @@ const ROUTES: Record<string, (c: Call) => Promise<unknown>> = {
     const { rows, channels } = AddMineSchema.parse(await body());
     return keeper.add(viewer, rows, channels);
   },
-  'POST /v1/channels/save': async ({ keeper, viewer, body }) => {
-    const { channel, shared } = SaveChannelSchema.parse(await body());
-    return keeper.save(viewer, channel, shared);
-  },
+  'POST /v1/channels/save': saveChannel,
+  // The same. A server from before channels could leave genres out has no such route, and so never keeps half a channel.
+  'POST /v1/channels/save-leaving-out': saveChannel,
   'POST /v1/channels/remove': async ({ keeper, viewer, body }) => keeper.delete(viewer, RemoveChannelSchema.parse(await body()).id),
 };
 

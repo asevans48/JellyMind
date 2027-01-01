@@ -48,6 +48,34 @@ async function device(name: string, as = MOCK_USER, options: { url?: string; rea
 const queue = (d: ViewerData) => d.later.all().map((e) => e.id);
 const AWAY = 'http://127.0.0.1:1';
 
+it('keeps what a channel leaves out, also with a server that does not know of it', async () => {
+  const draft = { title: 'Laughs', seed: 4, rules: { genres: ['Comedy'] }, notGenres: ['Animation'] };
+  const one = await device('out');
+  await one.data.refresh();
+  const made = await one.data.channels.put(draft);
+  const two = await device('out-2');
+  await two.data.refresh();
+  expect(two.data.channels.all()).toEqual([{ ...draft, id: made }]);
+  await two.data.channels.delete(made);
+
+  // A server from before: it has no such route, and drops what it does not know.
+  const files = onDevice((what) => new JsonFile(join(folder, `before-${what}.json`)));
+  const own = await files.channels.put(draft);
+  const real = keepAs(server.url, { token: await signIn(), userId: '' });
+  const ask: typeof real = (method, route, body, ...more) => {
+    if (route === 'channels/save-leaving-out') return real(method, 'channels/no-such-route', body, ...more);
+    return real(method, route, body && JSON.parse(JSON.stringify(body, (key, value: unknown) => (key === 'notGenres' ? undefined : value))), ...more);
+  };
+  const data = new ServerData({ ask, local: files, file: new JsonFile(join(folder, 'before-copy.json')) });
+  await data.refresh();
+  // The channel of this device still leaves it out here, and a new one is not kept by halves.
+  expect(data.channels.all()).toEqual([{ ...draft, id: own }]);
+  await expect(data.channels.put({ ...draft, title: 'More' })).rejects.toThrow('older version');
+  await data.refresh();
+  expect(data.channels.all()).toHaveLength(1);
+  await data.channels.delete(own);
+});
+
 it('takes over the files of a device once, and leaves them as they are', async () => {
   const files = onDevice((what) => new JsonFile(join(folder, `old-${what}.json`)));
   await files.ratings.set(id('Night Ferry'), 2);

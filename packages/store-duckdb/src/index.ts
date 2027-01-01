@@ -320,6 +320,8 @@ export class DuckDbStore implements SearchStore {
     for (const g of f.genres ?? []) add((p) => `list_contains(i.genres, ${p})`, g.toLowerCase(), VARCHAR);
     for (const g of f.notGenres ?? []) add((p) => `NOT list_contains(i.genres, ${p})`, g.toLowerCase(), VARCHAR);
     for (const name of f.people ?? []) add((p) => `contains(i.people, ${p})`, name.toLowerCase(), VARCHAR);
+    // Kept one on each line.
+    for (const name of f.notPeople ?? []) add((p) => `NOT list_contains(string_split(i.people, chr(10)), ${p})`, name.toLowerCase(), VARCHAR);
     if (f.yearFrom !== undefined) add((p) => `i.year >= ${p}`, f.yearFrom, INTEGER);
     if (f.yearTo !== undefined) add((p) => `i.year <= ${p}`, f.yearTo, INTEGER);
     if (f.maxRuntime !== undefined) add((p) => `i.runtime <= ${p}`, f.maxRuntime, DOUBLE);

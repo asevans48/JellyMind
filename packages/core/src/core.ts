@@ -644,17 +644,19 @@ export class Core {
     const { limit = 60, visible, signal, viewer } = options;
     const { filters: f, sort } = plan;
     const filter: Filter = {
-      genres: f.genres, notGenres: f.notGenres, people: f.people, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
+      genres: f.genres, notGenres: f.notGenres, people: f.people, notPeople: f.notPeople, yearFrom: f.yearFrom ?? undefined, yearTo: f.yearTo ?? undefined,
       maxRuntime: f.maxRuntimeMinutes === null ? undefined : f.maxRuntimeMinutes * 60 + 59, minRating: f.minRating ?? undefined,
       ...(f.types.length ? { types: f.types } : {}),
     };
     const only = options.only && new Set(options.only);
     const not = new Set(options.not);
     const also = new Set(options.also);
-    // An episode often lists no genres, and has those of its show.
+    const without: Filter = { notGenres: f.notGenres, notPeople: f.notPeople };
+    const leaves = f.notGenres.length + f.notPeople.length > 0;
+    // An episode often lists no genres and nobody but its guests, and has those of its show.
     const spares = (id: string) => {
-      const show = f.notGenres.length ? this.#items.get(id)?.seriesId : undefined;
-      return !show || (!not.has(show) && (also.has(show) || !this.#items.has(show) || matches(this.#items.get(show), { notGenres: f.notGenres })));
+      const show = leaves ? this.#items.get(id)?.seriesId : undefined;
+      return !show || (!not.has(show) && (!this.#items.has(show) || fits(this.#items.get(show), without, also)));
     };
     const open = (id: string) => (visible?.has(id) ?? true) && !not.has(id) && (only?.has(id) ?? true) && spares(id);
     const avoid = plan.avoid.slice(0, MOST_AVOIDED).map((a) => a.slice(0, 100));
@@ -680,17 +682,17 @@ export class Core {
     if (plan.intent === 'similar_to' && reference) {
       const alike = (await this.similar(reference.id, 200, visible)).filter((x) => fits(this.#items.get(x.id), filter, also));
       const [list, meaning] = await spare(alike.filter((x) => open(x.id)));
-      return { titles: arrange(list), episodes: [], meaning: true, reference, leftOut: { genres: true, meaning } };
+      return { titles: arrange(list), episodes: [], meaning: true, reference, leftOut: { genres: true, people: true, meaning } };
     }
     if (text) {
       // Enough to still fill the page after the viewer's own limits.
-      const found = await this.search(text, { filter, signal, viewer, also, avoid, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible || f.notGenres.length ? { episodes: 200 } : {}) });
-      return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference, leftOut: { genres: true, meaning: found.meaning || !avoid.length } };
+      const found = await this.search(text, { filter, signal, viewer, also, avoid, limit: only || visible || not.size ? 1000 : Math.max(limit, 60), ...(visible || leaves ? { episodes: 200 } : {}) });
+      return { titles: arrange(found.titles), episodes: arrange(found.episodes).slice(0, 12), meaning: found.meaning, reference, leftOut: { genres: true, people: true, meaning: found.meaning || !avoid.length } };
     }
     const all = [...this.#items.values()].filter((i) => (f.types.length ? true : i.type !== 'Episode') && fits(i, filter, also));
     const titles = all.toSorted((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).map((i): Found => ({ id: i.id, score: i.rating ?? 0, why: [] }));
     const [list, meaning] = await spare(titles.filter((x) => open(x.id)));
-    return { titles: arrange(list), episodes: [], meaning: false, reference, leftOut: { genres: true, meaning } };
+    return { titles: arrange(list), episodes: [], meaning: false, reference, leftOut: { genres: true, people: true, meaning } };
   }
 
   #merge(text: string, byWord: Hit[], near: Hit[], types: ItemType[], filter: Filter): Found[] {
@@ -791,6 +793,7 @@ function matches(i: IndexItem | undefined, f: Filter): boolean {
     (!f.types?.length || f.types.includes(i.type)) && (f.genres ?? []).every((g) => genres.includes(g.toLowerCase())) &&
     !(f.notGenres ?? []).some((g) => genres.includes(g.toLowerCase())) &&
     (f.people ?? []).every((p) => people.includes(p.toLowerCase())) &&
+    !(f.notPeople ?? []).some((p) => people.split('\n').includes(p.toLowerCase())) &&
     (f.yearFrom === undefined || (i.year ?? -Infinity) >= f.yearFrom) && (f.yearTo === undefined || (i.year ?? Infinity) <= f.yearTo) &&
     (f.maxRuntime === undefined || (i.runtime ?? Infinity) <= f.maxRuntime) && (f.minRating === undefined || (i.rating ?? 0) >= f.minRating)
   );

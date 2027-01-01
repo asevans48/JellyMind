@@ -273,9 +273,10 @@ describe('what the app understood', () => {
     expect(labels(plan({ yearFrom, yearTo }))).toEqual([want]));
   it('says nothing about words on their own', () => expect(chipsOf(plan({}, { semanticQuery: 'a heist' }))).toEqual([]));
   it('names what is left out so that it is not taken for a wish, and takes it back', () => {
-    const all = plan({ genres: ['Comedy'], notGenres: ['Horror', 'War'] }, { avoid: ['dark', 'clowns'], semanticQuery: 'a heist' });
-    expect(labels(all)).toEqual(['Comedy', 'Not Horror', 'Not War', 'Less dark', 'Less about clowns', '“a heist”']);
+    const all = plan({ genres: ['Comedy'], notGenres: ['Horror', 'War'], notPeople: ['Mara Voss'] }, { avoid: ['dark', 'clowns'], semanticQuery: 'a heist' });
+    expect(labels(all)).toEqual(['Comedy', 'Not Horror', 'Not War', 'Not with Mara Voss', 'Less dark', 'Less about clowns', '“a heist”']);
     const without = (label: string) => chipsOf(all).find((c) => c.label === label)?.without;
+    expect(without('Not with Mara Voss')).toEqual({ ...all, filters: { ...all.filters, notPeople: [] } });
     expect(without('Not Horror')).toEqual({ ...all, filters: { ...all.filters, notGenres: ['War'] } });
     expect(without('Less dark')).toEqual({ ...all, avoid: ['clowns'] });
   });

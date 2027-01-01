@@ -30,12 +30,29 @@ const mock = await new MockJellyfin({ media: dvdRip() }).start();
 const MICROPHONE = ['--use-fake-device-for-media-stream'];
 let { app, page, data, problems } = await launch({}, undefined, part === 'screen-reader' ? MICROPHONE : []);
 const all = [...problems];
+/**
+ * Why nobody is signed in: what the form holds, and what the mock was asked and answers. Nothing while the form is not shown,
+ * and nothing of passwords or keys.
+ */
+const connecting = async (): Promise<string> => {
+  const username = page.getByLabel('Username');
+  if (!(await username.isVisible())) return '';
+  const typed = [await page.getByLabel('Server address').inputValue({ timeout: 1000 }).catch(() => 'not shown'), await username.inputValue()];
+  const asked = mock.requests.slice(-8).map((r) => r.route);
+  const r = await fetch(`${mock.url}/Users`, { headers: { Authorization: 'MediaBrowser Token="mock-api-key"' } });
+  const names = r.ok ? ((await r.json()) as { Name: string }[]).map((u) => u.Name).join(', ') : `an error (${r.status})`;
+  return [
+    `the sign-in form: address “${typed[0]}”, username “${typed[1]}”`, `the mock at ${mock.url} was last asked: ${asked.join(', ') || 'nothing'}`, `its users now: ${names}`,
+  ].map((l) => `      ${l}`).join('\n');
+};
 const explained = new Set<unknown>();
 /** Says and pictures what the app shows at a failure, once. A step that opens a second app calls it before closing that one, as the first has nothing to do with the failure. */
 const explain = async (e: unknown) => {
   if (explained.has(e)) return;
   explained.add(e);
   console.log(await essentials(app, page));
+  const form = await Promise.race([connecting(), new Promise<string>((r) => setTimeout(r, 5000, ''))]).catch((x: Error) => x.message);
+  if (form) console.log(form);
   // A window that has closed cannot be pictured, and that must not hide what went wrong.
   if (shots) await page.screenshot({ path: join(shots, 'failure.png') }).catch(() => console.log('      no picture: the window could not be pictured'));
 };
@@ -96,10 +113,12 @@ const toTheEnd = async () => {
   assert.equal(kept, false, 'the player did not let go of the video from before the jump');
 };
 const connectReadOnly = async (url = mock.url) => {
-  await page.getByLabel('Server address').fill(url);
-  await page.getByLabel('Username').fill('demo');
   await page.getByText('API key, for playlists').click();
-  await page.getByLabel('API key', { exact: true }).fill('mock-api-key');
+  const fields = [['Server address', url], ['Username', 'demo'], ['API key', 'mock-api-key']] as const;
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  for (const [name, text] of fields) await field(name).fill(text);
+  // What somebody types at this computer can land in a window that has the keyboard, and then "demo" is no user any more.
+  for (const [name, text] of fields) assert(await field(name).inputValue() === text, `“${name}” does not hold what the test put there: something else typed into the window, or emptied it`);
   await button('Sign in').click();
 };
 const job = async (text: string) => {
@@ -927,6 +946,23 @@ try {
       await page.waitForTimeout(500);
     }
     assert.notDeepEqual(await names(), first);
+  });
+  await step('a channel leaves a genre out, and says so', async () => {
+    const change = async (then: string) => {
+      await button('Edit').click();
+      const group = button(/^Leave out/);
+      if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+      await page.getByRole('checkbox', { name: 'Not Romance' }).click();
+      await page.getByText(then).waitFor();
+    };
+    await change('3 titles on this channel now');
+    await shot('channel-leave-out');
+    await button('Save channel').click();
+    await page.getByText('Movies · Comedy or Crime · Not Romance').waitFor();
+    assert.deepEqual([...new Set(await names())].toSorted(), ['Copper Wire', 'Late Shift', 'Spare Keys']);
+    await change('5 titles on this channel now');
+    await button('Save channel').click();
+    await page.getByText('Movies · Comedy or Crime', { exact: true }).waitFor();
   });
   await step('filters on the Movies page become a channel', async () => {
     await tab('Movies');

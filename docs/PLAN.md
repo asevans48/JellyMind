@@ -511,7 +511,28 @@ language model fill them.
 - Removing a chip brings the titles back. A follow-up narrows what is shown, and the later word wins:
   "horror", then "no horror", drops the wish.
 - The Console's agents use the same plan ("a playlist of drama movies, no mysteries"), and mark picks
-  made by mood as uncertain. Channels and their rules do not know it. People cannot be left out.
+  made by mood as uncertain.
+- *People* are left out by whole name: "thrillers, nothing with Mara Voss", "no Teo Lindqvist movies",
+  chip "Not with Mara Voss" (`filters.notPeople`). Only full names the library knows, of two to four
+  words; part of a name is not enough here, or somebody with a longer name would go too. The index holds
+  up to 12 actors and 8 others for a title, so somebody further down the cast is not caught. A name the
+  library does not know is treated as a theme. Episodes go with their show.
+- *Channels* leave out genres for good (`notGenres` on the channel): "make a comedy channel, no
+  animation" in the chat with or without a language model, or "Leave out" in the editor, for channels
+  from rules and for those that fill themselves. It holds as the channel rotates and as titles are added;
+  titles the channel starts from stay, since the viewer named them. The channel's page, its row in the
+  guide and the chat's plan say "Not Animation". A mood is no lasting rule of a channel: one that names a
+  genre becomes that genre ("scary" is Horror, and the chat says so), another counts only when the first
+  titles are chosen, and the chat says that later joiners are not checked. Not built: lasting moods for a
+  channel (a new question to the index, and an answer for when the index is away), people left out of a
+  channel, changing what an existing channel leaves out from the chat, and the Fire TV's wording for it
+  (it honours the setting through shared code).
+- *Channels and versions that do not match.* New app and new server: works on every device. Old app, new
+  server: the channel shows with nothing left out, and the server keeps the setting when the old app
+  renames or edits it. New app, old server: saving such a channel is refused ("older version. Update it
+  first"), because it goes to a route the old server lacks, so no half channel is kept. A new app that
+  connects its own channels to an old server for the first time: the server drops the setting, this
+  device still applies it from its own file, other devices do not.
 - *How steering works.* A mood is looked for with a fuller phrase, since one word finds other things
   ("dark" also finds night scenes): "a dark, bleak and grim story" told dark titles apart far better. A
   title is dropped when it is close to what is avoided (one standard deviation above the library's
@@ -581,6 +602,7 @@ can use the platform's on-device recogniser instead.
 | `POST /v1/mine/remove` | Deletes rows of a kind, by id or all of them |
 | `POST /v1/mine/add` | Takes over what a device kept by itself, where the server never had it |
 | `POST /v1/channels/save` | Makes or changes a channel |
+| `POST /v1/channels/save-leaving-out` | The same, for a channel that leaves genres out. An older server has no such route, and so never keeps half of one |
 | `POST /v1/channels/remove` | Deletes a channel |
 
 Every answer is `{ "ok": ... }` or `{ "problem": "..." }`. Send `Authorization: Bearer <Jellyfin token>`.
@@ -1665,8 +1687,8 @@ watching screen is skipped: one connection is one viewer.
 |---|---|
 | Built | Prompts read into a plan by rules first, and by the language model only when words are left over. Each part of the plan is a chip that can be removed. Follow-ups that narrow the results, a panel of genres, recent prompts and examples, "play …" and "continue …", and typed commands in the player (`/`) |
 | When it acts | Only on Enter, never while typing. A guessed name is announced as the closest match |
-| Rules alone (`pnpm eval:prompts`) | 40 of 40 invented prompts, 0.3 ms each (28 before things could be left out) |
-| With the AI server's `fast` model | 34 of 36 at first. It missed "a short one before bed, nothing scary" and "a detective show, but not too dark", because a plan could not say what to leave out. Since it can (section 4.5): 46 of 47 on 2027-01-01, both of those right; the one miss was "put that ferry movie on". The model was asked for 18 of the 47 |
+| Rules alone (`pnpm eval:prompts`) | 44 of 44 invented prompts, 0.3 ms each (28 before things could be left out) |
+| With the AI server's `fast` model | 34 of 36 at first. It missed "a short one before bed, nothing scary" and "a detective show, but not too dark", because a plan could not say what to leave out. Since it can (section 4.5): 46 of 47 on 2027-01-01, both of those right; the one miss was "put that ferry movie on". The model was asked for 18 of the 47. With people to leave out, later that day: 52 of 52 |
 | Time for the language model | 4 to 8 s for one request, 12.6 s median with three at once (13 s median and 35 s at the slowest in the run of 2027-01-01). Results from the rules show first and are replaced only when the model reads something different |
 | Read-only check on the live server | Passed, reads only |
 | Not covered | Prompts written by the owner. The 36 were invented together with the rules, so real prompts will do worse |
@@ -1768,9 +1790,13 @@ Still to do before a public release:
     published at the tag of each version (1.31.1, and 1.23.2 for Intel Macs; the two differ). Each package
     carries the notices of its version, `licences/sources.txt` has the addresses and checksums, and
     packaging stops when a new version has none.
-  - *Seen once and not again:* on 2027-01-01 the end-to-end part with a JellyMind server failed at its first
-    sign-in on this Mac, with "The configured username is not a user on this server", while the other
-    parts ran beside it. It passed alone right afterwards and in the round before. Not looked into.
+  - *A sign-in that failed once:* on 2027-01-01 the end-to-end part with a JellyMind server failed at its
+    first sign-in on this Mac, with "The configured username is not a user on this server", and passed
+    alone right afterwards. The message only comes when another name than the mock's was sent. The likely
+    cause, inferred and not proven: the owner's typing landed in the test's window, which then still took
+    the keyboard, between filling the form and signing in. The window no longer takes it, the test now
+    checks the three fields before signing in, and a failed sign-in says what the form held and what the
+    mock was last asked (no password or key).
   - *The models in the packaged app:* each run now requires the search model to have covered every title and
     the speech model to answer. Windows and both Macs let a voice of the system say "play night ferry",
     and the model heard it; Linux has no voice and hears a tone.

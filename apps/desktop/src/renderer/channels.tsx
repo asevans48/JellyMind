@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { channelFor, channelTitles, episodeCode, facetsOf, facts, filterCards, guideCells, newSeed, nothingOn, progress, runtime, scheduleOf, search, sortCards, span, timeOf, titleOf, whyFits, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
+import { channelFor, channelTitles, episodeCode, facetsOf, facts, filterCards, guideCells, leavesOut, newSeed, nothingOn, progress, runtime, scheduleOf, search, sortCards, span, timeOf, titleOf, whyFits, type Card, type Channel, type ChannelDraft, type ChannelRules, type Reach } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage as Page, ChannelSearch } from '@jellymind/viewer';
 import { api, message } from './bridge.ts';
 import { Bar, Collage, Grid, IconButton, Spark, TitleCard } from './cards.tsx';
@@ -85,6 +85,7 @@ function GuideRow({ card, page, now, room, fit, again }: { card: ChannelCard; pa
         <button type="button" aria-label={`Open ${channel.title}`} onClick={() => go({ name: 'channel', id: channel.id })}>
           <strong>{card.automatic && <Spark />}{channel.title}</strong>
           <span className="meta">{card.current ? (page?.lineup[0]?.position ? 'Watching' : 'Watched last') : titlesOf(card.count)}{card.shared && ' · Shared'}</span>
+          {leavesOut(channel) && <span className="meta">{leavesOut(channel)}</span>}
         </button>
       </div>
       <div role="presentation" className="guide-line">
@@ -346,7 +347,8 @@ export function ChannelPage({ id }: { id: string }) {
             setChanged((n) => n + 1);
           })} /> : <h1>{channel.title}</h1>}
           <p className="meta">{facts(titlesOf(page.count), channel.unwatched && 'Only what you have not watched')}</p>
-          {channel.rules && <p className="meta">{wordsFor(channel.rules)}</p>}
+          {channel.rules && <p className="meta">{facts(wordsFor(channel.rules), leavesOut(channel))}</p>}
+          {channel.rules || !leavesOut(channel) ? null : <p className="meta">{leavesOut(channel)}</p>}
           {channel.alike && !page.automatic && <p className="meta">Starts from {startsFrom(channel.items, library.titles)}, and fills itself with titles like {channel.items.length === 1 ? 'it' : 'them'}</p>}
           <div className="actions">
             <button type="button" className="primary" disabled={!lineup.length} onClick={() => start(page)}><Icon name="play" fill size={18} />Play</button>
@@ -399,6 +401,7 @@ export function ChannelEditor({ draft, wasShared }: { draft: ChannelDraft; wasSh
   // What it starts from is shown as chosen even when it was taken off.
   const seeds = useMemo(() => (c.items ? channelTitles(library.titles, { items: c.items }) : []), [library, c.items]);
   const off = useMemo(() => library.titles.filter((t) => c.without?.includes(t.id)), [library, c.without]);
+  const shown = useMemo(() => library.titles.filter((t) => !t.hidden), [library]);
   const named = !!c.title.trim();
   const ready = named && (c.rules ? true : seeds.length > 0) && !busy;
   const save = () => {
@@ -440,7 +443,8 @@ export function ChannelEditor({ draft, wasShared }: { draft: ChannelDraft; wasSh
           </div>
         </section>
       )}
-      {c.rules ? <Rules rules={c.rules} on={on} unwatched={!!c.unwatched} without={c.without} set={(rules) => setC({ ...c, rules, items: undefined })} />
+      {c.alike && <div className="leave-out"><LeaveOut c={c} from={shown} set={setC} /></div>}
+      {c.rules ? <Rules c={c} rules={c.rules} on={on} set={setC} />
         : <Picker items={c.items} on={seeds} set={(items) => setC({ ...c, items, rules: undefined, without: c.without?.filter((id) => !items.includes(id) || c.items?.includes(id)) })} />}
       <div className="floating" role="group" aria-label="Save the channel">
         <span aria-live="polite">{c.alike ? `Starts from ${titlesOf(seeds.length)}` : titlesOf(on.length)}{named ? '' : ' · Give the channel a name'}</span>
@@ -476,11 +480,30 @@ function Picker({ items, on, set }: { items: string[]; on: Card[]; set(items: st
   );
 }
 
-function Rules({ rules, on, unwatched, without, set }: { rules: ChannelRules; on: Card[]; unwatched: boolean; without: string[] | undefined; set(rules: ChannelRules): void }) {
+/** Genres to keep off a channel, each with how many titles of `from` have it. */
+function LeaveOut({ c, from, set, start }: { c: ChannelDraft; from: readonly Card[]; set(c: ChannelDraft): void; start?: boolean }) {
+  const not = c.notGenres ?? [];
+  const counts = new Map(not.map((g) => [g, 0]));
+  for (const t of from) for (const g of t.genres) if (!c.rules?.genres?.includes(g)) counts.set(g, (counts.get(g) ?? 0) + 1);
+  if (!counts.size) return null;
+  return (
+    <FilterGroup title="Leave out" count={not.length} start={start ?? false}>
+      {[...counts].toSorted(([a], [b]) => a.localeCompare(b)).map(([g, count]) => <Option key={g} label={`Not ${g}`} count={count} on={not.includes(g)} onClick={() => set({ ...c, notGenres: toggled(not, g) })} />)}
+    </FilterGroup>
+  );
+}
+
+function Rules({ c, rules, on, set }: { c: ChannelDraft; rules: ChannelRules; on: Card[]; set(c: ChannelDraft): void }) {
   const { library } = useStore();
-  const change = (some: ChannelRules) => set({ ...rules, ...some });
+  const { unwatched, without, notGenres } = c;
+  const change = (some: ChannelRules) => {
+    const next = { ...rules, ...some };
+    // One that is asked for is not left out as well.
+    set({ ...c, rules: next, items: undefined, alike: undefined, ...(notGenres ? { notGenres: notGenres.filter((g) => !next.genres?.includes(g)) } : {}) });
+  };
   // What the rules choose from, so that the counts beside them add up.
-  const cards = useMemo(() => channelTitles(library.titles, { rules: { type: rules.type }, unwatched, without }), [library, rules.type, unwatched, without]);
+  const cards = useMemo(() => channelTitles(library.titles, { rules: { type: rules.type }, unwatched, without, notGenres }), [library, rules.type, unwatched, without, notGenres]);
+  const whole = useMemo(() => channelTitles(library.titles, { rules, unwatched, without }), [library, rules, unwatched, without]);
   const all = useMemo(() => facetsOf(cards, rules), [cards, rules]);
   return (
     <div className="browse">
@@ -493,6 +516,7 @@ function Rules({ rules, on, unwatched, without, set }: { rules: ChannelRules; on
             {all.genres.map(({ value, count }) => <Option key={value} label={value} count={count} on={rules.genres?.includes(value) ?? false} onClick={() => change({ genres: toggled(rules.genres, value) })} />)}
           </FilterGroup>
         )}
+        <LeaveOut c={c} from={whole} set={set} />
         <RangeGroups all={all} f={rules} set={change} />
       </aside>
       <div>

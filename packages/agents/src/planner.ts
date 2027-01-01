@@ -14,6 +14,7 @@ const StepReply = z.object({
     type: z.enum(['Movie', 'Series']).nullable(), genres: z.array(z.string()), anyGenre: z.boolean().describe('One of the genres is enough'),
     decades: z.array(z.number()).describe('1990 for the nineties'), unwatched: z.boolean().describe('Only what the viewer has not watched'),
   }).nullable().describe('For channel, when it is about a kind of title instead of titles like some others'),
+  notGenres: z.array(z.string()).describe('For channel: genres the viewer does not want on it. Empty for everything else'),
 });
 export const PlanReply = z.object({ say: z.string().describe('One short sentence to the viewer'), steps: z.array(StepReply) });
 
@@ -21,7 +22,7 @@ const SYSTEM = `You manage a viewer's playlists and collections of movies and sh
 create: a new playlist or collection with the titles in "find" or "titles".
 add, remove: put titles in a list or take them out. keep: make "find" the whole contents of a list.
 rename, delete, sort: change a list itself.
-channel: a new TV channel, only when the viewer asks for a channel or station. Give it a short name in "title". It either starts from "titles", one to six that show what it is about, and fills itself with others like them, or it follows "rules". Take titles from "libraryTitles" or the request, and genres from "libraryGenres".
+channel: a new TV channel, only when the viewer asks for a channel or station. Give it a short name in "title". It either starts from "titles", one to six that show what it is about, and fills itself with others like them, or it follows "rules". Take titles from "libraryTitles" or the request, and genres from "libraryGenres". Either way, genres the viewer does not want on it go in "notGenres". There is no rule for a mood: for "nothing too dark" choose "titles" that are not.
 renameChannel, deleteChannel: a channel from "channels", with its name in "list". Only when the viewer means a channel and not a list. If more than one could be meant, or none, give no steps and ask which, with their names.
 takeOffChannel, putBackOnChannel: single movies or shows, by name in "titles", that should not play on a channel from "channels", or that may play there again after they were taken off. Nothing else about what plays on a channel can be changed here.
 "find" is a search. The app runs it over the whole library, which you are not shown, and picks the titles itself. It understands genres, moods, plots, people, years, length, ratings, counts, what the viewer has or has not watched, and what to leave out, as in "comedies, no animation". So never ask which titles to use when the viewer described them.
@@ -31,6 +32,7 @@ Examples:
 "Dusty should only have short films I haven't seen" -> keep, list "Dusty", find "unwatched movies under 60 minutes"
 "a channel for Sunday mornings with the kids" -> channel, title "Sunday mornings", titles that suit it from libraryTitles
 "a station with nothing but old westerns" -> channel, title "Old westerns", rules with genres ["Western"] and decades [1950, 1960]
+"cartoons round the clock, but spare me the musicals, as a channel" -> channel, title "Cartoons", rules with genres ["Animation"], notGenres ["Music"]
 "the western channel deserves a better name, Dusty Trails" -> renameChannel, list "Old westerns", title "Dusty Trails"
 "I am tired of seeing Low Tide on the harbour channel" -> takeOffChannel, list "Harbour", titles ["Low Tide"]
 Rules:
@@ -58,7 +60,7 @@ export interface Situation {
 const SHOWN = 60;
 
 /** Whether its titles and genres are in the library is found out when the channel is worked out, as with the other steps. */
-function channelStep({ title, titles, find, rules }: z.output<typeof StepReply>): ChannelStep {
+function channelStep({ title, titles, find, rules, notGenres }: z.output<typeof StepReply>): ChannelStep {
   const decades = [...new Set((rules?.decades ?? []).map((d) => Math.floor(d / 10) * 10).filter((d) => d >= 1880 && d <= 2100))];
   const about = rules && {
     ...(rules.type ? { type: rules.type } : {}), ...(rules.genres.length ? { genres: rules.genres.slice(0, 20) } : {}),
@@ -67,6 +69,7 @@ function channelStep({ title, titles, find, rules }: z.output<typeof StepReply>)
   return {
     do: 'channel', ...(title?.trim() ? { title: title.trim().slice(0, 100) } : {}), ...(titles.length ? { titles: titles.slice(0, 20) } : {}),
     ...(find ? { find } : {}), ...(about && Object.keys(about).length ? { rules: about } : {}), ...(rules?.unwatched ? { unwatched: true } : {}),
+    ...(notGenres.length ? { notGenres: notGenres.slice(0, 20) } : {}),
   };
 }
 

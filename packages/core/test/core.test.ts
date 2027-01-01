@@ -91,7 +91,7 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
       expect(ids((await c.find(plan({}, mystery))).titles).toSorted()).toEqual(['keys', 'orbit', 'sun']);
       const words = await c.find(plan({ semanticQuery: 'a passenger lost between harbours' }, mystery));
       expect(ids(words.titles).toSorted()).toEqual(['keys', 'orbit', 'sun']);
-      expect(words.leftOut).toEqual({ genres: true, meaning: true });
+      expect(words.leftOut).toEqual({ genres: true, people: true, meaning: true });
       expect(ids((await c.find(plan({ intent: 'similar_to', referenceTitle: 'Low Tide' }, mystery))).titles).toSorted()).toEqual(['keys', 'orbit', 'sun']);
       await c.close();
     });
@@ -105,6 +105,25 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
       // Unless the viewer took the genre off the show. The same the other way round.
       expect(ids((await c.find(plan(words, { notGenres: ['Mystery'] }), { also: ['pines'] })).episodes)).toEqual(['frost']);
       expect(ids((await c.find(plan(words, { notGenres: ['Comedy'] }), { not: ['pines'] })).episodes)).toEqual([]);
+      await c.close();
+    });
+    it('leaves out people with words, without, and beside a title, with the episodes of their shows', async () => {
+      const cast = LIBRARY.map((i) => (i.id === 'pines' ? { ...i, people: ['Ada Ferro'] } : i));
+      const c = await core({ items: cast });
+      await c.embedded();
+      const voss = { notPeople: ['Mara Voss'] };
+      const has = (found: { id: string }[]) => ids(found).filter((id) => c.items.get(id)?.people.includes('Mara Voss'));
+      for (const p of [plan({}), plan({ semanticQuery: 'a passenger lost between harbours' }), plan({ lexicalQuery: 'voss' }), plan({ intent: 'similar_to', referenceTitle: 'Low Tide' })]) {
+        expect(has((await c.find(p)).titles)).not.toEqual([]);
+        const without = await c.find({ ...p, filters: { ...p.filters, ...voss } });
+        expect(has(without.titles)).toEqual([]);
+        expect(without.leftOut?.people).toBe(true);
+      }
+      const words = { semanticQuery: 'footprints quarry' };
+      expect(ids((await c.find(plan(words, voss))).episodes)).toEqual(['frost']);
+      expect(ids((await c.find(plan(words, { notPeople: ['Ada Ferro'] }))).episodes)).toEqual([]);
+      // A genre changed by hand says nothing about who is in it.
+      expect(ids((await c.find(plan({}, { notGenres: ['Mystery'], ...voss }), { also: ['ferry', 'tide'] })).titles)).not.toContain('ferry');
       await c.close();
     });
     it('goes by what the viewer changed by hand', async () => {
@@ -122,7 +141,7 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
       const harbours = { semanticQuery: 'near the harbours' };
       expect(ids((await c.find(plan(harbours))).titles)).toEqual(expect.arrayContaining(['circus', 'gang', 'boat']));
       const without = await c.find(plan({ ...harbours, avoid: ['clowns'] }));
-      expect(without.leftOut).toEqual({ genres: true, meaning: true });
+      expect(without.leftOut).toEqual({ genres: true, people: true, meaning: true });
       expect(ids(without.titles)[0]).toBe('boat');
       expect(ids(without.titles).slice(0, 3)).not.toContain('circus');
       // With nothing else asked for, the order stays.
@@ -135,7 +154,7 @@ describe.skipIf(!existsSync(ftsExtension))('core', () => {
       const c = await core({ embedders: [] });
       for (const semanticQuery of [null, 'harbours']) {
         const found = await c.find(plan({ semanticQuery, avoid: ['scary'] }, { notGenres: ['Sci-fi'] }));
-        expect(found.leftOut).toEqual({ genres: true, meaning: false });
+        expect(found.leftOut).toEqual({ genres: true, people: true, meaning: false });
         expect(ids(found.titles)).not.toContain('sun');
       }
       await c.close();

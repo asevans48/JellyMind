@@ -51,12 +51,25 @@ describe('reading a job without a model', () => {
     ['make a channel with The Office, Keep Breathing and The Middle', { find: 'The Office, Keep Breathing and The Middle' }],
     ['make a channel called Popcorn', { title: 'Popcorn' }],
     ['make a channel of comedies from 1994', { find: 'comedies from 1994' }],
+    ['make a comedy channel, no animation', { title: 'Comedy', rules: { genres: ['Comedy'] }, notGenres: ['Animation'] }],
+    ['make me a comedy channel without animation or westerns', { title: 'Comedy', rules: { genres: ['Comedy'] }, notGenres: ['Animation', 'Western'] }],
+    ['make a comedy channel, no animation, from the 90s', { title: 'Comedy', rules: { genres: ['Comedy'], decades: [1990] }, notGenres: ['Animation'] }],
+    ['make a channel of comedies but no romance, called Laughs', { title: 'Laughs', rules: { genres: ['Comedy'] }, notGenres: ['Romance'] }],
+    ['make a comedy channel, no shows', { title: 'Comedy', rules: { genres: ['Comedy'], type: 'Movie' } }],
+    ['make a cosy mystery channel, nothing too dark', { find: 'cosy mystery', avoid: ['dark'] }],
+    ['make a channel like Night Ferry, no animation', { like: 'Night Ferry', notGenres: ['Animation'] }],
+    ['make a channel with anything but horror', { notGenres: ['Horror'] }],
+    // Names with such words in them.
+    ['make a channel called No Drama', { title: 'No Drama' }],
+    ['make a channel called Life Without War', { title: 'Life Without War' }],
+    ['make a channel like Life Without War', { like: 'Life Without War' }],
+    ['make a station with nothing but old westerns', { find: 'nothing but old westerns' }],
   ])('a channel: %s', (text, step) => {
     expect(read(text)).toEqual([{ do: 'channel', ...step }]);
     expect(isJob(text)).toBe(true);
   });
   it.each([
-    'play the comedy channel', 'start the comedy channel', 'put on my comedy channel', 'Channel Zero', 'the weather channel', 'a film about a tv channel', 'make a film about a tv channel',
+    'make a channel no one watches', 'play the comedy channel', 'start the comedy channel', 'put on my comedy channel', 'Channel Zero', 'the weather channel', 'a film about a tv channel', 'make a film about a tv channel',
     'start a channel tunnel documentary', 'make me laugh like that channel', 'shows set in a space station', 'make a space station', 'get a petrol station movie', 'give me the channel',
   ])('not a channel to make: %s', (text) => {
     expect(isJob(text)).toBe(false);

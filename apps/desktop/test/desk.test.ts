@@ -9,7 +9,7 @@ import { JellyfinClient } from '@jellymind/jellyfin';
 import { assertMock, LIBRARY, MOCK_USER, MockJellyfin, SITCOMS } from '@jellymind/jellyfin-mock';
 import { ChannelService, ChannelStore, LibraryService, LocalLists, type Mind } from '@jellymind/viewer';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { namedIn } from '../src/main/channel-job.ts';
+import { namedIn, workOut } from '../src/main/channel-job.ts';
 import { openDesk } from '../src/main/desk.ts';
 import { JsonFile } from '../src/main/store-file.ts';
 
@@ -171,6 +171,64 @@ it('makes channels from plain words, on this device only', async () => {
   expect((await plan('make a comedy channel called Work')).said).toContain('There already is a channel called “Work”');
   expect(desk.view().agents).toEqual([]);
   expect(writes()).toEqual([]);
+});
+
+it('makes channels that leave things out, and keeps to it when titles are added', async () => {
+  mock.titles.push(...structuredClone([...SITCOMS]));
+  const { tell, channels, library, writes } = await open(true);
+  const plan = async (text: string) => {
+    const { task } = await tell(text, false);
+    const p = task?.channels?.[0];
+    return { state: task?.state, title: p?.title, seeds: p?.seeds.map((s) => s.title), rules: p?.rules, notGenres: p?.notGenres, first: p?.first.map((e) => e.title), said: task?.log.slice(1).map((l) => l.text).join(' | ') };
+  };
+  const all = await plan('make a comedy channel');
+  expect(all.first).toEqual(expect.arrayContaining(['Agent Mallard', 'Hey Marvin!']));
+  const less = await plan('make a comedy channel, no animation');
+  expect(less).toMatchObject({ title: 'Comedy', rules: { genres: ['Comedy'] }, notGenres: ['Animation'] });
+  expect(less.first).toEqual(all.first?.filter((t) => t !== 'Agent Mallard' && t !== 'Hey Marvin!'));
+  // The title named stays, whatever its genre, and brings none of it.
+  expect(await plan('make a channel like Agent Mallard without animation')).toMatchObject({ title: 'More like Agent Mallard', seeds: ['Agent Mallard'], notGenres: ['Animation'] });
+  expect(await plan('make a channel like The Branch, no animation')).toMatchObject({ seeds: ['The Branch'], notGenres: ['Animation'] });
+  expect(await plan('make a channel with anything but comedies')).toMatchObject({ title: 'No Comedy', rules: {}, notGenres: ['Comedy'] });
+  // A mood with a genre of its own becomes that.
+  const soft = await plan('make a comedy channel, not too scary');
+  expect(soft).toMatchObject({ title: 'Comedy', notGenres: ['Horror'] });
+  expect(soft.said).toContain('so “scary” became Horror');
+  // One without can only count when titles are chosen. This index finds none by words, so nothing can tell.
+  const dark = await plan('make a comedy channel, nothing too dark');
+  expect(dark).toMatchObject({ state: 'waiting', rules: { genres: ['Comedy'] }, notGenres: undefined });
+  expect(dark.said).toContain('not “dark”, so that part was not used');
+  expect(channels.names()).toEqual([]);
+
+  const { task } = await tell('make a comedy channel, no romance, called Laughs');
+  const id = task?.channels?.[0]?.id ?? '';
+  const on = async () => (await channels.page(id))?.titles.map((t) => t.title) ?? [];
+  const before = await on();
+  expect(before).toContain('Spare Keys');
+  expect(before).not.toContain('Raincheck');
+  const spare = LIBRARY.find((i) => i.Name === 'Spare Keys');
+  mock.titles.push({ ...structuredClone(spare), Id: '9'.repeat(32), Name: 'Brand New Laughs' } as never, { ...structuredClone(spare), Id: '8'.repeat(32), Name: 'Brand New Hearts', Genres: ['Comedy', 'Romance'] } as never);
+  await library.load();
+  expect((await on()).toSorted()).toEqual([...before, 'Brand New Laughs'].toSorted());
+  expect(writes()).toEqual([]);
+});
+
+it('starts a channel from titles without a mood, where an index can tell', async () => {
+  const { library } = await open(true);
+  const id = (title: string) => LIBRARY.find((i) => i.Name === title)?.Id ?? '';
+  const asked: string[] = [];
+  const service = (spared: boolean) => new ChannelService(library, new ChannelStore(new JsonFile(join(folder, 'other.json'))), async () => undefined, async (text) => {
+    asked.push(text);
+    return { hits: [{ id: id('Hollow Pines'), score: 1 }, { id: id('Low Tide'), score: 1 }], genres: [], spared };
+  });
+  const make = (channels: ChannelService) => workOut({ do: 'channel', find: 'cosy mystery', avoid: ['dark'] }, true, { titles: library.titles(), channels, find: () => undefined });
+  const { plan, notes } = await make(service(true));
+  expect(asked).toEqual(['cosy, not too dark']);
+  expect(plan.seeds.length).toBeGreaterThan(0);
+  expect(plan.title).toBe('Cosy mystery');
+  expect(notes.join()).toContain('chosen to be none that are “dark”');
+  const without = await make(service(false));
+  expect(without.notes.join()).toContain('so that part was not used');
 });
 
 it('renames and deletes channels, on this device only, and brings back all of one', async () => {

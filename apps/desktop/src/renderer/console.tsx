@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ago, genreList, type ListCard } from '@jellymind/app-logic';
+import { ago, genreList, leavesOut, type ListCard } from '@jellymind/app-logic';
 import { STATES } from '@jellymind/agents/outcome';
 import type { Agent, ChannelChange, ChannelPlan, Desk, Entry, ListChange, Task, When } from '@jellymind/agents/types';
 import { api, message } from './bridge.ts';
@@ -61,6 +61,7 @@ function NewChannel({ plan }: { plan: ChannelPlan }) {
       <div className="change-head"><h4>{title}</h4>{plan.done && <button type="button" className="text-button" aria-label={`Open the channel ${title}`} onClick={() => go({ name: 'channel', id: plan.id })}>Open the channel</button>}</div>
       {seeds.length > 0 && <p>Starts from {names}{plan.alike && `, and fills itself with titles like ${seeds.length === 1 ? 'it' : 'them'}`}</p>}
       {rules && <p>{wordsFor(rules)}</p>}
+      {!!plan.notGenres?.length && <p>{leavesOut({ notGenres: plan.notGenres })}</p>}
       {!!plan.without?.length && <p>Without {plan.without.map((e) => e.title).join(', ')}</p>}
       {plan.unwatched && <p>Only what you have not watched</p>}
       <h5>{titlesOf(total)} on it now{total > first.length && `, such as these ${first.length}`}</h5>

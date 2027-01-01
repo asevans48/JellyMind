@@ -36,7 +36,7 @@ it('gives up everything that was asked for one search, and nothing else', () => 
   expect(asked.map((a) => a.signal?.aborted)).toEqual([true, true, true, undefined]);
 });
 it('fills in what an older server does not say of a plan', async () => {
-  const { avoid: _, filters: { notGenres: __, ...filters }, ...rest } = EMPTY_PLAN;
+  const { avoid: _, filters: { notGenres: __, notPeople: ___, ...filters }, ...rest } = EMPTY_PLAN;
   const older = { ...rest, filters };
   const index = new RemoteIndex((async (_method, route) => (route === 'read' ? { plan: older, sure: true } : older)) as Ask);
   expect(await index.read('tide', [])).toEqual({ plan: EMPTY_PLAN, sure: true });

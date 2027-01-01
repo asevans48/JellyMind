@@ -67,6 +67,9 @@ export interface ChannelStep {
   /** Titles by name. */
   titles?: string[];
   rules?: ChannelRules;
+  /** Genres that should not be on it, and moods or themes. */
+  notGenres?: string[];
+  avoid?: string[];
   unwatched?: boolean;
   /** False plays only the titles it starts from. */
   alike?: boolean;
@@ -135,6 +138,8 @@ export interface ChannelPlan {
   /** It fills itself with titles like those. */
   alike: boolean;
   rules?: ChannelRules;
+  /** Genres kept off it. */
+  notGenres?: string[];
   unwatched?: boolean;
   /** Titles that the viewer took off it again before it was made. */
   without?: Entry[];

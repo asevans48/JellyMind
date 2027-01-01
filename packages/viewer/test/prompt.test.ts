@@ -122,13 +122,17 @@ it('narrows with what is not wanted, and shows it', async () => {
 it('does not claim to have left out what the index could not', async () => {
   const words = 'no comedies, nothing sad';
   const noModel = await ask(stub({ answer: { leftOut: { genres: true, meaning: false } } }).mind, library, words);
+  // One that left genres out, but did not know of people yet.
+  const genresOnly = stub({ answer: { leftOut: { genres: true, meaning: true } } });
+  const both = { ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, notGenres: ['Comedy'], notPeople: ['Mara Voss'] } };
+  expect(await ask(genresOnly.mind, library, '', { plan: both })).toMatchObject({ unmet: ['Mara Voss'], plan: { filters: { notGenres: ['Comedy'], notPeople: [] } } });
   expect(noModel).toMatchObject({ unmet: ['sad'], plan: { avoid: [], filters: { notGenres: ['Comedy'] } } });
   // A JellyMind server from before this drops what it does not know, and says nothing of it.
   const old = await ask(stub().mind, library, words);
   expect(old).toMatchObject({ unmet: ['Comedy', 'sad'], plan: { avoid: [], filters: { notGenres: [] } } });
 });
 it('takes a plan from before something could be left out', async () => {
-  const { avoid: _, filters: { notGenres: __, ...filters }, ...rest } = EMPTY_PLAN;
+  const { avoid: _, filters: { notGenres: __, notPeople: ___, ...filters }, ...rest } = EMPTY_PLAN;
   const older = { ...rest, filters: { ...filters, genres: ['Drama'] } } as unknown as QueryPlan;
   const m = stub({ answer: { leftOut: { genres: true, meaning: true } } });
   expect((await ask(m.mind, library, '', { plan: older })).plan).toMatchObject({ avoid: [], filters: { genres: ['Drama'], notGenres: [] } });

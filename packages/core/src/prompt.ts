@@ -1,9 +1,8 @@
 import { isBusy, type Asks } from '@jellymind/ai';
-import { GENRE_WORDS, readControl, type Reading } from '@jellymind/app-logic';
+import { GENRE_WORDS, readControl, readWithout, type Reading } from '@jellymind/app-logic';
 import { AskedPlanSchema, EMPTY_PLAN, type QueryPlan } from '@jellymind/contracts';
 import type { TitleIndex } from './text.ts';
 import { plain } from './text.ts';
-import { readWithout } from './without.ts';
 
 /** Names a prompt can refer to. */
 export interface Vocabulary {
@@ -19,7 +18,7 @@ const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, 'an
 const DECADES: Record<string, number> = { twenties: 1920, thirties: 1930, forties: 1940, fifties: 1950, sixties: 1960, seventies: 1970, eighties: 1980, nineties: 1990 };
 /** What is left when everything else was understood. Alone they mean nothing. */
 const FILLER = new Set(
-  ('a an the some any something anything stuff me us i we want wanna to watch see show find get give please can could you put on in of from with and or but that ' +
+  ('a an the some any something anything nothing stuff me us i we want wanna to watch see show find get give please can could you put on in of from with and or but that ' +
     'which is are for my tonight now let lets have has good great nice movie movies film films series shows tv title titles ones only just about but starring by').split(' '),
 );
 
@@ -50,6 +49,7 @@ function read(text: string, vocabulary: Vocabulary, now: Date, whole: boolean): 
   }
   if (like?.plan.intent === 'similar_to') {
     filters.notGenres = less?.notGenres ?? [];
+    filters.notPeople = less?.notPeople ?? [];
     if (less?.type) filters.types = [less.type];
     return { plan, sure: less?.sure ?? true };
   }
@@ -129,6 +129,7 @@ function read(text: string, vocabulary: Vocabulary, now: Date, whole: boolean): 
 
   // What is asked for as well stays: "horror, but not too scary".
   filters.notGenres = less?.notGenres.filter((g) => !filters.genres.includes(g)) ?? [];
+  filters.notPeople = less?.notPeople.filter((p) => !filters.people.includes(p)) ?? [];
 
   const left = rest.trim().split(' ').filter((w) => w && !FILLER.has(w));
   if (left.length) plan.semanticQuery = less || hasFilters(plan) ? tidy(rest) : said;
@@ -137,7 +138,7 @@ function read(text: string, vocabulary: Vocabulary, now: Date, whole: boolean): 
 const tidy = (s: string) => s.trim().replace(/^(?:(?:show|find|get|give|me|us|a|an|the|some|any|one|ones|something|anything|i want|to watch|and|with|about|that|is|are) )+/, '').replace(/(?: (?:and|with|about|from|in|that|is|are|a|the))+$/, '');
 
 export const hasFilters = ({ filters: f, sort }: QueryPlan): boolean =>
-  f.types.length + f.genres.length + f.notGenres.length + f.people.length > 0 || f.unwatchedOnly || f.savedOnly || sort !== 'relevance' ||
+  f.types.length + f.genres.length + f.notGenres.length + f.people.length + f.notPeople.length > 0 || f.unwatchedOnly || f.savedOnly || sort !== 'relevance' ||
   [f.yearFrom, f.yearTo, f.maxRuntimeMinutes, f.minRating, f.list].some((x) => x !== null);
 
 function readCommand(said: string, { titles, lists }: Vocabulary): Reading | undefined {
@@ -173,7 +174,7 @@ avoid holds moods or themes it does not want, one or two words each and without 
 "nothing scary" goes in both when Horror is a known genre: notGenres "Horror" and avoid "scary".
 Both stay empty unless the request itself says no, not, nothing, without, except or less. Never add the opposite of a wish: "something cheerful" avoids nothing.
 Lengths, ages and what was watched are filters and are never avoided: "not too long" is maxRuntimeMinutes 120, "nothing old" is yearFrom, "not seen yet" is unwatchedOnly.
-people holds full names of actors and directors. lexicalQuery holds a title the request names in a search.
+people holds full names of actors and directors. notPeople holds those the request does not want, and they are then not in people: "nothing with Ann Lee", "no Ann Lee movies". A role nobody is named for, as in "a man with no name", is a plot. lexicalQuery holds a title the request names in a search.
 Today is ${now.toISOString().slice(0, 10)}.`;
 
 /** Asks the language model. Undefined when it fails twice, and then the first reading stands. */
@@ -199,22 +200,25 @@ const withoutNo = (s: string | null) => s?.replace(/(?:^|,? (?:but |and )?)\b(?:
 function checked(plan: QueryPlan, v: Vocabulary): QueryPlan {
   const match = (all: readonly string[], name: string | null) => (name ? all.find((x) => plain(x) === plain(name)) : undefined);
   const f = plan.filters;
-  const strangers = f.people.filter((p) => !v.people.has(p.toLowerCase()));
+  const strangers = f.people.filter((p) => !v.people.has(p.toLowerCase()) && !f.notPeople.includes(p));
   const genre = (g: string) => match(v.genres, g) ?? v.genres.find((k) => (GENRE_WORDS[k] ?? []).includes(plain(g)));
   const genres = f.genres.flatMap((g) => genre(g) ?? []);
   // A genre that is asked for is not left out as well. One the library does not know may still be a theme.
   const notGenres = f.notGenres.flatMap((g) => genre(g) ?? []).filter((g) => !genres.includes(g));
   const words = (s: string) => s.toLowerCase().replace(/^(?:(?:not|no|nothing|too|very|so|anything|any|a|an|the) )+/, '').replace(/[.,!]+$/, '').trim();
-  const avoid = [...plan.avoid, ...f.notGenres.filter((g) => !genre(g))].map(words).filter((w) => w && w.length <= 40 && !FILTERED.test(w) && !v.people.has(w));
+  const avoid = [...plan.avoid, ...f.notGenres.filter((g) => !genre(g))].map(words).filter((w) => w && w.length <= 40 && !FILTERED.test(w) && !v.people.has(w.replace(/^(?:with|starring|by|from) /, '')));
+  // A model likes to note whoever is named as wanted too, or as a theme to avoid.
+  const unwanted = [...f.notPeople.map((p) => p.toLowerCase().trim()), ...plan.avoid.map(words)];
+  const notPeople = [...new Set(unwanted.map((w) => w.replace(/^(?:with|starring|by|from) /, '')).flatMap((p) => v.people.get(p) ?? []))];
   const positive = (n: number | null) => (n !== null && n > 0 ? n : null);
   return {
     ...plan,
     // An actor nobody in the library matches is still worth looking for in the text.
-    semanticQuery: [notGenres.length + avoid.length ? withoutNo(plan.semanticQuery) : plan.semanticQuery, ...strangers].filter(Boolean).join(', ') || null,
+    semanticQuery: [notGenres.length + avoid.length + f.notPeople.length ? withoutNo(plan.semanticQuery) : plan.semanticQuery, ...strangers].filter(Boolean).join(', ') || null,
     lexicalQuery: plan.lexicalQuery || null, referenceTitle: plan.referenceTitle || null,
     avoid: [...new Set(avoid)].slice(0, 5),
     filters: {
-      ...f, genres: [...new Set(genres)], notGenres: [...new Set(notGenres)], people: f.people.flatMap((p) => v.people.get(p.toLowerCase()) ?? []),
+      ...f, genres: [...new Set(genres)], notGenres: [...new Set(notGenres)], people: f.people.flatMap((p) => v.people.get(p.toLowerCase()) ?? []).filter((p) => !notPeople.includes(p)), notPeople,
       types: [...new Set(f.types)], list: match(v.lists, f.list) ?? null,
       yearFrom: positive(f.yearFrom), yearTo: positive(f.yearTo), maxRuntimeMinutes: positive(f.maxRuntimeMinutes), minRating: positive(f.minRating),
     },

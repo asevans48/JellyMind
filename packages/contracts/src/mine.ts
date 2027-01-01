@@ -51,6 +51,8 @@ export const channelSchema = <T extends z.ZodType<number>>(Runtime: T) => z.obje
   id: Id.optional(), title: z.string().trim().min(1).max(MOST.channelName, `The name of a channel can have at most ${MOST.channelName} characters`),
   seed: z.int().min(0), unwatched: z.boolean().optional(), reach: z.enum(['close', 'normal', 'wide']).optional(),
   without: z.array(Id).max(MOST.channelTitles, `At most ${n(MOST.channelTitles)} titles can be kept off a channel`).optional(),
+  /** Missing from an app that does not know it, and then the server keeps what it has. An app that does sends an empty list for none. */
+  notGenres: z.array(z.string().max(200)).max(200).optional(),
 }).and(z.union([
   z.object({ items: z.array(Id).min(1).max(MOST.channelTitles, `A channel can start from at most ${n(MOST.channelTitles)} titles`), alike: z.boolean().optional(), rules: z.undefined().optional() }),
   z.object({

@@ -76,6 +76,11 @@ export function storeConformance(name: string, setup: () => Promise<{ open(): Pr
       expect(await found({ genres: ['mystery'], notGenres: ['DRAMA'] })).toEqual(['b']);
       expect(await found({ people: ["o'hara"] })).toEqual(['a']);
       expect(await found({ people: ['100%'] })).toEqual([]);
+      // Nobody named is not them, and part of a name is somebody else.
+      expect(await found({ notPeople: ["neil o'hara"] })).toEqual(['b', 'c', 'd']);
+      expect(await found({ notPeople: ['MARA VOSS', 'Nobody Here'] })).toEqual(['c', 'd']);
+      expect(await found({ notPeople: ['Voss', "Mara Voss\nNeil O'Hara"] })).toEqual(['a', 'b', 'c', 'd']);
+      expect(await found({ people: ['Mara Voss'], notPeople: ["Neil O'Hara"] })).toEqual(['b']);
       expect(await found({ yearFrom: 2020, yearTo: 2021 })).toEqual(['a']);
       expect(await found({ maxRuntime: 7000 })).toEqual(['b']);
       expect(await found({ minRating: 8 })).toEqual(['a']);
@@ -126,6 +131,7 @@ export function storeConformance(name: string, setup: () => Promise<{ open(): Pr
       expect(hits[1]?.score).toBeCloseTo(0.6);
       expect(ids(await store.nearest('m', [1, 0, 0], { types: ['Series'] }, 3))).toEqual(['c']);
       expect(ids(await store.nearest('m', [1, 0, 0], { notGenres: ['drama'] }, 3)).toSorted()).toEqual(['b', 'd']);
+      expect(ids(await store.nearest('m', [1, 0, 0], { notPeople: ['Mara Voss'] }, 3)).toSorted()).toEqual(['c', 'd']);
       expect(await store.nearest('unknown', [1, 0, 0], {}, 3)).toEqual([]);
     });
     it('keeps embedders apart, whatever their size', async () => {

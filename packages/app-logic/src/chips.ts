@@ -18,6 +18,7 @@ export function chipsOf(plan: QueryPlan): Chip[] {
   for (const g of f.genres) add(`genre:${g}`, g, { genres: f.genres.filter((x) => x !== g) });
   for (const g of f.notGenres) add(`not:${g}`, `Not ${g}`, { notGenres: f.notGenres.filter((x) => x !== g) });
   for (const p of f.people) add(`person:${p}`, `With ${p}`, { people: f.people.filter((x) => x !== p) });
+  for (const p of f.notPeople) add(`not-person:${p}`, `Not with ${p}`, { notPeople: f.notPeople.filter((x) => x !== p) });
   const { yearFrom: from, yearTo: to } = f;
   if (from !== null || to !== null) {
     const label = from === null ? `Before ${(to ?? 0) + 1}` : to === null ? `${from} or later` : from === to ? `${from}` : from % 10 === 0 && to === from + 9 ? `${from}s` : `${from}–${to}`;

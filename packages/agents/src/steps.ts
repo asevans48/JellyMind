@@ -1,5 +1,5 @@
 /** Reads a job without a language model. No imports that need one, so the window can use it too. */
-import { hasRules, readWish } from '@jellymind/app-logic';
+import { asSaid, hasRules, readWish, RUNTIMES, wishWithout } from '@jellymind/app-logic';
 import { nameless } from './channel-names.ts';
 import { isListStep, type ChannelEdit, type ChannelStep, type Job, type ListKind, type SortBy, type Step } from './types.ts';
 
@@ -101,9 +101,39 @@ const CALLED = 'called|named|titled';
 const ELSE = /\b(?:list|about|on|in|at|for|to|with|from|of|like|called|named|that|where)\b/i;
 /** Every word of it is a rule. */
 const pure = (text: string) => {
-  const { rules, unwatched, left, notes } = readWish(text);
-  return !left && !notes.length && (hasRules(rules) || unwatched === true);
+  const { rules, unwatched, notGenres, avoid, left, notes } = readWish(text);
+  return !left && !notes.length && !avoid && (hasRules(rules) || unwatched === true || notGenres !== undefined);
 };
+
+/** Where "…, no animation" may begin. */
+const BUT = /(?:\s*,\s*(?:but\s+)?|\s+but\s+|\s+)(?=(?:with\s+)?(?:no|not|nothing|without|except|excluding|minus|anything but|everything but|all but)\s)/gi;
+type Spared = Pick<ChannelStep, 'notGenres' | 'avoid' | 'rules'>;
+/**
+ * Takes what a channel should do without off the words behind "channel": "a comedy channel, no animation, from the 90s".
+ * Only what is plainly that. The rest may be a name or a title, and stays as it was said.
+ */
+function spare(text: string): { said: string; spared?: Spared } {
+  for (const m of text.matchAll(BUT)) {
+    const head = text.slice(0, m.index);
+    const about = /\b(?:channel|station)\b(.*)$/i.exec(head)?.[1];
+    if (about === undefined || (head.match(/["“”]/g)?.length ?? 0) % 2) continue;
+    // "Called Life Without War", "like Anything But Horror". Behind a comma it is no part of a name.
+    if (!m[0].trim() && new RegExp(`(?:^|\\s)(?:${CALLED}|${FROM})(?:\\s|$)`, 'i').test(about)) continue;
+    const tail = text.slice(m.index + m[0].length).replace(/^with\s+/i, '');
+    const less = wishWithout(tail);
+    const after = less?.rest.replace(/^[ ,]+(?:and )?/, '') ?? '';
+    if (!less?.sure || !(after === '' || new RegExp(`^(?:${CALLED}|${FROM}|${WITH}|${FOR})\\s`).test(after))) continue;
+    const { notGenres, avoid, type, short } = less;
+    return {
+      said: `${head} ${asSaid(after, tail)}`.trim(),
+      spared: {
+        ...(notGenres.length ? { notGenres } : {}), ...(avoid.length ? { avoid } : {}),
+        ...(type || short ? { rules: { ...(type ? { type } : {}), ...(short ? { runtimes: RUNTIMES.filter((r) => r <= 120) } : {}) } } : {}),
+      },
+    };
+  }
+  return { said: text };
+}
 
 /** What was said before and after "channel", when the text asks to make one. */
 function channelIn(text: string): { before: string; rest: string } | undefined {
@@ -121,7 +151,8 @@ function channelIn(text: string): { before: string; rest: string } | undefined {
 
 /** Undefined also when nothing was said about the channel but that it should be there. */
 function readChannel(text: string): ChannelStep | undefined {
-  const said = channelIn(text);
+  const { said: wanted, spared } = spare(text);
+  const said = channelIn(wanted);
   if (!said) return undefined;
   const { before, rest } = said;
   let title: string | undefined;
@@ -140,7 +171,7 @@ function readChannel(text: string): ChannelStep | undefined {
   const later = title === undefined && new RegExp(`^(.+?),?\\s+(?:and\\s+)?(?:${CALLED}|call it|name it)\\s+(.+)$`, 'i').exec(what);
   if (later) [what, title] = [later[1] ?? '', later[2]];
   const name = title && unquote(title);
-  const step: ChannelStep = { do: 'channel', ...(name ? { title: name } : {}) };
+  const step: ChannelStep = { do: 'channel', ...(name ? { title: name } : {}), ...spared };
   const only = /^(?:only|just)\s+(.+)$/i.exec(what)?.[1];
   if (only && !pure(what)) [what, step.alike] = [only, false];
   what = unquote(what);
@@ -148,11 +179,13 @@ function readChannel(text: string): ChannelStep | undefined {
   const together = before !== '' && what !== '' && pure(before) && pure(what);
   if (what && !together && new RegExp(`^(?:${FROM})$`, 'i').test(led?.[1] ?? '')) return { ...step, ...(name || !before ? {} : { title: capital(before) }), like: what };
   const both = together ? `${before} ${what}` : what || before;
-  if (!both) return name ? step : undefined;
+  if (!both) return name || spared ? step : undefined;
   if (!name && before && what) step.title = capital(before);
-  if (!pure(both)) return { ...step, find: both };
-  const { rules, unwatched } = readWish(both);
-  return { ...step, title: step.title ?? nameFor(both), rules, ...(unwatched ? { unwatched } : {}) };
+  // A mood is no rule, so titles are looked for instead.
+  if (!pure(both) || spared?.avoid) return { ...step, find: both };
+  const { rules, unwatched, notGenres = [] } = readWish(both);
+  const not = [...new Set([...notGenres, ...(spared?.notGenres ?? [])])];
+  return { ...step, title: step.title ?? nameFor(both), rules: { ...spared?.rules, ...rules }, ...(unwatched ? { unwatched } : {}), ...(not.length ? { notGenres: not } : {}) };
 }
 
 /** What the reader has to know about channels. */
@@ -295,7 +328,7 @@ export function readSteps(text: string, known: (name: string) => boolean, last =
 }
 
 /** Asks to make a channel, whether or not the rest is understood. */
-export const makesChannel = (text: string): boolean => channelIn(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, '')) !== undefined;
+export const makesChannel = (text: string): boolean => channelIn(spare(text.trim().replace(/\s+/g, ' ').replace(/[.?!]+$/, '').replace(POLITE, '')).said) !== undefined;
 
 /** Asks to change or delete a channel. Where a title may be typed as well, it has to be plain: "Drop Station Seven" may be a film. */
 function editsChannel(text: string): boolean {

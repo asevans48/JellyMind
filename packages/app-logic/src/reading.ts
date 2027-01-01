@@ -21,12 +21,13 @@ export interface PlanAnswer extends SearchAnswer {
   /** The title the plan names, and how sure the match is. */
   reference?: { id: string; score: number } | undefined;
   /** Which of the things to leave out were left out. Missing from a JellyMind server that knows nothing of them. */
-  leftOut?: { genres: boolean; meaning: boolean } | undefined;
+  leftOut?: { genres: boolean; meaning: boolean; /** Missing from one that only knows of the others. */ people?: boolean } | undefined;
 }
 
 /** A plan that was stored, or comes from a JellyMind server, from before a plan could leave things out. */
 export const complete = (p: QueryPlan): QueryPlan => ({
-  ...p, avoid: (p.avoid as string[] | undefined) ?? [], filters: { ...p.filters, notGenres: (p.filters.notGenres as string[] | undefined) ?? [] },
+  ...p, avoid: (p.avoid as string[] | undefined) ?? [],
+  filters: { ...p.filters, notGenres: (p.filters.notGenres as string[] | undefined) ?? [], notPeople: (p.filters.notPeople as string[] | undefined) ?? [] },
 });
 
 /** A follow-up such as "only the ones under two hours" adds to what was asked before. */
@@ -43,7 +44,7 @@ export function refine(before: QueryPlan, more: QueryPlan): QueryPlan {
     filters: {
       types: b.types.length ? b.types : a.types,
       // What was said last counts: "no horror" takes back horror, and the other way round.
-      genres: both(a.genres, b.genres, b.notGenres), notGenres: both(a.notGenres, b.notGenres, b.genres), people: both(a.people, b.people),
+      genres: both(a.genres, b.genres, b.notGenres), notGenres: both(a.notGenres, b.notGenres, b.genres), people: both(a.people, b.people, b.notPeople), notPeople: both(a.notPeople, b.notPeople, b.people),
       yearFrom: b.yearFrom ?? (b.yearTo ? null : a.yearFrom), yearTo: b.yearTo ?? (b.yearFrom ? null : a.yearTo),
       maxRuntimeMinutes: b.maxRuntimeMinutes ?? a.maxRuntimeMinutes, minRating: b.minRating ?? a.minRating,
       unwatchedOnly: a.unwatchedOnly || b.unwatchedOnly, savedOnly: a.savedOnly || b.savedOnly, list: b.list ?? a.list,

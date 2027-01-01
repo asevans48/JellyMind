@@ -16,6 +16,8 @@ export interface ChannelSettings {
   reach?: Reach | undefined;
   /** Movies and shows the viewer took off this channel. */
   without?: string[] | undefined;
+  /** Genres kept off it, also of titles added to the library later. Titles the channel starts from stay: the viewer named those. */
+  notGenres?: string[] | undefined;
 }
 export type Reach = 'close' | 'normal' | 'wide';
 /**
@@ -91,9 +93,11 @@ export function boundaryOf(seeds: readonly Card[]): (c: Card) => boolean {
  * `alike` holds the titles like enough to each one the channel starts from, best first. Of those, only the
  * ones inside its boundary join. What the viewer took off is on no channel, not even as a choice of their own.
  */
-export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<ChannelSettings, 'unwatched' | 'without'>, alike: ReadonlyMap<string, readonly string[]> = new Map()): Card[] {
+export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<ChannelSettings, 'unwatched' | 'without' | 'notGenres'>, alike: ReadonlyMap<string, readonly string[]> = new Map()): Card[] {
   const off = new Set(c.without);
-  if (c.rules) return sortCards(filterCards(titles.filter((t) => !t.hidden && !off.has(t.id)), { ...c.rules, watched: c.unwatched ? false : undefined }), 'title');
+  const not = new Set(c.notGenres?.map((g) => g.toLowerCase()));
+  const wanted = (t: Card) => !t.hidden && !off.has(t.id) && !t.genres.some((g) => not.has(g.toLowerCase()));
+  if (c.rules) return sortCards(filterCards(titles.filter(wanted), { ...c.rules, watched: c.unwatched ? false : undefined }), 'title');
   const byId = new Map(titles.map((t) => [t.id, t]));
   const on = new Set(c.items.filter((id) => byId.has(id)));
   if (c.alike) {
@@ -102,7 +106,7 @@ export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<C
     const inside = boundaryOf([...on].flatMap((id) => byId.get(id) ?? []));
     const may = (id: string) => {
       const card = byId.get(id);
-      return card !== undefined && !card.hidden && !off.has(id) && inside(card);
+      return card !== undefined && wanted(card) && inside(card);
     };
     let waiting = [...on].map((id) => (alike.get(id) ?? []).filter(may));
     while (waiting.length && on.size < size) {
@@ -116,6 +120,9 @@ export function channelTitles(titles: readonly Card[], c: ChannelTitles & Pick<C
   }
   return [...on].flatMap((id) => (off.has(id) ? [] : (byId.get(id) ?? [])));
 }
+
+/** What a channel leaves out, as it is shown. Nothing for one that only plays chosen titles, where nothing joins. */
+export const leavesOut = (c: Pick<ChannelDraft, 'notGenres' | 'items' | 'alike'>): string => (c.notGenres?.length && (!c.items || c.alike) ? `Not ${c.notGenres.join(' or ')}` : '');
 
 /** Said of too many titles to mean anything. Shorter words are left out as they are. */
 const COMMON = new Set('about after again against also another back because become becomes been before begins behind being between both came come comes could discover discovers down during each even every face faces find finds first five follow follows forced four from gets gives goes have help helps into just keep keeps know known last later life lives long look looks made make makes many more most much must named need never only other others over past place same season series should show some someone something soon start starts still story take takes than that their them then there these they thing things this those three through time together tries turn turns under until upon very want wants what when where which while will with without work works world would year years young your episode film movie'.split(' '));

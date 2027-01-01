@@ -51,7 +51,7 @@ const world: World = {
     if (!seeds.length && !step.rules && !loose) throw new Refusal(`Nothing in your library is called “${names.join()}”`);
     if (!seeds.length && !step.rules) seeds.push(T('Low Tide'));
     return {
-      plan: { title: step.title ?? `More like ${seeds[0]?.title}`, seeds, alike: step.alike ?? true, total: 5, first: seeds, ...(step.rules ? { rules: step.rules } : {}) },
+      plan: { title: step.title ?? `More like ${seeds[0]?.title}`, seeds, alike: step.alike ?? true, total: 5, first: seeds, ...(step.rules ? { rules: step.rules } : {}), ...(step.notGenres ? { notGenres: step.notGenres } : {}) },
       notes: missing.map((n) => `Not in your library: ${n}`),
     };
   },
@@ -88,7 +88,7 @@ const world: World = {
   changed: () => {},
   explain: () => 'The server could not be reached',
 };
-const step = (x: object) => ({ kind: null, list: null, title: null, find: null, titles: [], by: null, rules: null, ...x });
+const step = (x: object) => ({ kind: null, list: null, title: null, find: null, titles: [], by: null, rules: null, notGenres: [], ...x });
 
 beforeEach(() => {
   lists = [
@@ -266,6 +266,11 @@ describe('channels', () => {
     replies = [{ say: '', steps: [step({ do: 'channel', title: 'Nineties', rules })] }];
     const { task } = await run('some kind of station with the stuff I grew up with');
     expect(task()?.channels).toMatchObject([{ title: 'Nineties', rules: { type: 'Movie', genres: ['Comedy'], decades: [1990] } }]);
+  });
+  it('takes what to leave out from the model', async () => {
+    replies = [{ say: '', steps: [step({ do: 'channel', title: 'Nineties', rules: { type: null, genres: ['Comedy'], anyGenre: false, decades: [], unwatched: false }, notGenres: ['Animation'] })] }];
+    const { task } = await run('a station of laughs, and spare me the cartoons');
+    expect(task()?.channels).toMatchObject([{ rules: { genres: ['Comedy'] }, notGenres: ['Animation'] }]);
   });
   it('does what it can alone when the model is of no help', async () => {
     replies = Array.from({ length: 3 }, () => ({ say: '', steps: [step({ do: 'add', list: 'Nothing', find: 'comedies' })] }));

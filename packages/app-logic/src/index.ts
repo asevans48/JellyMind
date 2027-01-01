@@ -10,6 +10,7 @@ export * from './control.ts';
 export * from './listening.ts';
 export * from './audience.ts';
 export * from './channels.ts';
+export * from './without.ts';
 export * from './wish.ts';
 export * from './reading.ts';
 export * from './moods.ts';

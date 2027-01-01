@@ -66,6 +66,12 @@ describe('reading a prompt without a language model', () => {
     ["I don't want anything sad", { avoid: ['sad'] }],
     ['dramas, nothing too sad or violent', { avoid: ['sad', 'violent'], filters: { genres: ['Drama'] } }],
     ['something like Low Tide but not too dark', { intent: 'similar_to', referenceTitle: 'low tide', avoid: ['dark'] }],
+    ['no Mara Voss movies', { filters: { notPeople: ['Mara Voss'] } }],
+    ['comedies, nothing with Mara Voss', { filters: { genres: ['Comedy'], notPeople: ['Mara Voss'] } }],
+    ['no westerns or Mara Voss, please', { filters: { notGenres: ['Western'], notPeople: ['Mara Voss'] } }],
+    ['no westerns and with Mara Voss', { filters: { notGenres: ['Western'], people: ['Mara Voss'] } }],
+    ['nothing but Mara Voss movies', { filters: { types: ['Movie'], people: ['Mara Voss'] } }],
+    ['something like Low Tide without Mara Voss', { intent: 'similar_to', referenceTitle: 'low tide', filters: { notPeople: ['Mara Voss'] } }],
     // These are filters, and nothing to avoid.
     ['a comedy, not too long', { filters: { genres: ['Comedy'], maxRuntimeMinutes: 120 } }],
     ['comedies, not watched', { filters: { genres: ['Comedy'], unwatchedOnly: true } }],
@@ -74,11 +80,12 @@ describe('reading a prompt without a language model', () => {
     ['a short one before bed, nothing scary', { semanticQuery: 'before bed', avoid: ['scary'], filters: { notGenres: ['Horror'], maxRuntimeMinutes: 95 } }],
     ['a short one before bed nothing scary', { semanticQuery: 'before bed', avoid: ['scary'], filters: { notGenres: ['Horror'], maxRuntimeMinutes: 95 } }],
     ['a detective show, but not too dark', { semanticQuery: 'detective', avoid: ['dark'], filters: { types: ['Series'] } }],
+    ['a heist without Mara Voss', { semanticQuery: 'heist', filters: { notPeople: ['Mara Voss'] } }],
     ['a heist, no clowns', { semanticQuery: 'heist', avoid: ['clowns'] }],
     ['not dark and funny', { semanticQuery: 'funny', avoid: ['dark'] }],
   ])('leaves out, and has the rest worked out: %s', (text, want) => expect(read(text)).toEqual({ plan: plan(want), sure: false }));
   it.each(['a man with no name', 'a man who is not violent', 'a world where nothing sad happens', 'two sisters, not friends, who run a hotel', 'movies with no one in them'])(
-    'does not take a plot for something to leave out: %s', (text) => expect(read(text).plan).toMatchObject({ avoid: [], filters: { notGenres: [] } }));
+    'does not take a plot for something to leave out: %s', (text) => expect(read(text).plan).toMatchObject({ avoid: [], filters: { notGenres: [], notPeople: [] } }));
   it('knows a title with a "no" in it', () => {
     expect(read('no way back')).toEqual({ plan: plan({ lexicalQuery: 'no way back' }), sure: true });
     expect(read('play no way back').plan).toMatchObject({ intent: 'play', avoid: [] });
@@ -124,8 +131,12 @@ describe('asking the language model', () => {
       semanticQuery: 'detective story, but not too dark', avoid: ['too dark', 'Dark', 'long', 'nothing scary', 'mara voss'],
       filters: { genres: ['Comedy'], notGenres: ['cartoons', 'Comedy', 'Superhero'] },
     }));
-    // A genre the library does not know is avoided as a theme. Lengths have a filter, and people cannot be left out.
-    expect(await planPrompt('x', llm, v)).toEqual(plan({ semanticQuery: 'detective story', avoid: ['dark', 'scary', 'superhero'], filters: { genres: ['Comedy'], notGenres: ['Animation'] } }));
+    // A genre the library does not know is avoided as a theme. Lengths and people have filters.
+    expect(await planPrompt('x', llm, v)).toEqual(plan({ semanticQuery: 'detective story', avoid: ['dark', 'scary', 'superhero'], filters: { genres: ['Comedy'], notGenres: ['Animation'], notPeople: ['Mara Voss'] } }));
+  });
+  it('leaves out only people the library names, and does not look for them as well', async () => {
+    const llm = new Scripted(plan({ filters: { genres: ['Comedy'], people: ['Mara Voss', 'Nobody Here'], notPeople: ['mara voss', 'Nobody Here'] } }));
+    expect(await planPrompt('x', llm, v)).toEqual(plan({ filters: { genres: ['Comedy'], notPeople: ['Mara Voss'] } }));
   });
   it('asks for every field, and has no defaults in what it sends', async () => {
     let sent: { system: string; schema: z.ZodType } | undefined;
@@ -138,6 +149,7 @@ describe('asking the language model', () => {
     const text = JSON.stringify(z.toJSONSchema(sent?.schema as z.ZodType));
     expect(text).toMatch(/"required":\[[^\]]*"avoid"/);
     expect(text).toMatch(/"required":\[[^\]]*"notGenres"/);
+    expect(text).toMatch(/"required":\[[^\]]*"notPeople"/);
     expect(text).not.toContain('"default"');
     expect(sent?.system).toContain('notGenres');
   });

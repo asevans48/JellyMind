@@ -26,7 +26,9 @@ const under = (m: number): Test => (p) => f(p).maxRuntimeMinutes === m;
 const not = (...g: string[]): Test => (p) => f(p).notGenres.toSorted().join() === g.toSorted().join() && !f(p).genres.some((x) => g.includes(x));
 /** Each word is one to avoid, and none is looked for. */
 const avoids = (...words: string[]): Test => (p) => words.every((w) => p.avoid.some((a) => a.includes(w)) && !`${p.semanticQuery}`.toLowerCase().includes(w));
-const nothingLeftOut: Test = (p) => !p.avoid.length && !f(p).notGenres.length;
+const nothingLeftOut: Test = (p) => !p.avoid.length && !f(p).notGenres.length && !f(p).notPeople.length;
+/** Left out, and not looked for as well. */
+const notWith = (...names: string[]): Test => (p) => f(p).notPeople.toSorted().join() === names.toSorted().join() && !f(p).people.some((x) => names.includes(x)) && !names.some((n) => `${p.semanticQuery} ${p.lexicalQuery}`.includes(n));
 const unwatched: Test = (p) => f(p).unwatchedOnly;
 
 /** The last part says which must be right without a language model too. */
@@ -68,10 +70,15 @@ const CASES: [string, Test, 'both' | 'model'][] = [
   ['dramas, nothing sad', and(genre('Drama'), avoids('sad')), 'both'],
   ['something like low tide, but not too dark', and(named('similar_to', 'low tide'), avoids('dark')), 'both'],
   ['a heist movie, no clowns', and(about('heist'), avoids('clown')), 'both'],
+  ['thrillers, nothing with Mara Voss', and(genre('Thriller'), notWith('Mara Voss')), 'both'],
+  ['no teo lindqvist movies', notWith('Teo Lindqvist'), 'both'],
+  ['a heist without Ivo Harrow or Mara Voss', and(about('heist'), notWith('Ivo Harrow', 'Mara Voss')), 'both'],
+  ['dramas with Mara Voss, no animation', and(genre('Drama'), not('Animation'), notWith(), (p) => f(p).people.join() === 'Mara Voss'), 'both'],
   ['a comedy, not too long', and(genre('Comedy'), (p) => (f(p).maxRuntimeMinutes ?? 0) > 0, nothingLeftOut), 'both'],
   ['a man with no name rides into town', and(about('name', 'rides', 'stranger', 'nameless'), nothingLeftOut), 'both'],
   ['something cheerful for a rainy day', and(about('cheer', 'rain'), nothingLeftOut), 'both'],
   ['I had enough of blood and guts, give me a gentle mystery', and(genre('Mystery'), (p) => p.avoid.some((a) => /blood|gor|guts|viol/.test(a))), 'model'],
+  ['a mystery please, I cannot stand Ivo Harrow', and(genre('Mystery'), notWith('Ivo Harrow')), 'model'],
   ['put that ferry movie on', named('play', 'ferry'), 'model'],
   ['we are in the mood for the kind of film second sun is', named('similar_to', 'second sun'), 'model'],
   ['old black and white crime pictures', and(genre('Crime'), about('black')), 'model'],

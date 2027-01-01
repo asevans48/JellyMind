@@ -1,5 +1,5 @@
 import {
-  channelTitles, closest, finishedAt, fitting, FLOORS, hashOf, historyOf, hitsByWord, likeness, LINEUP, lineupOf, startedAt, tasteOf, titleOf,
+  channelTitles, closest, finishedAt, fitting, FLOORS, hashOf, historyOf, hitsByWord, likeness, LINEUP, lineupOf, moodOf, startedAt, tasteOf, titleOf,
   type Card, type Channel, type ChannelDraft, type Entry, type Hit, type Library, type Lineup,
 } from '@jellymind/app-logic';
 import type { LibraryService } from './library.ts';
@@ -49,8 +49,8 @@ const OFFERED = 60;
 const open = ({ unwatched }: Channel, on: readonly Card[]) => on.filter((c) => !unwatched || !c.played);
 
 type Found = { channel: Channel; reason?: string };
-/** Titles for what was typed, and the genres it names. Undefined without an index. */
-export type Meaning = (text: string) => Promise<{ hits: Hit[]; genres: string[] } | undefined>;
+/** Titles for what was typed, and the genres it names. `spared` when moods it does not want were left out. Undefined without an index. */
+export type Meaning = (text: string) => Promise<{ hits: Hit[]; genres: string[]; spared?: boolean } | undefined>;
 /** Titles that stand out as like one, best first, down to a score of `atLeast`. Undefined without an index that knows it. */
 export type Near = (id: string, atLeast: number) => Promise<Hit[] | undefined>;
 /** The titles on a channel. */
@@ -140,6 +140,12 @@ export class ChannelService {
     const byId = new Map(among.filter((c) => !c.hidden).map((c) => [c.id, c]));
     const asked = (await this.#meaning(text).catch(() => undefined))?.hits.filter((h) => byId.has(h.id));
     return closest(asked?.length ? asked : hitsByWord([...byId.values()], text)).slice(0, SEEDS).flatMap((h) => byId.get(h.id) ?? []);
+  }
+  /** The same without titles that are plainly of these moods or about these things. Undefined when nothing can tell. */
+  async seedsSparing(text: string, avoid: readonly string[], among: readonly Card[]): Promise<Card[] | undefined> {
+    const byId = new Map(among.filter((c) => !c.hidden).map((c) => [c.id, c]));
+    const asked = await this.#meaning(`${text}${avoid.map((a) => (moodOf(a) ? `, not too ${a}` : `, no ${a}`)).join('')}`).catch(() => undefined);
+    return asked?.spared ? closest(asked.hits.filter((h) => byId.has(h.id))).slice(0, SEEDS).flatMap((h) => byId.get(h.id) ?? []) : undefined;
   }
   /** Names of titles that may suit a request, best first, for a language model to choose from. */
   async namesFor(text: string): Promise<string[]> {
