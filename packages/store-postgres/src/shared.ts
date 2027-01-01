@@ -11,6 +11,9 @@ export async function createSharing(run: Run, schema: string): Promise<void> {
   // The term is unique, so that taking the lock waits for writes of the one before, and renewing it does not: see `check`.
   await run(`CREATE TABLE IF NOT EXISTS ${schema}.worker (
     one boolean PRIMARY KEY CHECK (one), term bigint NOT NULL UNIQUE, holder text NOT NULL, name text NOT NULL, since timestamptz NOT NULL, until timestamptz NOT NULL)`);
+  // The row is there before anybody asks for the lock. Were it made by the first to ask, several that start at the same moment
+  // would all try, and the two unique columns let only one of them off without an error. Here they come one after another.
+  await run(`INSERT INTO ${schema}.worker SELECT true, 0, '', '', '-infinity', '-infinity' WHERE NOT EXISTS (SELECT 1 FROM ${schema}.worker)`);
   await run(`CREATE TABLE IF NOT EXISTS ${schema}.versions (part text PRIMARY KEY, version bigint NOT NULL)`);
 }
 
@@ -20,7 +23,7 @@ export class PostgresLock implements WorkerLock {
   readonly #t: string;
   /** Another one after each start, so that a process never takes itself for the one before it. */
   readonly #me = randomUUID();
-  /** Goes up each time the lock is taken. Undefined while this process does not have it. */
+  /** Goes up each time the lock is taken, from 0 for never. Undefined while this process does not have it. */
   #term: string | undefined;
   #required = false;
   readonly forMs: number;
@@ -42,9 +45,8 @@ export class PostgresLock implements WorkerLock {
     this.#required = true;
     // One that is this process's own already was taken by a question whose answer never came.
     const [r] = await this.#run(
-      `INSERT INTO ${this.#t} AS w (one, term, holder, name, since, until) VALUES (true, 1, $1, $2, clock_timestamp(), clock_timestamp() + $3::int * interval '1 ms')
-       ON CONFLICT (one) DO UPDATE SET term = w.term + 1, holder = excluded.holder, name = excluded.name, since = clock_timestamp(), until = clock_timestamp() + $3::int * interval '1 ms'
-       WHERE w.until < clock_timestamp() OR w.holder = $1 RETURNING term`, [this.#me, name, this.forMs]);
+      `UPDATE ${this.#t} SET term = term + 1, holder = $1, name = $2, since = clock_timestamp(), until = clock_timestamp() + $3::int * interval '1 ms'
+       WHERE until < clock_timestamp() OR holder = $1 RETURNING term`, [this.#me, name, this.forMs]);
     this.#term = r && String(r['term']);
     return r !== undefined;
   }
@@ -95,7 +97,7 @@ export class PostgresShared implements Shared {
   async look(): Promise<Look> {
     const [r] = await this.#quick(
       `SELECT extract(epoch FROM clock_timestamp()) * 1000 AS now, (SELECT json_object_agg(part, version) FROM ${this.#s}.versions) AS versions,
-         (SELECT json_build_object('name', name, 'holds', until > clock_timestamp(), 'mine', holder = $1, 'since', to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) FROM ${this.#s}.worker) AS worker`, [this.lock.me]);
+         (SELECT json_build_object('name', name, 'holds', until > clock_timestamp(), 'mine', holder = $1, 'since', to_char(since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) FROM ${this.#s}.worker WHERE term > 0) AS worker`, [this.lock.me]);
     const worker = r?.['worker'] as Look['worker'] | null;
     return { now: Number(r?.['now']), versions: { items: 0, vectors: 0, themes: 0, genres: 0, ...(r?.['versions'] as Partial<Look['versions']> | null) }, ...(worker ? { worker } : {}) };
   }

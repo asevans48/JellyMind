@@ -1,6 +1,7 @@
 import { LockLost, type IndexItem, type StoredItem } from '@jellymind/store';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { connect, PostgresStore, type Database } from '../src/index.ts';
+import { createSharing, PostgresLock } from '../src/shared.ts';
 import { PostgresViewers } from '../src/viewers.ts';
 import { pglite } from './pglite.ts';
 
@@ -9,6 +10,21 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const item = (id: string, title = id): StoredItem => ({
   hash: `${id} ${title}`, text: title, item: { id, type: 'Movie', title, genres: [], tags: [], people: [], studios: [], overview: '', collections: [] } satisfies IndexItem,
 });
+
+/** A process whose writes are held up on their way until told, after they got their number. */
+function holdUp(db: Database, schema: string) {
+  let go!: () => void;
+  let numbered!: () => void;
+  const [gate, has] = [new Promise<void>((r) => (go = r)), new Promise<void>((r) => (numbered = r))];
+  const viewers = new PostgresViewers({
+    ...db, run: async (sql, values) => {
+      if (sql.includes('nextval')) return db.run(sql, values).finally(() => numbered());
+      if (/^\s*(INSERT|WITH)/.test(sql)) await gate;
+      return db.run(sql, values);
+    },
+  }, schema);
+  return { viewers, has, go };
+}
 
 /** Two processes on one database. Here they take turns on one connection, so nothing really happens at once: see below for that. */
 describe('two processes on one index', () => {
@@ -26,6 +42,9 @@ describe('two processes on one index', () => {
 
   it('lets one of them work, however often both ask', async () => {
     expect((await one.shared.look()).worker).toBeUndefined();
+    // Opening it once more changes nothing.
+    await PostgresStore.open({ db, lockMs: LOCK_MS });
+    expect(await db.run('SELECT term FROM jellymind.worker')).toEqual([{ term: 0 }]);
     expect(await Promise.all([one, two, one].map((s, i) => s.shared.lock.take(`p${i}`)))).toEqual([true, false, true]);
     expect((await two.shared.look()).worker).toMatchObject({ name: 'p2', holds: true });
     expect(await two.shared.lock.renew()).toBe(false);
@@ -107,20 +126,7 @@ describe('two processes on one index', () => {
   describe('writes for one viewer', () => {
     const ada = { source: 's', viewer: 'ada' };
     const rating = (value: number, id = 'a') => ({ kind: 'rating', id, value });
-    /** A process whose writes are held up on their way until told, after they got their number. */
-    const heldUp = () => {
-      let go!: () => void;
-      let numbered!: () => void;
-      const [gate, has] = [new Promise<void>((r) => (go = r)), new Promise<void>((r) => (numbered = r))];
-      const viewers = new PostgresViewers({
-        ...db, run: async (sql, values) => {
-          if (sql.includes('nextval')) return db.run(sql, values).finally(() => numbered());
-          if (/^\s*(INSERT|WITH)/.test(sql)) await gate;
-          return db.run(sql, values);
-        },
-      }, 'jellymind');
-      return { viewers, has, go };
-    };
+    const heldUp = () => holdUp(db, 'jellymind');
     it('end with the later one, though the earlier one arrives last', async () => {
       const slow = heldUp();
       const earlier = slow.viewers.put(ada, [rating(1), rating(1, 'only here')]);
@@ -168,6 +174,46 @@ describe('two processes on one index', () => {
       expect((await one.viewers.rows(ada)).filter((r) => r.kind === 'rating')).toEqual([rating(2, 'b'), rating(7, 'c')]);
       expect(await one.viewers.count(ada, 'rating', [])).toBe(2);
     });
+    it('stay deleted one by one as well, also when they are the first of their row', async () => {
+      const slow = heldUp();
+      const earlier = slow.viewers.put(ada, [rating(1), rating(1, 'b')]);
+      await slow.has;
+      await two.viewers.remove(ada, 'rating', ['a']);
+      slow.go();
+      await earlier;
+      expect(await one.viewers.rows(ada)).toEqual([rating(1, 'b')]);
+      // So does an older copy from a device that was asked for before, and not one asked for after.
+      const copy = heldUp();
+      const adding = copy.viewers.add(ada, [rating(1, 'c')]);
+      await copy.has;
+      await two.viewers.remove(ada, 'rating', ['c']);
+      copy.go();
+      await adding;
+      expect(await one.viewers.rows(ada)).toEqual([rating(1, 'b')]);
+      await two.viewers.add(ada, [rating(4, 'c')]);
+      expect(await one.viewers.rows(ada)).toEqual([rating(1, 'b'), rating(4, 'c')]);
+      // That one was there, so deleting it is for good.
+      await two.viewers.remove(ada, 'rating', ['c']);
+      await one.viewers.add(ada, [rating(4, 'c')]);
+      expect(await one.viewers.rows(ada)).toEqual([rating(1, 'b')]);
+      await one.viewers.put(ada, [rating(5)]);
+      expect((await two.viewers.rows(ada))[0]).toEqual(rating(5));
+    });
+    it('leave nothing behind for a row that never came', async () => {
+      const left = async () => (await db.run('SELECT id FROM jellymind.viewer_rows ORDER BY id')).map((r) => r['id']);
+      await one.viewers.put(ada, [rating(1)]);
+      // The first time anything is deleted it also tidies up, which finds nothing yet.
+      await one.viewers.remove(ada, 'rating', ['a', 'never', 'never', 'nor this']);
+      expect(await left()).toEqual(['a', 'never', 'nor this']);
+      const viewers = one.viewers as PostgresViewers;
+      await viewers.tidy();
+      expect(await left()).toHaveLength(3);
+      await two.viewers.put(ada, [rating(2, 'nor this')]);
+      await viewers.tidy(-1000);
+      // What was deleted after it was there stays marked.
+      expect(await left()).toEqual(['a', 'nor this']);
+      expect(await one.viewers.rows(ada)).toEqual([rating(2, 'nor this')]);
+    });
     it('hold for a channel too, and the one that came too late is no error', async () => {
       const channel = (value: string, viewer = 'ada') => ({ id: 'c', viewer, shared: true, deleted: false, value });
       await two.viewers.putChannel('s', channel('first'));
@@ -184,13 +230,15 @@ describe('two processes on one index', () => {
   it('adds what is new to the tables of an earlier version, and keeps their rows', async () => {
     const who = { source: 's', viewer: 'v' };
     await one.viewers.put(who, [{ kind: 'rating', id: 'a', value: 1 }]);
-    await db.run('ALTER TABLE jellymind.viewer_rows DROP COLUMN written');
+    await db.run('ALTER TABLE jellymind.viewer_rows DROP COLUMN written, DROP COLUMN early');
     await db.run('ALTER TABLE jellymind.vectors DROP COLUMN written');
     await db.run('DROP TABLE jellymind.worker, jellymind.versions');
     const again = await PostgresStore.open({ db });
     expect(await again.viewers.rows(who)).toHaveLength(1);
     await again.viewers.put(who, [{ kind: 'rating', id: 'a', value: 2 }]);
     expect((await again.viewers.rows(who))[0]?.value).toBe(2);
+    await again.viewers.remove(who, 'rating', ['a', 'b']);
+    expect(await again.viewers.rows(who)).toEqual([]);
     expect((await again.shared.look()).versions.items).toBe(0);
   });
 });
@@ -218,6 +266,30 @@ describe.skipIf(!url)('two processes on a Postgres server', () => {
     const got = await Promise.all(all.map((s, i) => s.shared.lock.take(`p${i}`)));
     expect(got.filter(Boolean)).toHaveLength(1);
   });
+  it('gives it to one of them on a database where nobody ever had it, time after time, and refuses the others without an error', async () => {
+    // Connections that are open already, or they would not ask at the same moment.
+    const all = Array.from({ length: 8 }, () => connect(url ?? '', { most: 1 }));
+    await Promise.all(all.map((db) => db.run('SELECT 1')));
+    const [first] = all as [Database];
+    const wrong: unknown[] = [];
+    for (let round = 0; round < 40; round++) {
+      const fresh = `${schema}_${round}`;
+      try {
+        await first.transaction(async (run) => {
+          await run(`CREATE SCHEMA ${fresh}`);
+          await createSharing(run, fresh);
+        });
+        const got = await Promise.allSettled(all.map((db, i) => new PostgresLock(db.run, fresh).take(`p${i}`)));
+        const failed = got.flatMap((g) => (g.status === 'rejected' ? [String(g.reason)] : []));
+        const taken = got.filter((g) => g.status === 'fulfilled' && g.value).length;
+        if (failed.length || taken !== 1) wrong.push({ round, taken, failed });
+      } finally {
+        await first.run(`DROP SCHEMA IF EXISTS ${fresh} CASCADE`);
+      }
+    }
+    await Promise.all(all.map((db) => db.close()));
+    expect(wrong).toEqual([]);
+  }, 30_000);
   it('makes whoever takes over wait for a write that is under way, but not the renewal', async () => {
     const [old, next] = [await open(300), await open(300)];
     await old.shared.lock.take('old');
@@ -244,6 +316,33 @@ describe.skipIf(!url)('two processes on a Postgres server', () => {
     await taking;
     expect(taken).toBe(true);
     await expect(old.upsert([item('a')])).rejects.toThrow(LockLost);
+    await db.close();
+  });
+  it('keeps a row deleted though the write that makes it arrives last, and never has two block each other', async () => {
+    const [a, b] = [await open(), await open()];
+    const who = { source: 's', viewer: 'v' };
+    const later = (id: string, value: unknown) => ({ kind: 'later', id, value });
+    const db = connect(url ?? '');
+    for (let round = 0; round < 10; round++) {
+      const slow = holdUp(db, schema);
+      const earlier = slow.viewers.put(who, [later(`x${round}`, 1), later(`y${round}`, 1)]);
+      await slow.has;
+      await b.viewers.remove(who, 'later', [`x${round}`]);
+      slow.go();
+      await earlier;
+      expect((await a.viewers.rows(who)).filter((r) => r.id.endsWith(String(round))).map((r) => r.id)).toEqual([`y${round}`]);
+    }
+    // Many at once, in different orders, for rows that are there and not.
+    const ids = Array.from({ length: 30 }, (_, i) => `m${i}`);
+    await Promise.all(Array.from({ length: 40 }, (_, i) => {
+      const some = (i % 3 ? ids : ids.toReversed()).filter((_id, n) => (n + i) % 4);
+      const { viewers } = i % 2 ? a : b;
+      return i % 5 === 4 ? viewers.remove(who, 'later') : i % 2 === (i >> 2) % 2 ? viewers.put(who, some.map((id) => later(id, i))) : viewers.remove(who, 'later', some);
+    }));
+    await (b.viewers as PostgresViewers).tidy(-1000);
+    expect(await a.viewers.rows(who)).toEqual(await b.viewers.rows(who));
+    await b.viewers.remove(who, 'later', ids);
+    expect((await a.viewers.rows(who)).filter((r) => r.id.startsWith('m'))).toEqual([]);
     await db.close();
   });
   it('ends with the later of two writes, whatever connection is faster', async () => {

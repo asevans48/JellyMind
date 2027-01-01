@@ -490,6 +490,51 @@ Typed and spoken prompts enter the same pipeline once speech is text.
 Results render progressively: hybrid results for the raw text appear immediately, then update when
 the plan arrives. The LLM never blocks the first paint.
 
+**What to leave out** (built 2027-01-01). A plan has two fields for it, and both the rules and the
+language model fill them.
+
+- `filters.notGenres`: titles of these genres do not appear. "Comedies, no animation", "anything but
+  musicals", "without westerns", "no horror, westerns or musicals". A title is of a genre exactly when a
+  search for that genre finds it: the library's own genres, those named by tags, those matched with 7 of
+  10 or more, and what the viewer set by hand over all of it. A title with only a touch of western stays.
+  The chip reads "Not Animation".
+- `avoid`: moods or themes to steer away from. "Not too dark", "nothing sad", "a heist, no clowns". Such
+  titles rank lower and the plainest are gone. The chips read "Less dark" and "Less about clowns". This
+  needs vectors; without a search model only the genres work, and no chip is shown for the rest.
+- A few mood words also leave out a genre when they are said flatly: scary (and frightening, creepy,
+  spooky, terrifying) is Horror, romantic (soppy, cheesy, sentimental) is Romance, funny is Comedy.
+  "Nothing scary" gives both chips; "not too scary" only steers, so "horror but not too scary" works.
+  So does "no westerns and not too scary", which keeps horror.
+  Dark, sad and violent name no genre.
+- "No shows" means movies and "not too long" means under two hours. A plot or a title is not a
+  negation: "a man with no name", "a world without war". What the rules are unsure of goes to the model.
+- Removing a chip brings the titles back. A follow-up narrows what is shown, and the later word wins:
+  "horror", then "no horror", drops the wish.
+- The Console's agents use the same plan ("a playlist of drama movies, no mysteries"), and mark picks
+  made by mood as uncertain. Channels and their rules do not know it. People cannot be left out.
+- *How steering works.* A mood is looked for with a fuller phrase, since one word finds other things
+  ("dark" also finds night scenes): "a dark, bleak and grim story" told dark titles apart far better. A
+  title is dropped when it is close to what is avoided (one standard deviation above the library's
+  average) and closer to that than to what was asked for; the rest are ordered by wanted minus avoided.
+  Tried with the built-in model on 52 invented titles, 12 descriptions against 4 moods:
+
+  | Rule | Unwanted titles in the first 8 | Good titles pushed out of the first 8 |
+  |---|---|---|
+  | Nothing | 15% | 3% |
+  | Drop what is closer to the avoided than the wanted | 8% | 2% |
+  | The same, and rank by wanted minus avoided (built) | 5% | 7% |
+  | Drop everything fairly close to the avoided | 3% | 9% |
+
+  With nothing to compare with ("dramas, nothing sad", or "like X but not too dark") titles plainly of
+  that mood are dropped and the order stays; if that would drop more than half, only the extremes go and
+  the mildest come first.
+- *Limits.* Closeness is measured against the library's average, so a library with nothing dark still
+  loses a few of its darkest titles. At most five things to avoid count in one search. Not tried on a
+  real library.
+- *Versions that do not match.* A search answers with what was really left out, and the app shows chips
+  only for that. An older server drops the new fields silently, so the titles stay and no chip claims
+  otherwise. An older app with a newer server gets the titles left out without a chip.
+
 Planner implementation: the planner sits behind an interface with two providers.
 
 - **Default: the owner's AI server.** OpenAI-compatible chat completions with a JSON-schema
@@ -996,10 +1041,21 @@ the library, a stop with requests under way, and the short load test with two pr
 - *The order of writes.* Each write of a viewer or to a channel takes a number from the database when
   it arrives and replaces only what has a lower one; deleting goes by the same rule. A "delete all"
   keeps its number too, for each viewer and kind, and rows with a lower one count as deleted when they
-  are read, without a migration or another statement. One case is left: the very first write of a row,
-  held up at one process while deleting that same row finishes at another, stays (adding to Watch later
-  and taking it off at once). Closing it means changing the rule that an older copy may be added after
-  such a delete.
+  are read, without a migration or another statement. The last case is closed since 2027-01-01: the
+  very first write of a row, held up at one process while deleting that same row finishes at another
+  (adding to Watch later and taking it off at once). Deleting rows by id now leaves a mark for those
+  that are not there yet (a column `early`, added when the store opens), and a write numbered before
+  the mark cannot go over it. A mark is about 310 bytes and is forgotten after an hour; each process
+  tidies at its first such delete and then at most once an hour, without blocking anyone. Deleting
+  1,000 rows that are not there takes 5.4 ms instead of 0.9 ms. DuckDB has one process and needs none
+  of it.
+- *Starting together on a new database.* Found on GitHub on 2027-01-01, where a test that had passed
+  by luck of timing failed: the first process to ask made the lock's row, and several asking at the very
+  same moment on a database that never had one collided on the row's second unique column, so one of
+  them stopped with an error instead of following. The row is now made with its table, in the step
+  that lets only one process at a time set the database up, with term 0 for "nobody ever had it", and
+  taking the lock is a plain update of it. A test asks with eight connections at once on 40 new schemas;
+  against the old code it failed on GitHub in 15 of the 40 with that error, and passes with the new.
 - *Both roles on Postgres* takes the lock too and works only when nobody else does, so after a crash a
   single process may wait up to 20 seconds before its background work goes on. It answers meanwhile.
 - *A worker* opens its port for `/health` and `/v1/status` only. On Postgres it finds and names themes
@@ -1598,9 +1654,9 @@ watching screen is skipped: one connection is one viewer.
 |---|---|
 | Built | Prompts read into a plan by rules first, and by the language model only when words are left over. Each part of the plan is a chip that can be removed. Follow-ups that narrow the results, a panel of genres, recent prompts and examples, "play …" and "continue …", and typed commands in the player (`/`) |
 | When it acts | Only on Enter, never while typing. A guessed name is announced as the closest match |
-| Rules alone (`pnpm eval:prompts`) | 28 of 28 invented prompts, 0.3 ms each |
-| With the AI server's `fast` model | 34 of 36. It missed "a short one before bed, nothing scary" and "a detective show, but not too dark": a plan cannot yet say what to leave out |
-| Time for the language model | 4 to 8 s for one request, 12.6 s median with three at once. Results from the rules show first and are replaced only when the model reads something different |
+| Rules alone (`pnpm eval:prompts`) | 40 of 40 invented prompts, 0.3 ms each (28 before things could be left out) |
+| With the AI server's `fast` model | 34 of 36 at first. It missed "a short one before bed, nothing scary" and "a detective show, but not too dark", because a plan could not say what to leave out. Since it can (section 4.5): 46 of 47 on 2027-01-01, both of those right; the one miss was "put that ferry movie on". The model was asked for 18 of the 47 |
+| Time for the language model | 4 to 8 s for one request, 12.6 s median with three at once (13 s median and 35 s at the slowest in the run of 2027-01-01). Results from the rules show first and are replaced only when the model reads something different |
 | Read-only check on the live server | Passed, reads only |
 | Not covered | Prompts written by the owner. The 36 were invented together with the rules, so real prompts will do worse |
 
@@ -1675,8 +1731,8 @@ Still to do before a public release:
     same once at start and in Settings, when the index did not start and the files or the version are not
     there. Neither downloads or runs anything. Without it the app plays and finds titles by the words in
     their titles and descriptions; search by meaning, recommendations and speech are missing. Shipping
-    Microsoft's files inside the app would spare people the step, and is the owner's decision, because it
-    means accepting Microsoft's terms for passing them on. Not seen: a real PC without the runtime (that the
+    Microsoft's files inside the app would spare people the step and means accepting Microsoft's terms
+    for passing them on; the owner decided on 2027-01-01 to keep pointing to Microsoft. Not seen: a real PC without the runtime (that the
     index stops there is expected, not observed), the installer's question on screen, a really old runtime.
     Seen on GitHub's Windows, which has 14.52: the installer finds it, and reports it missing when told to
     look under a key that does not exist; the app shows its message when told to look in an empty folder.
@@ -1701,6 +1757,9 @@ Still to do before a public release:
     published at the tag of each version (1.31.1, and 1.23.2 for Intel Macs; the two differ). Each package
     carries the notices of its version, `licences/sources.txt` has the addresses and checksums, and
     packaging stops when a new version has none.
+  - *Seen once and not again:* on 2027-01-01 the end-to-end part with a JellyMind server failed at its first
+    sign-in on this Mac, with "The configured username is not a user on this server", while the other
+    parts ran beside it. It passed alone right afterwards and in the round before. Not looked into.
   - *The models in the packaged app:* each run now requires the search model to have covered every title and
     the speech model to answer. Windows and both Macs let a voice of the system say "play night ferry",
     and the model heard it; Linux has no voice and hears a tone.
@@ -1787,6 +1846,8 @@ it is used with read-only mode off.
 | 22 | Clustering? | Settled by the owner: later. What it needs is put in now: requests that need nothing from the one before, shared things (places at the AI server, a viewer's data, channels) behind interfaces with a one-process form and a Postgres form, and roles that can be split. Running several processes is built after everything else in section 4.11 |
 | 23 | Replace Jellyfin with a server of our own, or put JellyMind inside it? | Settled by the owner on 2026-12-29: neither. Jellyfin stays the media server: it finds and names the files, converts what a device cannot play, and serves every other Jellyfin app in the house. JellyMind runs beside it as its own process, so one can stop or be updated without the other. Dropping Jellyfin would free a few hundred megabytes on a small machine and none of the work of converting video. What a viewer owns is kept by a neutral viewer and media server id, so another media source later needs no change to the tables |
 | 24 | Who converts video for a Fire TV or phone, which cannot do it themselves? | Settled by the owner on 2026-12-29: Jellyfin. The device says what it can play and Jellyfin sends the file as it is, repackaged, or converted. JellyMind's server runs no ffmpeg and is not in the stream. The alternative was a converter inside JellyMind's server: a second ffmpeg competing with Jellyfin's on the same small machine, and a second place to set limits |
+| 25 | Does the Windows app ship Microsoft's Visual C++ runtime, which its search model needs? | Settled by the owner on 2027-01-01: no. The installer and the app say when it is missing and point to Microsoft's download (section 6.8). Shipping the files would mean accepting Microsoft's terms for passing them on |
+| 26 | When does the phone app start? | Settled by the owner on 2027-01-01: not yet. The smaller desktop and server items come first, and the phone app starts on the owner's word, best after Android Studio's setup is finished so that both systems are built together |
 
 ## 9. References
 

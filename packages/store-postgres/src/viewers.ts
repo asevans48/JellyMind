@@ -11,6 +11,8 @@ export async function createViewerTables(run: Run, schema: string): Promise<void
   // Which write a row is from. The database hands the numbers out, so they count for every process alike.
   await run(`CREATE SEQUENCE IF NOT EXISTS ${schema}.writes`);
   for (const table of ['viewer_rows', 'channels']) await addColumn(run, schema, table, 'written', 'bigint NOT NULL DEFAULT 0');
+  // Deleted before it was ever there.
+  await addColumn(run, schema, 'viewer_rows', 'early', 'boolean NOT NULL DEFAULT false');
 }
 
 /**
@@ -18,6 +20,11 @@ export async function createViewerTables(run: Run, schema: string): Promise<void
  * any deleted row. A row from an earlier write counts as deleted, also when it only got here afterwards.
  */
 const CLEARED = '';
+/**
+ * Deleting a row that is not there leaves one that says so, for as long as a write from before it may still be on its way.
+ * That is seconds at most. Kept for good it would be a row for whatever anybody asks to delete.
+ */
+const EARLY_MS = 60 * 60_000;
 
 const channelOf = (r: Record<string, unknown>): ChannelRow => ({
   id: String(r['id']), viewer: String(r['viewer']), shared: r['shared'] === true, deleted: r['deleted'] === true, value: r['value'],
@@ -29,6 +36,8 @@ export class PostgresViewers implements ViewerStore {
   readonly #rows: string;
   readonly #channels: string;
   readonly #numbers: string;
+  /** When the early ones were last tidied up by this process. */
+  #tidied = -Infinity;
   /** The last write asked for, for each viewer and each channel that has one under way. */
   readonly #turns = new Map<string, Promise<unknown>>();
   constructor(db: Database, schema: string) {
@@ -73,30 +82,48 @@ export class PostgresViewers implements ViewerStore {
       `SELECT count(*) AS n FROM ${this.#rows} r WHERE source = $1 AND viewer = $2 AND kind = $3 AND ${this.#there('$3')} AND id <> ALL($4::text[])`, [source, viewer, kind, except]);
     return Number(r?.['n']);
   }
-  async #insert(who: Who, rows: readonly ViewerRow[], then: string): Promise<void> {
+  async #insert(who: Who, rows: readonly ViewerRow[], on: string): Promise<void> {
     // One statement may change a row only once, so of two for the same thing the last counts.
     const unique = [...new Map(rows.map(({ kind, id, value }) => [JSON.stringify([kind, id]), { kind, id, value }])).values()];
     // In one order, so that two devices of a viewer never wait for each other.
     await this.#numbered(this.#viewer(who), (number) => this.#db.run(
       `INSERT INTO ${this.#rows} AS r (source, viewer, kind, id, value, changed, written) SELECT $1, $2, kind, id, value, clock_timestamp(), $4::bigint FROM jsonb_to_recordset($3::jsonb) AS n(kind text, id text, value jsonb) ORDER BY kind, id
-       ON CONFLICT (source, viewer, kind, id) ${then}`, [who.source, who.viewer, json(unique), number]));
+       ON CONFLICT (source, viewer, kind, id) DO UPDATE SET value = excluded.value, changed = excluded.changed, written = excluded.written, early = false WHERE ${on}`, [who.source, who.viewer, json(unique), number]));
   }
   put(who: Who, rows: readonly ViewerRow[]): Promise<void> {
-    return this.#insert(who, rows, 'DO UPDATE SET value = excluded.value, changed = excluded.changed, written = excluded.written WHERE r.written < excluded.written');
+    return this.#insert(who, rows, 'r.written < excluded.written');
   }
   add(who: Who, rows: readonly ViewerRow[]): Promise<void> {
-    return this.#insert(who, rows, 'DO NOTHING');
+    // Something that was deleted without being here was never here, so an older copy of it may still come.
+    return this.#insert(who, rows, 'r.early AND r.written < excluded.written');
   }
   async remove(who: Who, kind: string, ids?: readonly string[]): Promise<void> {
+    if (ids) return this.#removeThese(who, kind, ids);
     // Locked in the order in which `put` does, or the two could wait for each other. A row that is deleted already gets the
     // number too, so that a write from before this one does not bring it back.
     await this.#numbered(this.#viewer(who), (number) => this.#db.run(
-      `WITH these AS MATERIALIZED (SELECT id FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND kind = $3 AND written < $4::bigint${ids ? ' AND id = ANY($5::text[])' : ''} ORDER BY id FOR UPDATE)${ids ? '' : `,
+      `WITH these AS MATERIALIZED (SELECT id FROM ${this.#rows} WHERE source = $1 AND viewer = $2 AND kind = $3 AND written < $4::bigint ORDER BY id FOR UPDATE),
        cleared AS (INSERT INTO ${this.#rows} AS c (source, viewer, kind, id, changed, written) VALUES ($1, $2, '${CLEARED}', $3, clock_timestamp(), $4::bigint)
-         ON CONFLICT (source, viewer, kind, id) DO UPDATE SET changed = excluded.changed, written = excluded.written WHERE c.written < excluded.written)`}
+         ON CONFLICT (source, viewer, kind, id) DO UPDATE SET changed = excluded.changed, written = excluded.written WHERE c.written < excluded.written)
        UPDATE ${this.#rows} r SET value = NULL, changed = CASE WHEN r.value IS NULL THEN r.changed ELSE clock_timestamp() END, written = $4::bigint
        FROM these WHERE r.source = $1 AND r.viewer = $2 AND r.kind = $3 AND r.id = these.id`,
-      [who.source, who.viewer, kind, number, ...(ids ? [ids] : [])]));
+      [who.source, who.viewer, kind, number]));
+  }
+  /** Also those that are not there: the write that makes one may have been asked for before, and still be on its way. */
+  async #removeThese(who: Who, kind: string, ids: readonly string[]): Promise<void> {
+    await this.#numbered(this.#viewer(who), (number) => this.#db.run(
+      `INSERT INTO ${this.#rows} AS r (source, viewer, kind, id, changed, written, early) SELECT $1, $2, $3, id, clock_timestamp(), $4::bigint, true FROM (SELECT DISTINCT id FROM unnest($5::text[]) AS id) AS n ORDER BY id
+       ON CONFLICT (source, viewer, kind, id) DO UPDATE SET value = NULL, changed = CASE WHEN r.value IS NULL AND NOT r.early THEN r.changed ELSE excluded.changed END, written = excluded.written WHERE r.written < excluded.written`,
+      [who.source, who.viewer, kind, number, ids]));
+    if (performance.now() - this.#tidied < EARLY_MS) return;
+    this.#tidied = performance.now();
+    // Nobody waits for it, and it waits for nobody: one in use is left for the next time.
+    void this.tidy().catch(() => {});
+  }
+  /** Forgets early deletions from longer ago than this. */
+  async tidy(ms = EARLY_MS): Promise<void> {
+    await this.#db.run(
+      `DELETE FROM ${this.#rows} WHERE ctid = ANY(ARRAY(SELECT ctid FROM ${this.#rows} WHERE early AND changed < clock_timestamp() - $1::float8 * interval '1 millisecond' FOR UPDATE SKIP LOCKED))`, [ms]);
   }
 
   async channels({ source, viewer }: Who): Promise<ChannelRow[]> {
