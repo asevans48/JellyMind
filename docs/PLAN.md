@@ -1931,6 +1931,8 @@ it is used with read-only mode off.
 | 24 | Who converts video for a Fire TV or phone, which cannot do it themselves? | Settled by the owner on 2026-12-29: Jellyfin. The device says what it can play and Jellyfin sends the file as it is, repackaged, or converted. JellyMind's server runs no ffmpeg and is not in the stream. The alternative was a converter inside JellyMind's server: a second ffmpeg competing with Jellyfin's on the same small machine, and a second place to set limits |
 | 25 | Does the Windows app ship Microsoft's Visual C++ runtime, which its search model needs? | Settled by the owner on 2027-01-01: no. The installer and the app say when it is missing and point to Microsoft's download (section 6.8). Shipping the files would mean accepting Microsoft's terms for passing them on |
 | 26 | When does the phone app start? | Settled by the owner on 2027-01-01: not yet. The smaller desktop and server items come first, and the phone app starts on the owner's word, best after Android Studio's setup is finished so that both systems are built together |
+| 27 | When is the sign-in kept on the Fire TV encrypted? | Settled by the owner on 2027-01-02: after the TV app has run on the real stick. It needs a native module of our own around Vega's keystore, which only a stick can prove |
+| 28 | Is the browser inside the Fire TV app built? | Settled by the owner on 2027-01-02: one video is tried on the real stick first, with the trial build. If it plays, the browser is built; if it stalls as on the virtual device, the idea is dropped |
 
 ## 9. References
 
