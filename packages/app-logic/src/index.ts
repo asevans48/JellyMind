@@ -14,3 +14,4 @@ export * from './without.ts';
 export * from './wish.ts';
 export * from './reading.ts';
 export * from './moods.ts';
+export * from './rules.ts';

@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Focusable } from './remote.tsx';
+import { Focusable, standing } from './remote.tsx';
 import { color, type } from './theme.ts';
 
 /**
@@ -34,9 +34,13 @@ export function Field({ label, value, about, secret = false, first = false, bare
   };
   useEffect(() => {
     if (!typing) return undefined;
+    standing.typing = true;
     // Back closes the keyboard and leaves the focus in the text field, which nobody can see.
     const hidden = Keyboard.addListener('keyboardDidHide', close);
-    return () => hidden.remove();
+    return () => {
+      standing.typing = false;
+      hidden.remove();
+    };
   }, [typing]);
   return (
     <View style={styles.field}>

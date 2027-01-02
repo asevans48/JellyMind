@@ -22,6 +22,8 @@ export type Page =
   | { name: 'channels'; id?: string }
   /** Renames or deletes one of the viewer's own. */
   | { name: 'channel'; id: string }
+  /** Changes what is on one of them, or makes a new one from rules. */
+  | { name: 'edit-channel'; id?: string }
   /** What was watched or started, and the question before a title is taken out of it. */
   | { name: 'history' } | { name: 'forget'; id: string }
   | { name: 'search' } | { name: 'mine' } | { name: 'account' };
@@ -30,6 +32,8 @@ export interface Desk {
   go(view: Page): void;
   /** Back to the page before this one. */
   leave(): void;
+  /** To this page, with nothing behind it but Home. */
+  turnTo(view: Page): void;
   open(card: Card): void;
   /** Plays a title. For a show, the episode that is next. */
   play(id: string, fromStart?: boolean, on?: OnAir): void;
@@ -187,12 +191,13 @@ export const Message = ({ children }: { children: ReactNode }) => {
   return <View style={styles.message}><Text style={[type.body, styles.centred]}>{children}</Text></View>;
 };
 /** The same with somewhere to go, for a page that would leave the viewer without anything to stand on. */
-export const Nothing = ({ text }: { text: string }) => {
+export const Nothing = ({ text, children }: { text: string; children?: ReactNode }) => {
   const { go } = useDesk();
   return (
     <View style={[styles.message, styles.nothing]}>
       <Text style={[type.body, styles.centred]}>{text}</Text>
       <Button first icon="search" label="Search your library" about={text} onPress={() => go({ name: 'search' })} />
+      {children}
     </View>
   );
 };

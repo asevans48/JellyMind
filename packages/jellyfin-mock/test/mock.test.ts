@@ -212,6 +212,12 @@ describe('spec validation', () => {
     ['a misspelt field', '/Sessions/Playing', { ItemID: item('Low Tide').Id }],
   ])('rejects %s', async (_, path, body) => expect(await send(path, body)).toBe(400));
   it('rejects an unknown query parameter', async () => expect(await send('/Items?parentID2=1')).toBe(400));
+  it('sends a route elsewhere when it is told to', async () => {
+    mock.elsewhere.set('GET /Items', 'http://127.0.0.1:1');
+    const response = await fetch(`${mock.url}/Items?limit=1`, { redirect: 'manual' });
+    expect([response.status, response.headers.get('location')]).toEqual([307, 'http://127.0.0.1:1/Items?limit=1']);
+    mock.elsewhere.clear();
+  });
   it('rejects a route that does not exist', async () => expect(await send('/Movies/Everything')).toBe(404));
 });
 

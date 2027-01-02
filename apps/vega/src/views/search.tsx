@@ -1,29 +1,19 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
 import { facts, searchIdeas, type Card } from '@jellymind/app-logic';
 import { explain } from '../logic/problems.ts';
-import { Search } from '../logic/search.ts';
+import { MANY, Search } from '../logic/search.ts';
 import { about } from '../logic/title.ts';
 import { mayStart } from '../logic/viewer.ts';
 import { Field } from './field.tsx';
 import { Grid, type Section } from './grid.tsx';
 import { Button, titlesOf, useDesk } from './parts.tsx';
 import { useAnnounced } from './speaker.tsx';
-import { color, PAGE, safe, screen, type } from './theme.ts';
+import { color, PAGE, safe, type } from './theme.ts';
+import { heightOf, Understood } from './understood.tsx';
 
 const TOP = 172;
-/** A line of what was understood. As much room as it needs is known only by its letters. */
-const CHIPS = 46;
-const linesOf = (labels: readonly string[]): number => {
-  let [lines, used] = [labels.length ? 1 : 0, 0];
-  for (const l of labels) {
-    const width = 70 + l.length * 7.5;
-    if (used && used + width > screen.width - PAGE - safe.x) [lines, used] = [lines + 1, 0];
-    used += width;
-  }
-  return lines;
-};
-
 export function SearchPage() {
   const { viewer, go, open, play, say } = useDesk();
   const search = useMemo(() => new Search(viewer.seeker), [viewer]);
@@ -57,7 +47,8 @@ export function SearchPage() {
   const none = s.phase === 'done' && !s.titles.length && !s.episodes.length;
   const title = s.command ? 'Nothing is playing' : none ? `Nothing found for “${s.text}”` : `Results for “${s.text}”`;
   const { chips } = s;
-  const top = TOP + CHIPS * linesOf(chips.map((c) => c.label));
+  const top = TOP + heightOf(chips);
+  const [words, setWords] = useState('');
   const how = s.command ? 'That works while something plays, with the keys of the remote.' : s.thinking ? 'Reading your request…' : s.how;
   const count = s.titles.length + s.episodes.length;
   useAnnounced(s.phase === 'done' && !s.thinking ? `${none || s.command ? title : `${titlesOf(count)} found for “${s.text}”`}. ${how}` : undefined);
@@ -65,7 +56,8 @@ export function SearchPage() {
   return (
     <View style={StyleSheet.absoluteFill}>
       <View style={styles.head}>
-        <View style={styles.top}>
+        {/* What lies below reaches further to the right, and Right would lead there. */}
+        <TVFocusGuideView trapFocusRight style={styles.top}>
           <View style={styles.box}>
             <Field first bare handle={field} label="Search" about="A title, a person, or what it is about" value={typed} example="A title, a person, or what it is about" onFocus={() => setFocused(undefined)}
               change={(text) => {
@@ -76,7 +68,17 @@ export function SearchPage() {
           {s.phase === 'done' && !s.command && found.some(mayStart) && (
             <Button icon="channels" label="Make a channel from this" hint="It starts from what was found, and fills itself with titles like it" onFocus={() => setFocused(undefined)} onPress={make} />
           )}
-        </View>
+          {s.phase === 'done' && !s.command && !start && s.titles.length > MANY && search.narrows && (
+            <View style={styles.narrow}>
+              <Field bare label="Narrow these down" about="Such as: only unwatched, under 2 hours" value={words} example="Narrow these down" change={setWords} onFocus={() => setFocused(undefined)} done={() => {
+                // With few titles left there is nothing to narrow, and this goes away.
+                field.current?.focus();
+                setWords('');
+                search.narrow(words);
+              }} />
+            </View>
+          )}
+        </TVFocusGuideView>
         {s.phase !== 'idle' && (
           <>
             <Text style={[type.medium, styles.title]} numberOfLines={1}>{title}</Text>
@@ -86,15 +88,10 @@ export function SearchPage() {
         )}
       </View>
       {chips.length > 0 && (
-        <View style={[styles.start, styles.wrap]}>
-          {chips.map((c) => (
-            <Button key={c.id} icon="close" label={c.label} spoken={`Understood as: ${c.label}`} hint="Takes it away, to find more" onFocus={() => setFocused(undefined)}
-              onPress={() => {
-                field.current?.focus();
-                search.without(c.without);
-              }} />
-          ))}
-        </View>
+        <Understood chips={chips} top={TOP} onFocus={() => setFocused(undefined)} take={(plan) => {
+          field.current?.focus();
+          search.without(plan);
+        }} />
       )}
       {start && (
         <View style={[styles.start, { top }]}>
@@ -118,7 +115,8 @@ export function SearchPage() {
 const styles = StyleSheet.create({
   head: { position: 'absolute', left: PAGE, right: safe.x, top: safe.y + 14, gap: 5 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  box: { width: 520 },
+  box: { flex: 1 },
+  narrow: { width: 190 },
   title: { marginTop: 9 },
   start: { position: 'absolute', left: PAGE, right: safe.x, top: TOP, flexDirection: 'row' },
   ideas: { position: 'absolute', left: PAGE, right: safe.x, top: 108, gap: 14 },

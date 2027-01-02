@@ -525,8 +525,8 @@ language model fill them.
   genre becomes that genre ("scary" is Horror, and the chat says so), another counts only when the first
   titles are chosen, and the chat says that later joiners are not checked. Not built: lasting moods for a
   channel (a new question to the index, and an answer for when the index is away), people left out of a
-  channel, changing what an existing channel leaves out from the chat, and the Fire TV's wording for it
-  (it honours the setting through shared code).
+  channel, and changing what an existing channel leaves out from the chat. The television says and
+  edits what a channel leaves out since 2027-01-02 (section "Fire TV: the second batch").
 - *Channels and versions that do not match.* New app and new server: works on every device. Old app, new
   server: the channel shows with nothing left out, and the server keeps the setting when the old app
   renames or edits it. New app, old server: saving such a channel is refused ("older version. Update it
@@ -1318,8 +1318,9 @@ model's choice of channel is checked against the real ones.
 Channels are kept on this device, one file per server and viewer, or on the JellyMind server when there is
 one (section 4.11, item 3). Nothing is written to Jellyfin.
 
-Left out: programmes that start at fixed times whether or not anyone watches, the rule editor on the
-Fire TV app (it shows, plays, starts, renames and deletes channels).
+Left out: programmes that start at fixed times whether or not anyone watches, and choosing a channel's
+titles by hand on the Fire TV app (it shows, plays, starts, renames and deletes channels, and since
+2027-01-02 makes and changes them from rules).
 
 Taking single titles off a channel, built 2026-12-31: "take X off the … channel", "remove X from the
 channel …", "don't play X on …", and "put X back on …", for one title or several, with a model or
@@ -1453,10 +1454,19 @@ Open, and to settle before the app is used daily:
 
 - *The sign-in is not encrypted.* Vega gives JavaScript no lasting keystore, so the viewer's Jellyfin token is
   in the app's own storage, which other apps cannot read but which is plain. A small native module around
-  Vega's keystore would be the safe way. The password is never kept.
+  Vega's keystore would be the safe way. The password is never kept. Looked at again on 2027-01-02: SDK
+  2.0.15159 has a keystore for native code only, and the npm packages for secrets are missing for Vega or
+  need a key that would lie beside the data. So it takes a small C++ module of our own (a key that cannot
+  be exported, encrypting and decrypting the saved sign-in, moving the plain one over) and proof on a
+  real stick. Not built.
 - *Redirects.* Vega follows them whatever the app says, so the client's "follow none" cannot be enforced
-  there. Answers from another address than the one asked are thrown away for the JellyMind server. For
-  requests to Jellyfin it is not yet known whether the sign-in is sent along to where a redirect leads.
+  there. Answers from another address than the one asked are thrown away, for the JellyMind server and
+  for Jellyfin, and the app says why. Settled on the virtual device on 2027-01-02, with the mock sending
+  a request on to another port of the same host (another host name is untried): a read is followed
+  without the token. A sign-in with a password that is answered with a 307 does pass the password on;
+  the app refuses the answer, but the password has arrived. Little more is lost by that, since the server
+  that redirected had the password already. Asking with an empty sign-in first would prevent it, and is
+  not built.
 - *Cleartext* is allowed for every address, as a home server's cannot be known in advance. Whether the
   Appstore accepts that is unknown.
 
@@ -1499,8 +1509,8 @@ Built 2026-12-30, on the virtual device against the mock and a JellyMind server 
 - *Channels.* The guide has a row per channel with what is on and the next three titles with their start
   and end times. Select plays the channel from its place and goes on by itself with the player's
   countdown; the place is kept as on the desktop. Channel search is the desktop's. "Start a channel from
-  this" on a film's or show's page saves a seed channel, once. The rule editor stays on the desktop;
-  renaming and deleting came later (see "Fire TV: the leftovers").
+  this" on a film's or show's page saves a seed channel, once. Renaming and deleting came later (see
+  "Fire TV: the leftovers"), and the rule editor after that (see "Fire TV: the second batch").
 - *My list.* What was saved, Watch later in its order, the playlists made in JellyMind and the
   collections. Jellyfin's own playlists cannot be listed with a viewer's sign-in, on any app.
 - *See all* ends a Home row of more than six titles and opens it as a grid.
@@ -1534,7 +1544,7 @@ Built 2026-12-30, on the virtual device against the mock.
   viewer's Jellyfin account for all devices, one request per title, and not to be undone. It clears
   everything at once; single titles are the desktop's.
 - *Search* shows the parts it understood, such as "Under 2 hours", and Select takes one away. Narrowing
-  by more words is not built.
+  by more words came on 2027-01-02 (see "Fire TV: the second batch").
 - *The screen reader (VoiceView).* By Amazon's Vega documentation: everything that takes the focus has a
   label, a role and a hint, and messages, errors, what the player does and the countdown are announced.
   Seen on the virtual device: Vega's text banner showed the right words for Home, cards, a title's page,
@@ -1557,9 +1567,9 @@ such title was said to have been "watched". Now a pick is never its own reason, 
 the viewer did: watched, saved, started, rated, or that it is in their playlists.
 
 A Home row that was left goes back to its start after a moment, so it no longer shows only its "See all"
-card. Coming straight back, or back from a film or a page, keeps the card. The rule editor for channels is not
-on the television; "make a channel from this search" and taking single titles out of the history came later
-(see "Fire TV: the leftovers").
+card. Coming straight back, or back from a film or a page, keeps the card. "Make a channel from this search"
+and taking single titles out of the history came later (see "Fire TV: the leftovers"), the rule editor
+for channels after that.
 
 ### Fire TV: the leftovers
 
@@ -1593,8 +1603,8 @@ on the real stick, look there first.** The walk no longer depends on which title
 (it failed when the day changed, UTC).
 
 Not verified: the new buttons by VoiceView (they have spoken names, and are not in the walk's spoken
-part), and all of it on a real stick. Still not on the television: the rule editor, and narrowing lists
-by text.
+part), and all of it on a real stick. The rule editor and narrowing lists by text came in the second
+batch, below.
 
 ### Fire TV: a web browser inside the app, tried
 
@@ -1629,6 +1639,42 @@ Seen twice on the virtual device, 2026-12-31, both times while other heavy work 
 from the page that renames or deletes a channel, the guide had no focus, and the walk's next keys went
 elsewhere. Alone on the machine the walk passes. Either the walk's fixed waits are too short on a busy
 machine or the guide can lose the focus; to look at with the stick in hand.
+
+The cause was found on 2027-01-02, and it could have happened on a slow stick (next section).
+
+### Fire TV: the second batch
+
+Built 2027-01-02, when the owner asked for the open Fire TV things; on the virtual device with the mock,
+146 pictures in the walk.
+
+- *Channels from rules, with the remote.* "New channel" is in the guide's head and on the empty guide,
+  and "Change what is on it" on the page of an own channel. Lines for name, type, genres (any of or all
+  of), leave out, year, rating, runtime, only what I have not watched, and for everyone; a channel that
+  fills itself has add titles like these, how close, leave out, unwatched and for everyone. The count and
+  the posters follow every change before saving. A channel without a name is called after its rules, a
+  line with only one possible value is hidden, and Back leaves without saving and says so. The words and
+  choices of the rules are shared with the desktop (`packages/app-logic/src/rules.ts`). Choosing titles by
+  hand stays on the desktop.
+- *What a channel leaves out* is in the guide's row ("5 titles · Not Romance"), in its spoken name and on
+  its page.
+- *Search with things left out.* "Not Romance", "Not with Mara Voss" and "Less dark" show and can be taken
+  away. What the server did not honour is named ("Could not leave out …", proven by a unit test only).
+- *Narrowing by more words.* "Narrow these down" stands beside search results of more than 3 titles and in
+  lists and "See all" pages of more than 6, with chips and, in lists, "Show all". When narrowing fails,
+  what was found stays. The server sends at most 60 titles, and the page says so.
+- *The guide without a focus,* seen three times on a busy machine, had three causes: the focus was sent
+  for only about 1.2 seconds and then given up; a key pressed meanwhile cancelled it; and the "Loading…"
+  cell was replaced while it had the focus, so the ring showed and no direction key led away. The guide
+  now keeps trying until the focus lands and the cell stays the same one, and every page checks four
+  times a second and gives a lost focus back. The walk waits for the ring in the picture, not for a time.
+- *Faults the walk found and that are fixed:* Down went to "Delete channel", the guide's first cell went
+  dead while loading, and Down skipped the chips.
+- *The walk* has parts that run alone (`--only rules`, `--only row`, `--only redirects`). On a Mac on
+  battery it has to run under `caffeinate -i`: idle sleep broke one run.
+
+Only a real stick can show: whether the focus holds at its speed and whether the check is noticeable, how
+the editor reads from a couch, typing with the real keyboard or by voice, and how VoiceView speaks the
+new pages (the walk has no spoken pictures of the editor or of narrowing).
 
 ### 6.1 Phase 0 results
 

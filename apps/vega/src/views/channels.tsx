@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { TVFocusGuideView, useTVEventHandler } from '@amazon-devices/react-native-kepler';
-import { facts, guideCells, nothingOn, progress, whyFits } from '@jellymind/app-logic';
+import { facts, guideCells, leavesOut, nothingOn, progress, whyFits } from '@jellymind/app-logic';
 import type { ChannelCard, ChannelPage, ChannelSearch } from '@jellymind/viewer';
 import { explain } from '../logic/problems.ts';
 import { aloud } from '../logic/spoken.ts';
 import { Field } from './field.tsx';
 import { Icon } from './icons.tsx';
 import { Button, Message, Nothing, Progress, titlesOf, useDesk } from './parts.tsx';
-import { Focusable } from './remote.tsx';
+import { Focusable, standing as stands } from './remote.tsx';
 import { useAnnounced } from './speaker.tsx';
 import { color, PAGE, ROOM, safe, screen, type } from './theme.ts';
 
@@ -23,8 +23,8 @@ const TOP = 134;
 const MINUTE = 60_000;
 /** A letter can follow at any moment. */
 const PAUSE_MS = 300;
-/** How often, and how many times, the focus is sent to a row that Vega has yet to draw. */
-const [AGAIN_MS, TIMES] = [80, 15];
+/** How often the focus is sent to a row that Vega has yet to draw. It has to be there this often in a row: Vega may move it once more. */
+const [AGAIN_MS, LANDED] = [80, 3];
 
 /** Two rows fit. The one with the focus comes first, except for the last, which has the one before it above. */
 const offsetOf = (index: number, count: number) => ROW * Math.max(0, Math.min(index, count - 2));
@@ -48,6 +48,7 @@ interface RowProps {
 }
 function GuideRow({ card, page, now, fit, first, press, change, onFocus, hold }: RowProps) {
   const { channel } = card;
+  const called = aloud(facts(channel.title, leavesOut(channel)));
   const cells = page ? guideCells(page.lineup.slice(0, CELLS), now) : [];
   const state = card.current ? (page?.lineup[0]?.position ? 'Watching' : 'Watched last') : titlesOf(card.count);
   return (
@@ -55,29 +56,34 @@ function GuideRow({ card, page, now, fit, first, press, change, onFocus, hold }:
       <View style={styles.name}>
         {card.automatic && <Icon name="spark" size={14} color={color.secondary} fill />}
         <Text style={[type.medium, styles.shrinks, card.current && { color: color.primary }]} numberOfLines={1}>{channel.title}</Text>
-        <Text style={[type.small, styles.shrinks]} numberOfLines={1}>{facts(state, card.shared && 'Shared', fit && whyFits(fit))}</Text>
+        <Text style={[type.small, styles.shrinks]} numberOfLines={1}>{facts(state, card.shared && 'Shared', leavesOut(channel), fit && whyFits(fit))}</Text>
       </View>
       <TVFocusGuideView autoFocus trapFocusRight style={styles.cells}>
-        {cells.length ? cells.map((c, i) => (
+        {/* One that waits is the same one that plays later. Made anew while it has the focus, Vega would show the ring on it and no key would lead away. */}
+        {(cells.length ? cells : [undefined]).map((c, i) => (
           // By its place: what is on changes, and the focus stays.
-          <Focusable key={i} first={first && i === 0} handle={i ? undefined : hold} label={aloud(i ? `${facts(c.name, c.more, c.when)}. ${channel.title}` : `${channel.title}. On now: ${facts(c.name, c.more, c.when, c.part && `${c.part.left} left`)}`)} hint="Plays the channel from here. The menu button opens the title's page" onPress={() => page && press(page, c.entry)} onFocus={() => onFocus(i)} style={[styles.cell, i === 0 && styles.on, !!change && i === CELLS - 1 && styles.last]}>
-            <Text style={type.small} numberOfLines={1}>{c.when}</Text>
-            <Text style={type.title} numberOfLines={2}>{c.name}</Text>
-            <Text style={type.small} numberOfLines={2}>{c.more}</Text>
-            {i === 0 && (
-              <View style={styles.foot}>
-                <Text style={[type.small, { color: color.primary }]} numberOfLines={1}>{facts('On now', c.part && `${c.part.left} left`)}</Text>
-                {c.part && <Progress value={progress(c.entry)} />}
-              </View>
-            )}
+          <Focusable
+            key={i} first={first && i === 0} handle={i ? undefined : hold} onFocus={() => onFocus(i)} onPress={() => page && c && press(page, c.entry)} hint={c && "Plays the channel from here. The menu button opens the title's page"}
+            label={!c ? `${called}. ${page ? nothingOn(page) : 'Loading'}` : aloud(i ? `${facts(c.name, c.more, c.when)}. ${channel.title}` : `${called}. On now: ${facts(c.name, c.more, c.when, c.part && `${c.part.left} left`)}`)}
+            style={c ? [styles.cell, i === 0 && styles.on, !!change && i === CELLS - 1 && styles.last] : [styles.cell, styles.whole, !!change && styles.less]}
+          >
+            {c ? (
+              <>
+                <Text style={type.small} numberOfLines={1}>{c.when}</Text>
+                <Text style={type.title} numberOfLines={2}>{c.name}</Text>
+                <Text style={type.small} numberOfLines={2}>{c.more}</Text>
+                {i === 0 && (
+                  <View style={styles.foot}>
+                    <Text style={[type.small, { color: color.primary }]} numberOfLines={1}>{facts('On now', c.part && `${c.part.left} left`)}</Text>
+                    {c.part && <Progress value={progress(c.entry)} />}
+                  </View>
+                )}
+              </>
+            ) : <Text style={type.body} numberOfLines={2}>{page ? nothingOn(page) : 'Loading…'}</Text>}
           </Focusable>
-        )) : (
-          <Focusable key={0} first={first} handle={hold} label={`${channel.title}. ${page ? nothingOn(page) : 'Loading'}`} onFocus={() => onFocus(0)} style={[styles.cell, styles.whole, !!change && styles.less]}>
-            <Text style={type.body} numberOfLines={2}>{page ? nothingOn(page) : 'Loading…'}</Text>
-          </Focusable>
-        )}
+        ))}
         {change && (
-          <Focusable key="change" label={`Change ${channel.title}`} hint="Gives it another name, or deletes it" onPress={change} onFocus={() => onFocus(CHANGING)} style={[styles.cell, styles.change]}>
+          <Focusable key="change" label={`Change ${channel.title}`} hint="Gives it another name, changes what is on it, or deletes it" onPress={change} onFocus={() => onFocus(CHANGING)} style={[styles.cell, styles.change]}>
             <Icon name="more" size={20} color={color.text} />
           </Focusable>
         )}
@@ -100,6 +106,8 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
   const [now, setNow] = useState(Date.now);
   /** The channel the focus belongs to when the page is shown again. */
   const wanted = useRef(at);
+  /** The one that has it now. */
+  const here = useRef<string>(undefined);
   /** Which row it was, for when it is deleted. */
   const was = useRef<number>(undefined);
   const field = useRef<{ focus(): void }>(null);
@@ -153,25 +161,39 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
     if (!shown || wanted.current === undefined || !all) return undefined;
     let index = rows.findIndex((r) => r.card.channel.id === wanted.current);
     if (index < 0 && was.current !== undefined && rows.length) index = Math.min(was.current, rows.length - 1);
-    const id = (wanted.current = rows[index]?.card.channel.id);
+    const id = rows[index]?.card.channel.id;
     if (id === undefined) {
+      // One that was just made comes with the next reading of the list.
       if (was.current === undefined) return undefined;
+      wanted.current = undefined;
       const timer = setTimeout(() => field.current?.focus(), 2 * AGAIN_MS);
       return () => clearTimeout(timer);
     }
+    wanted.current = id;
     list.current?.scrollToOffset({ offset: offsetOf(index, rows.length), animated: false });
-    let times = 0;
+    // For as long as it takes: on a slow device the row may be drawn after a second or two. A key of the viewer's ends it.
+    let landed = 0;
     const timer = setInterval(() => {
-      if (wanted.current !== id || ++times > TIMES) return clearInterval(timer);
-      return handles.get(id)?.focus();
+      landed = here.current === id ? landed + 1 : 0;
+      if (wanted.current !== id || landed > LANDED) return clearInterval(timer);
+      return landed ? undefined : handles.get(id)?.focus();
     }, AGAIN_MS);
     return () => clearInterval(timer);
   }, [rows, all, shown, handles]);
+  useEffect(() => {
+    if (!shown) here.current = undefined;
+  }, [shown]);
+  /** Something else than a row has the focus. */
+  const above = () => {
+    here.current = undefined;
+    setStanding(undefined);
+  };
   const page = standing && pages.get(standing.id);
   const focused = page && guideCells(page.lineup.slice(0, CELLS), now)[standing.place];
   useTVEventHandler(({ eventType, eventKeyAction }: { eventType: string; eventKeyAction?: number }) => {
     if (!shown || eventKeyAction === 1) return;
-    wanted.current = undefined;
+    // A key that comes while nothing has the focus yet does not say where the viewer wants to be.
+    if (stands.holds()) wanted.current = undefined;
     if (eventType === 'menu' && focused) go({ name: 'title', id: focused.entry.seriesId ?? focused.entry.id });
   });
   const fits = found && rows.length ? `${rows.length} ${rows.length === 1 ? 'channel fits' : 'channels fit'} “${found.text}”${rows.length === 1 ? '' : ', best first'}` : '';
@@ -181,19 +203,23 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
     play(id, false, { id: channel.id, round, title: channel.title });
   }, [play]);
 
+  const make = () => go({ name: 'edit-channel' });
+
   if (!all) return <Message>{problem || 'Loading…'}</Message>;
-  if (!all.length || (!rows.length && !found)) return <Nothing text="There are no channels yet. “Make a channel from this”, beside a search, or “Start a channel from this”, under More on the page of a movie or show, makes one that fills itself with titles like it." />;
+  if (!all.length || (!rows.length && !found)) return <Nothing text="There are no channels yet. “Make a channel from this”, beside a search, or “Start a channel from this”, under More on the page of a movie or show, makes one that fills itself with titles like it."><Button icon="plus" label="New channel" hint="Makes one from rules, such as its genres" onPress={make} /></Nothing>;
   const changing = standing?.place === CHANGING ? rows.find((r) => r.card.channel.id === standing.id) : undefined;
-  const line = changing ? `Rename or delete ${changing.card.channel.title}` : focused ? facts(focused.name, focused.more, focused.when) : '';
+  const line = changing ? `Rename, change or delete ${changing.card.channel.title}` : focused ? facts(focused.name, focused.more, focused.when) : '';
   return (
     <View style={StyleSheet.absoluteFill}>
       <View style={styles.head}>
         <View style={styles.top}>
           <Text style={type.large}>Channels</Text>
-          <View style={styles.find}>
-            <View style={styles.box}><Field bare handle={field} label="Find a channel" value={text} example="Find a channel, or what is on it" change={setText} onFocus={() => setStanding(undefined)} /></View>
-            {text !== '' && <Button label="Show all" onPress={() => setText('')} />}
-          </View>
+          {/* What lies below reaches further to the right, and Right would lead there. */}
+          <TVFocusGuideView trapFocusRight style={styles.find}>
+            <View style={styles.box}><Field bare handle={field} label="Find a channel" value={text} example="Find a channel, or what is on it" change={setText} onFocus={above} /></View>
+            {text !== '' && <Button label="Show all" onFocus={above} onPress={() => setText('')} />}
+            <Button icon="plus" label="New channel" hint="Makes one from rules, such as its genres" onFocus={above} onPress={make} />
+          </TVFocusGuideView>
         </View>
         <Text style={[type.body, { color: color.text }]} numberOfLines={1}>{line || ' '}</Text>
         <Text style={type.small} numberOfLines={1}>{problem || (found ? fits
@@ -212,6 +238,7 @@ export function Guide({ at, shown }: { at?: string | undefined; shown: boolean }
                   go({ name: 'channel', id });
                 }}
                 onFocus={(place) => {
+                  here.current = id;
                   setStanding({ id, place });
                   if (wanted.current === undefined || wanted.current === id) list.current?.scrollToOffset({ offset: offsetOf(index, rows.length), animated: true });
                 }}

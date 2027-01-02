@@ -6,14 +6,20 @@
  *   node apps/vega/test/device.ts --only pages    signs in, and then only search, channels and My list
  *   node apps/vega/test/device.ts --only own      the same for ratings, what is not of interest, and what was watched
  *   node apps/vega/test/device.ts --only spoken   the same for what a screen reader is given
+ *   node apps/vega/test/device.ts --only rules    the same for a channel from rules, and for narrowing what was found
+ *   node apps/vega/test/device.ts --only row      the same for everything in a row, and for narrowing that
+ *   node apps/vega/test/device.ts --only redirects   the same for a Jellyfin server that sends the app elsewhere
  *   node apps/vega/test/device.ts --stay     starts everything and leaves it to you, until Ctrl+C
  * Needs macOS with the Vega SDK, ffmpeg with libx264 for the videos it plays, and "pnpm install" in apps/vega.
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { MOCK_USER, USER_ID, type MockJellyfin } from '@jellymind/jellyfin-mock';
+import { ringIn } from './ring.ts';
 import { openStand, SECONDS, type Stand } from './stand.ts';
 import { vega, VirtualDevice, wait } from './virtual.ts';
 
@@ -36,10 +42,32 @@ const until = async (what: string, f: () => boolean, seconds = 30) => {
 /** The log of the device from the start of the app. */
 let log = '';
 let screens = 0;
-/** With `moving`, the screen as it is at this moment: a video never stands still, and the controls over it go away. */
+/** The pages of Vega itself and the player's bar have no ring. */
+const WITHOUT_RING: readonly string[] = ['keyboard', 'film-paused', 'where-it-failed'];
+/** How long a busy machine may take until something has the focus. */
+const FOCUS_MS = 15_000;
+/** Where the ring is, once something has the focus. Keys pressed before that go elsewhere. */
+const stood = async (after = '') => {
+  const since = Date.now();
+  for (;;) {
+    const ring = ringIn(await (device as VirtualDevice).picture());
+    if (ring) {
+      if (Date.now() - since > 2000) say(`the focus took ${((Date.now() - since) / 1000).toFixed(1)} s${after}`);
+      return ring;
+    }
+    if (Date.now() - since > FOCUS_MS) throw new Error(`Nothing has the focus${after}`);
+    await wait(150);
+  }
+};
+/**
+ * With `moving`, the screen as it is at this moment: a video never stands still, and the controls over it go away.
+ * Otherwise it waits until something has the focus too, so that the next keys have somewhere to go.
+ */
 const show = async (name: string, moving = false) => {
   const file = `${String(++screens).padStart(2, '0')}-${name}.png`;
-  writeFileSync(join(pictures, file), await (moving ? (device as VirtualDevice).picture() : (device as VirtualDevice).still()));
+  const tv = device as VirtualDevice;
+  if (!moving && !WITHOUT_RING.includes(name)) await stood(` at ${name}`);
+  writeFileSync(join(pictures, file), await (moving ? tv.picture() : tv.still()));
   say(file);
 };
 
@@ -74,6 +102,13 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
   if (o.only === 'pages') return pages(at, tv, press, idOf);
   if (o.only === 'own') return own(mock, tv, press);
   if (o.only === 'spoken') return spoken(mock, tv, press);
+  if (o.only === 'rules') return rules(at, tv, press);
+  if (o.only === 'row') {
+    // Below what was started and what comes next.
+    await press('DOWN DOWN DOWN');
+    return allOfARow(tv, press);
+  }
+  if (o.only === 'redirects') return redirects(at, press);
   await press('DOWN');
   await show('home-first-row');
   // With the usual library, Second Sun was left half way, and so was the first episode of Signal North.
@@ -143,9 +178,20 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
   await press('DOWN SELECT');
   await wait(1000);
   await tv.type('wrong');
+  // Something between the television and Jellyfin sends the sign-in elsewhere.
+  const other = await stranger();
+  mock.elsewhere.set('POST /Users/AuthenticateByName', other.here);
   await press(DONE, 'POST /Users/AuthenticateByName');
+  await until('the sign-in was sent on', () => other.heard.length > 0, 10).catch(() => say('a sign-in is not sent on'));
+  say(`a redirected sign-in: ${other.heard.map((h) => `${h.what}, ${h.password ? 'with' : 'without'} the password`).join('; ') || 'nothing arrived'}`);
+  await wait(800);
+  await show('sign-in-sent-elsewhere');
+  mock.elsewhere.clear();
+  await other.stop();
+  await press('DOWN SELECT', 'POST /Users/AuthenticateByName');
   await wait(800);
   await show('wrong-password');
+  await press('UP');
   await press('SELECT');
   await wait(1000);
   // "Clear" first: down to its row, all the way to the right.
@@ -164,10 +210,12 @@ async function walk(at: Stand, tv: VirtualDevice): Promise<void> {
     await play(mock, tv, press, idOf, suggested);
     await press('BACK');
     await wait(500);
-    await pages(at, tv, press, idOf);
+    await pages(at, tv, press, idOf, suggested === idOf('Winter Observatory'));
     await wait(500);
+    await rules(at, tv, press);
     await spoken(mock, tv, press);
     await own(mock, tv, press);
+    await redirects(at, press);
     tokenStaysOut(mock);
   }
 
@@ -202,8 +250,8 @@ function tokenStaysOut(mock: MockJellyfin): void {
   assert.equal(withIt, 0, 'the log of the device holds the token');
 }
 
-/** Search, the guide, My list and what leads there. Starts on Home, with the suggestion in focus, and ends there. */
-async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: string) => string): Promise<void> {
+/** Search, the guide, My list and what leads there. `saved` says that Winter Observatory is on the list already. Starts on Home, with the suggestion in focus, and ends there. */
+async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: string) => string, saved = false): Promise<void> {
   const { mock } = at;
   /** The titles whose video was asked for, one after the other. */
   const played = (since: number) => {
@@ -238,7 +286,8 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await show('search-result');
   await press('SELECT');
   await wait(1200);
-  await press('RIGHT SELECT RIGHT SELECT');
+  // On some days it is the suggestion that was saved from Home. A second press would take it off the list.
+  await press(saved ? 'RIGHT RIGHT SELECT' : 'RIGHT SELECT RIGHT SELECT');
   await wait(1200);
   await show('saved-from-search');
   await press('BACK');
@@ -355,13 +404,7 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await show('home-after-an-episode');
   // The recommended titles, which are more than fit. The queue is above them, unless its one episode was the one just played.
   await press(!o.only && played(since)[0] === 'Frost Line' ? 'DOWN' : 'DOWN DOWN');
-  await press(Array(12).fill('RIGHT').join(' '));
-  await show('end-of-a-row');
-  await press('SELECT');
-  await wait(1000);
-  await show('see-all');
-  await press('DOWN RIGHT');
-  await show('see-all-further-down');
+  await allOfARow(tv, press);
   await press('BACK');
   await wait(800);
   await show('back-at-the-end-of-the-row');
@@ -375,6 +418,32 @@ async function pages(at: Stand, tv: VirtualDevice, press: Press, idOf: (name: st
   await press('BACK');
 }
 
+/** Everything in a row, narrowed down and whole again. Starts in the row, and ends on the page with all of it. */
+async function allOfARow(tv: VirtualDevice, press: Press): Promise<void> {
+  await press(Array(12).fill('RIGHT').join(' '));
+  await show('end-of-a-row');
+  await press('SELECT');
+  await wait(1000);
+  await show('see-all');
+  await press('DOWN RIGHT');
+  await show('see-all-further-down');
+  // Only some of them, by more words.
+  await press('UP UP');
+  await press('SELECT');
+  await wait(1000);
+  await tv.type('comedy');
+  await tv.press(DONE);
+  await wait(2500);
+  await show('see-all-narrowed');
+  await press('DOWN');
+  await show('see-all-part-of-it');
+  await press('UP');
+  await show('see-all-narrow-again');
+  await press('DOWN');
+  await press('SELECT');
+  await wait(1500);
+  await show('see-all-without-it');
+}
 /** A channel from a search, with another name, and its end. Starts on a search with results, in the first of them, and ends beside its text. */
 async function ownChannel(tv: VirtualDevice, press: Press): Promise<void> {
   await press('UP RIGHT');
@@ -394,7 +463,16 @@ async function ownChannel(tv: VirtualDevice, press: Press): Promise<void> {
   await tv.press(DONE);
   await wait(2000);
   await show('own-channel-renamed');
+  // What it starts from stays. How much joins it, and what does not, can be changed.
   await press('DOWN SELECT');
+  await wait(1500);
+  await show('own-channel-fills-itself');
+  await press('DOWN DOWN DOWN SELECT');
+  await show('own-channel-leave-out');
+  await press('BACK');
+  await wait(500);
+  await show('own-channel-again');
+  await press('RIGHT SELECT');
   await wait(500);
   await show('own-channel-question');
   await press('SELECT');
@@ -405,7 +483,8 @@ async function ownChannel(tv: VirtualDevice, press: Press): Promise<void> {
   await show('guide-with-the-new-name');
   await press('RIGHT RIGHT RIGHT RIGHT SELECT');
   await wait(1000);
-  await press('DOWN SELECT');
+  await stood();
+  await press('DOWN RIGHT SELECT');
   await wait(500);
   await press('RIGHT SELECT');
   await wait(2000);
@@ -413,6 +492,151 @@ async function ownChannel(tv: VirtualDevice, press: Press): Promise<void> {
   await show('guide-after-deleting');
   await press('BACK');
   await wait(800);
+}
+
+/**
+ * A channel from rules, changed and deleted again, and a search that leaves things out and is narrowed down. Starts on
+ * Home, with the suggestion in focus, and ends there.
+ */
+async function rules(at: Stand, tv: VirtualDevice, press: Press): Promise<void> {
+  /** One key until it leads no further. */
+  const along = async (key: string, most = 5) => {
+    for (let was = await stood(), i = 0; i < most; i++) {
+      await press(key);
+      await wait(200);
+      const now = await stood();
+      if (now.x === was.x && now.y === was.y) return;
+      was = now;
+    }
+  };
+  const before = (await at.channels()).length;
+  await press('LEFT DOWN DOWN SELECT');
+  await wait(2500);
+  await stood();
+  await press('UP');
+  await along('RIGHT');
+  await show('guide-new-channel');
+  await press('SELECT');
+  await wait(1000);
+  await show('rules');
+  await press('DOWN RIGHT RIGHT SELECT');
+  await show('rules-type');
+  // Back to the line, and from there Select leads to its choices: Comedy, and Drama below it.
+  await press('LEFT LEFT DOWN SELECT');
+  await press('DOWN RIGHT SELECT DOWN SELECT');
+  await show('rules-genres');
+  await press('LEFT LEFT DOWN SELECT');
+  await press('DOWN RIGHT SELECT');
+  await show('rules-leave-out');
+  await press('LEFT LEFT DOWN');
+  await show('rules-year');
+  await press('DOWN');
+  await show('rules-rating');
+  // Every film left is as long as the others, so there is no line for that.
+  await press('DOWN SELECT');
+  await wait(500);
+  await show('rules-unwatched');
+  await press('DOWN DOWN');
+  await wait(500);
+  await show('rules-save');
+  await press('SELECT');
+  await wait(3500);
+  await show('guide-with-rules');
+  const made = (await at.channels()).filter((c) => c.rules);
+  say(`kept: ${JSON.stringify(made.map(({ title, rules: r, notGenres, unwatched }) => ({ title, rules: r, notGenres, unwatched })))}`);
+  assert.equal((await at.channels()).length, before + 1);
+  assert.deepEqual(made.map((c) => [c.rules?.type, c.rules?.genres, c.rules?.anyGenre, c.notGenres, c.unwatched]), [['Movie', ['Comedy', 'Drama'], true, ['Romance'], true]]);
+  await press('RIGHT RIGHT RIGHT RIGHT SELECT');
+  await wait(1000);
+  await show('rules-own-channel');
+  await press('DOWN SELECT');
+  await wait(1000);
+  await show('rules-change');
+  await press('DOWN RIGHT SELECT');
+  await wait(500);
+  await show('rules-changed');
+  // Without saving, nothing of that stays.
+  await press('BACK');
+  await show('rules-not-saved', true);
+  await stood();
+  assert.equal((await at.channels()).find((c) => c.rules)?.rules?.type, 'Movie');
+  await press('RIGHT SELECT');
+  await wait(500);
+  await stood();
+  await press('RIGHT SELECT');
+  await wait(2500);
+  await show('guide-after-deleting-rules');
+  assert.equal((await at.channels()).length, before);
+  await press('BACK');
+  await wait(800);
+  await stood();
+
+  await press('LEFT DOWN SELECT');
+  await wait(800);
+  await press('SELECT');
+  await wait(1000);
+  await tv.type('movies without romance or mara voss and not too dark');
+  await tv.press(DONE);
+  await wait(3000);
+  await show('search-leaving-out');
+  await press('DOWN RIGHT');
+  await show('search-left-out-part');
+  await press('UP');
+  await along('RIGHT');
+  await show('search-narrow');
+  await press('SELECT');
+  await wait(1000);
+  await tv.type('comedy');
+  await tv.press(DONE);
+  await wait(2500);
+  await show('search-narrowed');
+  await press('DOWN RIGHT SELECT');
+  await wait(2500);
+  await show('search-less-left-out');
+  await press('BACK');
+  await wait(800);
+  await stood();
+}
+
+/** Another server than the one the app was told of. What comes here is counted, and never written down. */
+async function stranger(): Promise<{ here: string; heard: { what: string; token: boolean; password: boolean }[]; stop(): Promise<void> }> {
+  const heard: { what: string; token: boolean; password: boolean }[] = [];
+  const server = createServer((req, res) => {
+    const parts: Buffer[] = [];
+    req.on('data', (d: Buffer) => parts.push(d)).on('end', () => {
+      const [path, query] = (req.url ?? '').split('?');
+      heard.push({ what: `${req.method} ${path}`, token: /token/i.test(req.headers.authorization ?? '') || /api_?key=/i.test(query ?? ''), password: /"Pw"/.test(Buffer.concat(parts).toString('utf8')) });
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"Items":[],"TotalRecordCount":0}');
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  return {
+    // As the device sees this machine. Another port is another server.
+    here: `http://10.0.2.2:${(server.address() as AddressInfo).port}`, heard,
+    stop: () => new Promise((done) => {
+      server.closeAllConnections();
+      server.close(() => done());
+    }),
+  };
+}
+/** Whether the sign-in goes along when Jellyfin answers a read with a redirect. Starts on Home and ends there. */
+async function redirects({ mock }: Stand, press: Press): Promise<void> {
+  const other = await stranger();
+  try {
+    mock.elsewhere.set('GET /Items', other.here);
+    await press('RIGHT SELECT', 'GET /Items');
+    await until('the app went where it was sent', () => other.heard.length > 0, 10).catch(() => say('the app does not go where it is sent'));
+    await wait(1500);
+    await show('sent-elsewhere', true);
+    say(`redirected reads: ${other.heard.map((h) => `${h.what}, ${h.token ? 'with' : 'without'} the sign-in`).join('; ') || 'none arrived'}`);
+    assert(!other.heard.some((h) => h.token), 'the sign-in was sent along to another server');
+  } finally {
+    mock.elsewhere.clear();
+    await other.stop();
+  }
+  await press('BACK');
+  await wait(800);
+  await stood();
 }
 
 /** What the viewer thinks of titles. Starts on Home, with the suggestion in focus, and ends there with nothing watched any more. */

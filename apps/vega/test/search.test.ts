@@ -9,21 +9,21 @@ const card = (id: string): Card => ({ id, type: 'Movie', title: id, genres: [], 
 const answer = (more: Partial<Answer> = {}): Answer => ({ titles: [{ card: card('found') }], episodes: [], meaning: true, sure: true, plan: EMPTY_PLAN, ...more });
 
 let able: IndexState | Error;
-let asked: { text: string; signal: AbortSignal; plan?: QueryPlan | undefined; ok(a: Answer): void; no(e: Error): void }[];
+let asked: { text: string; signal: AbortSignal; plan?: QueryPlan | undefined; before?: QueryPlan | undefined; ok(a: Answer): void; no(e: Error): void }[];
 let thought: typeof asked;
 let search: Search;
 beforeEach(() => {
   vi.useFakeTimers();
   able = { items: 10, usable: true, llm: true };
   [asked, thought] = [[], []];
-  const later = <T>(list: typeof asked) => (text: string, signal: AbortSignal, plan?: QueryPlan) => new Promise<T>((ok, no) => list.push({ text, signal, plan, ok: ok as never, no }));
+  const later = <T>(list: typeof asked) => (text: string, signal: AbortSignal, how: { plan?: QueryPlan | undefined; before?: QueryPlan | undefined } = {}) => new Promise<T>((ok, no) => list.push({ text, signal, ...how, ok: ok as never, no }));
   const seeker: Seeker = {
     here: (text) => (text.includes('nothing') ? [] : [{ card: card(`here ${text}`) }]),
     able: async () => {
       if (able instanceof Error) throw able;
       return able;
     },
-    ask: later(asked), think: later(thought),
+    ask: later(asked), think: (text, signal, before) => later<Answer | undefined>(thought)(text, signal, { before }),
   };
   search = new Search(seeker);
 });
@@ -152,4 +152,56 @@ it('looks again without a part of what it understood, and with all of it when th
   expect(asked[2]?.signal.aborted).toBe(true);
   await wait(0);
   expect(asked[3]?.plan).toBeUndefined();
+});
+it('shows what is left out, each to be taken away, and says what could not be', async () => {
+  const plan: QueryPlan = { ...EMPTY_PLAN, avoid: ['dark'], filters: { ...EMPTY_PLAN.filters, notGenres: ['Horror'], notPeople: ['Ada Marsh'] } };
+  search.look('no horror, not too dark, without ada marsh', true);
+  await wait(0);
+  asked[0]?.ok(answer({ plan }));
+  await wait(0);
+  const { chips, how } = search.state();
+  expect(chips.map((c) => c.label)).toEqual(['Not Horror', 'Not with Ada Marsh', 'Less dark']);
+  expect(how).not.toContain('Could not');
+  search.without(chips[0]?.without as QueryPlan);
+  await wait(0);
+  expect(asked[1]).toMatchObject({ plan: { avoid: ['dark'], filters: { notGenres: [], notPeople: ['Ada Marsh'] } } });
+  // A server that cannot tell what is dark: the plan comes back without it, so there is no such chip.
+  asked[1]?.ok(answer({ plan: { ...plan, avoid: [], filters: { ...plan.filters, notGenres: [] } }, unmet: ['dark'], meaning: false }));
+  await wait(0);
+  expect(search.state().chips.map((c) => c.label)).toEqual(['Not with Ada Marsh']);
+  expect(search.state().how).toMatch(/^Could not leave out dark\. These fit everything/);
+});
+it('adds more words to what was asked, with the language model too', async () => {
+  const plan: QueryPlan = { ...EMPTY_PLAN, filters: { ...EMPTY_PLAN.filters, genres: ['Thriller'] } };
+  // There is nothing to add to yet.
+  search.narrow('unwatched');
+  search.look('thrillers', true);
+  expect(search.narrows).toBe(false);
+  await wait(0);
+  asked[0]?.ok(answer({ plan }));
+  await wait(0);
+  expect(search.narrows).toBe(true);
+  search.narrow(' the quiet ones ');
+  expect(search.state()).toMatchObject({ text: 'thrillers', phase: 'done', how: 'Searching…' });
+  await wait(0);
+  expect(asked[1]).toMatchObject({ text: 'the quiet ones', before: plan });
+  const narrower = { ...plan, semanticQuery: 'quiet' };
+  asked[1]?.ok(answer({ plan: narrower, sure: false, titles: [{ card: card('one') }] }));
+  await wait(0);
+  expect(thought[0]).toMatchObject({ text: 'the quiet ones', before: plan });
+  thought[0]?.ok(undefined as never);
+  await wait(0);
+  expect(ids()).toEqual(['one']);
+  // And more on top of that.
+  search.narrow('short');
+  await wait(0);
+  expect(asked[2]).toMatchObject({ before: narrower });
+  asked[2]?.no(Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
+  await wait(0);
+  expect(ids()).toEqual(['one']);
+  expect(search.state().how).toBe('Your JellyMind server could not be reached, so this is not narrowed down');
+  // The same text once more is the whole search again.
+  search.look('thrillers', true);
+  await wait(0);
+  expect(asked[3]?.before).toBeUndefined();
 });

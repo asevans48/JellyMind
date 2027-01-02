@@ -1,13 +1,20 @@
 import { createContext, useContext, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { findNodeHandle, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { FocusManager } from '@amazon-devices/react-native-kepler';
+import { backTo, Standing } from '../logic/standing.ts';
 import { color } from './theme.ts';
 
 type Spot = RefObject<View | null>;
-const ScreenContext = createContext<{ stood(spot: Spot): void; there(spot: Spot): () => void } | undefined>(undefined);
+interface PageSpots { stood(spot: Spot): void; there(spot: Spot, first: boolean): () => void }
+const ScreenContext = createContext<PageSpots | undefined>(undefined);
+
+/** What the remote stands on, on any page. */
+export const standing = new Standing<PageSpots>();
 
 /** Vega needs a moment to lay a screen out before something on it can take the focus. */
 const SETTLE_MS = 60;
+/** A page looks this often whether something has the focus, and acts when twice in a row nothing had. By then whatever was on its way has landed. */
+const LOOK_MS = 250;
 
 const goTo = (spot: View | null | undefined) => {
   const tag = spot && findNodeHandle(spot);
@@ -24,20 +31,21 @@ export function Screen({ shown, children }: { shown: boolean; children: ReactNod
   // While a page goes and comes, Vega puts the focus on things nobody chose. Those do not count.
   const settled = useRef(true);
   if (!shown) settled.current = false;
-  /** What the page has, the oldest first. */
-  const spots = useRef(new Set<Spot>());
-  const page = useMemo(() => ({
-    there: (spot: Spot) => {
-      spots.current.add(spot);
+  /** What the page has, the oldest first, and whether the page begins with it. */
+  const spots = useRef(new Map<Spot, boolean>());
+  const page = useMemo((): PageSpots => ({
+    there: (spot, first) => {
+      spots.current.set(spot, first);
       return () => void spots.current.delete(spot);
     },
-    stood: (spot: Spot) => {
+    stood: (spot) => {
       if (settled.current) last.current = spot;
     },
   }), []);
   useEffect(() => {
     if (!shown) {
       covered.current = true;
+      standing.leave(page);
       return undefined;
     }
     if (!covered.current) return undefined;
@@ -45,10 +53,21 @@ export function Screen({ shown, children }: { shown: boolean; children: ReactNod
     const timer = setTimeout(() => {
       settled.current = true;
       // What had it can be gone, by what was done on the other page.
-      goTo(last.current && (last.current.current ?? [...spots.current].find((s) => s.current)?.current));
+      if (last.current) goTo(backTo(last.current, spots.current)?.current);
     }, SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [shown]);
+  }, [shown, page]);
+  // On a slow device the focus can be sent before there is anything to take it, or what had it is made anew. Then the
+  // remote would stand on nothing, and no key would ever help.
+  useEffect(() => {
+    if (!shown) return undefined;
+    let lost = 0;
+    const timer = setInterval(() => {
+      lost = standing.holds(page) ? 0 : lost + 1;
+      if (lost > 1) goTo(backTo(last.current, spots.current)?.current);
+    }, LOOK_MS);
+    return () => clearInterval(timer);
+  }, [shown, page]);
   return <ScreenContext.Provider value={page}><View style={[StyleSheet.absoluteFill, !shown && styles.away]}>{children}</View></ScreenContext.Provider>;
 }
 
@@ -89,10 +108,12 @@ export function Focusable({ label, hint, about, chosen, onPress, onFocus, onBlur
   // Only once: Vega would come back to it each time the page is shown again.
   const [fresh, setFresh] = useState(first);
   const spot = useRef<View>(null);
+  const begins = useRef(first);
   const page = useContext(ScreenContext);
   const [outside, inside] = useMemo(() => split(style), [style]);
   const described = useId();
-  useEffect(() => (passing ? undefined : page?.there(spot)), [page, passing]);
+  useEffect(() => (passing ? undefined : page?.there(spot, begins.current)), [page, passing]);
+  useEffect(() => () => standing.off(spot), []);
   useImperativeHandle(handle, () => ({ focus: () => goTo(spot.current) }), []);
   return (
     <>
@@ -102,11 +123,13 @@ export function Focusable({ label, hint, about, chosen, onPress, onFocus, onBlur
       onFocus={() => {
         setOn(true);
         setFresh(false);
+        standing.on(spot, passing ? undefined : page);
         if (!passing) page?.stood(spot);
         onFocus?.();
       }}
       onBlur={() => {
         setOn(false);
+        standing.off(spot);
         onBlur?.();
       }}
       style={[outside, grows && on && styles.grown]}

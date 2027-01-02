@@ -57,6 +57,8 @@ interface Reply {
   body?: unknown;
   /** Sent as it is, and not checked against the spec. */
   raw?: { type: string; data?: string | Buffer; file?: string };
+  /** Sends whoever asked on to this address, with their request as it was. */
+  to?: string;
 }
 interface Context {
   /** Undefined for an API key, as on the real server. */
@@ -155,6 +157,8 @@ export class MockJellyfin {
   quickConnect = true;
   /** Media files are only sent once this is done, as from a server whose disk has to wake up. Can be changed. */
   hold: Promise<unknown> | undefined;
+  /** Routes of the spec that are answered with a redirect, and the server it leads to. Can be changed, as when something in between is misled. */
+  readonly elsewhere = new Map<string, string>();
   #server: Server | undefined;
   url = '';
 
@@ -181,7 +185,8 @@ export class MockJellyfin {
 
   async start(port = 0): Promise<this> {
     this.#server = createServer((req, res) => {
-      void this.#respond(req).then(async ({ status, body, raw }) => {
+      void this.#respond(req).then(async ({ status, body, raw, to }) => {
+        if (to) return void res.writeHead(status, { Location: to }).end();
         if (raw?.file && this.hold) await this.hold;
         if (raw?.file) return sendFile(raw.file, raw.type, req.headers.range, res);
         if (raw) return void res.writeHead(status, { 'Content-Type': raw.type }).end(raw.data);
@@ -295,6 +300,8 @@ export class MockJellyfin {
       const route = `${method} ${matched.template}`;
       this.requests.push({ method, route, path: url.pathname, query: Object.fromEntries(url.searchParams), body });
 
+      const elsewhere = this.elsewhere.get(route);
+      if (elsewhere) return { status: 307, to: `${elsewhere}${req.url}` };
       const { Token: token = '', DeviceId: deviceId = 'mock' } = credentials(req.headers.authorization);
       if (!PUBLIC.has(route) && !this.#tokens.has(token)) return { status: 401 };
 

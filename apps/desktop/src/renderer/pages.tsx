@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  addedBy, episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, laterLine, left, progress, related, runtime,
-  DESCENDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Library, type Sort,
+  addedBy, decadeLabel, episodeCode, facts, facetsOf, filterCards, genreList, historyOf, homeRows, laterLine, left, progress, ratingLabel, related, runtime, runtimeLabel, toggled,
+  DESCENDS, KINDS, newSeed, type Card, type Facets, type Filters, type HistoryFilters, type Kind, type Library, type Sort,
 } from '@jellymind/app-logic';
 import type { AiChoice, AiServer, Details, IndexView } from '../api.ts';
 import { announce } from './announce.tsx';
@@ -97,8 +97,6 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
     </div>
   );
 }
-export type Kind = 'all' | 'Movie' | 'Series';
-export const KINDS: [Kind, string][] = [['all', 'All'], ['Movie', 'Movies'], ['Series', 'Shows']];
 
 function Choice({ label, value, options, onChange }: { label: string; value: number | undefined; options: [number, string][]; onChange(v: number | undefined): void }) {
   return (
@@ -114,16 +112,10 @@ const SORTS: Record<Sort, { label: string; up: string; down: string }> = {
   runtime: { label: 'Runtime', up: 'Shortest first', down: 'Longest first' },
 };
 const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
-const RUNTIME_LABELS: Record<number, string> = { 60: '1 hour or less', 90: '1 to 1½ hours', 120: '1½ to 2 hours', 150: '2 to 2½ hours', Infinity: 'Over 2½ hours' };
-/** Ratings have one decimal, so "7.1 – 8" is everything above 7 and up to 8. */
-export const ratingLabel = (r: number | null) => (r === null ? 'Not rated' : r === 1 ? '0 – 1' : `${r - 1}.1 – ${r}`);
-export const decadeLabel = (d: number | null) => (d === null ? 'Not known' : `${d}s`);
-export const runtimeLabel = (r: number | null) => (r === null ? 'Not known' : (RUNTIME_LABELS[r] ?? ''));
 
 type Group = 'watched' | 'letters' | 'genres' | 'decades' | 'ratings' | 'runtimes';
 const NO_FILTERS: Pick<Filters, Group> = { watched: undefined, letters: [], genres: [], decades: [], ratings: [], runtimes: [] };
 const sizeOf = (f: Filters, g: Group): number => (g === 'watched' ? Number(f.watched !== undefined) : (f[g]?.length ?? 0));
-export const toggled = <T,>(list: readonly T[] | undefined, value: T): T[] => (list?.includes(value) ? list.filter((v) => v !== value) : [...(list ?? []), value]);
 
 export function FilterGroup({ title, count, start = true, children }: { title: string; count: number; start?: boolean; children: React.ReactNode }) {
   const [open, setOpen] = useState(start || count > 0);

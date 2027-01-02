@@ -1,10 +1,11 @@
-import { channelFor, entriesAfter, filterCards, historyOf, homeRows, laterLine, newSeed, plain, related, search, settle, tasteOf, type Card, type ChannelDraft, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
+import { channelFor, entriesAfter, facts, filterCards, historyOf, homeRows, laterLine, leavesOut, newSeed, plain, related, search, settle, tasteOf, wordsFor, type Card, type ChannelDraft, type HomeParts, type Library, type ListCard, type Row } from '@jellymind/app-logic';
 import type { JellyfinClient } from '@jellymind/jellyfin';
 import {
   artOf, ask, askAs, ChannelService, inMemory, keepAs, LibraryService, onDevice, RemoteIndex, ServerData, think, titlesFor,
   type Ask, type ChannelCard, type ChannelPage, type ChannelSearch, type Copy, type Details, type KeptFile, type Match,
 } from '@jellymind/viewer';
 import type { Connection } from './connect.ts';
+import { nameOf } from './editor.ts';
 import { openFilm, type Film, type Moment, type OnAir } from './film.ts';
 import { Friendly } from './problems.ts';
 import type { Seeker } from './search.ts';
@@ -256,8 +257,18 @@ export class Viewer {
   readonly seeker: Seeker = {
     here: (text) => this.#here(text),
     able: () => this.#index.check(),
-    ask: (text, signal, plan) => ask(this.#index.during(signal), this.#library, text, { plan }),
-    think: (text, signal) => think(this.#index.during(signal), this.#library, text),
+    ask: (text, signal, how) => ask(this.#index.during(signal), this.#library, text, how),
+    think: (text, signal, before) => think(this.#index.during(signal), this.#library, text, before),
+  };
+  /** The same among these titles only, which the page that shows them knows. */
+  seekerIn = (cards: () => readonly Card[]): Seeker => {
+    const within = () => cards().map((c) => c.id);
+    return {
+      here: (text) => search(cards(), text).map((card) => ({ card })),
+      able: () => this.#index.check(),
+      ask: (text, signal, how) => ask(this.#index.during(signal), this.#library, text, { ...how, within: within() }),
+      think: (text, signal, before) => think(this.#index.during(signal), this.#library, text, before, within()),
+    };
   };
   /** By name, genre and description, and by the people of what was looked at. Asks nobody. */
   #here(text: string): Match[] {
@@ -293,9 +304,19 @@ export class Viewer {
     return same?.id ?? this.#channels.save(draft);
   }
   /** One that the viewer may rename and delete, or undefined: not one made for them, nor another viewer's. */
-  own(id: string): { title: string; shared: boolean } | undefined {
+  own(id: string): { title: string; shared: boolean; /** What its rules let on it, and what it leaves out. */ words: string } | undefined {
     const kept = this.#channels.kept().find((c) => c.id === id);
-    return kept && !kept.locked ? { title: kept.title, shared: kept.shared } : undefined;
+    const channel = this.#channels.one(id);
+    return kept && channel && !kept.locked ? { title: kept.title, shared: kept.shared, words: facts(channel.rules && wordsFor(channel.rules), leavesOut(channel)) } : undefined;
+  }
+  /** One of those as it is, to be changed. */
+  draft = (id: string): ChannelDraft | undefined => (this.own(id) ? this.#channels.one(id) : undefined);
+  /** What would be on it now. */
+  preview = (draft: ChannelDraft): Promise<Card[]> => this.#channels.preview(draft);
+  /** Keeps a channel that was made or changed, for everyone when `shared` says so. Answers its id. */
+  async saveChannel(draft: ChannelDraft, shared: boolean): Promise<string> {
+    if (draft.id && !this.#channels.one(draft.id)) throw new Friendly('That channel is not there any more');
+    return this.#channels.save({ ...draft, title: nameOf(draft) }, shared);
   }
   /** Whether a channel is still kept. The guide is read again only a moment after one was deleted. */
   kept = (id: string): boolean => !!this.#channels.one(id);

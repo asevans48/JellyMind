@@ -129,8 +129,9 @@ export class VirtualDevice {
   }
   /** Into the keyboard that is on the screen, and then its last button. */
   async type(text: string): Promise<void> {
-    if (!/^[\w.:-]+$/.test(text)) throw new Error('Only plain letters, digits, dots, colons and dashes');
-    await this.shell(`inputd-cli send_text ${text}`);
+    if (!/^[\w.:-]+(?: [\w.:-]+)*$/.test(text)) throw new Error('Only plain letters, digits, dots, colons, dashes and single spaces');
+    // Letters are still coming when the command is over, and a space pressed meanwhile would stand among them.
+    await this.shell(text.split(' ').map((word) => `inputd-cli send_text ${word}`).join('; sleep 1; inputd-cli button_press KEY_SPACE; sleep 0.3; '));
   }
 
   /** The screen as PNG. */

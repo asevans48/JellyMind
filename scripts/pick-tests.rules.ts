@@ -67,7 +67,7 @@ const PLAYS: readonly Part[] = ['signed-in', 'read-only', 'endings', 'channels',
  */
 export const PARTS: readonly Row<readonly Part[]>[] = [
   // The window
-  ['apps/desktop/src/renderer/channels.tsx', ['channels', 'remote', 'screen-reader'], 'the channels, the guide and the editor; "remote" shares a channel. The console borrows one line of words from it, which "channels" shows'],
+  ['apps/desktop/src/renderer/channels.tsx', ['channels', 'remote', 'screen-reader'], 'the channels, the guide and the editor; "remote" shares a channel.'],
   ['apps/desktop/src/renderer/title-genres.tsx', ['read-only', 'remote', 'screen-reader'], 'genres changed by hand: on this device, on the JellyMind server, and the names of the controls'],
   ['apps/desktop/src/renderer/console.tsx', ['signed-in', 'read-only', 'channels', 'screen-reader'], 'tasks that make a playlist, a list on this device, a channel'],
   ['apps/desktop/src/renderer/connect.tsx', ['signed-in', 'read-only', 'remote', 'screen-reader'], 'each way to sign in, and what is said when it fails'],

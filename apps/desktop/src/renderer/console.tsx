@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ago, genreList, leavesOut, type ListCard } from '@jellymind/app-logic';
+import { ago, genreList, leavesOut, wordsFor, type ListCard } from '@jellymind/app-logic';
 import { STATES } from '@jellymind/agents/outcome';
 import type { Agent, ChannelChange, ChannelPlan, Desk, Entry, ListChange, Task, When } from '@jellymind/agents/types';
 import { api, message } from './bridge.ts';
 import { Art } from './cards.tsx';
-import { wordsFor } from './channels.tsx';
 import { Icon } from './icons.tsx';
 import { titlesOf } from './pages.tsx';
 import { keptIn, useStore } from './store.tsx';

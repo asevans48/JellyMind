@@ -2,7 +2,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FakeEmbedder } from '@jellymind/ai';
-import type { Card } from '@jellymind/app-logic';
+import type { Card, ChannelDraft } from '@jellymind/app-logic';
 import { loadConfig } from '@jellymind/contracts';
 import { CLIPS, MOCK_API_KEY, MOCK_USER, MockJellyfin, USER_ID } from '@jellymind/jellyfin-mock';
 import type { FilePlan } from '@jellymind/jellyfin';
@@ -344,7 +344,7 @@ it('makes one channel from a search, renames it and deletes it', async () => {
   const items = first?.channel.items ?? [];
   expect(items.length).toBeGreaterThan(0);
   expect(found.map((c) => c.id)).toEqual(expect.arrayContaining(items));
-  expect(viewer.own(id)).toEqual({ title: 'Stormy sea', shared: false });
+  expect(viewer.own(id)).toEqual({ title: 'Stormy sea', shared: false, words: '' });
   // Pressed twice it is still one channel, also under another name.
   await viewer.renameChannel(id, '  By the sea ');
   expect(await viewer.channelFrom('stormy sea', found)).toBe(id);
@@ -481,4 +481,41 @@ it('marks as watched on Jellyfin where that may be changed', async () => {
   await viewer.setRating(id, undefined);
   await viewer.setHidden(id, false);
   expect(changesSince(before)).toEqual(['POST /UserPlayedItems/{itemId}', 'DELETE /UserPlayedItems/{itemId}']);
+});
+it('makes a channel from rules, changes it, and says what it leaves out', async () => {
+  const { viewer } = await signedIn(true);
+  const before = mock.writes.length;
+  const draft = { title: '', seed: 5, rules: { type: 'Movie', genres: ['Comedy', 'Thriller'], anyGenre: true }, notGenres: ['Crime'] } as const satisfies ChannelDraft;
+  const there = (await viewer.preview(draft)).map((c) => c.title);
+  expect(there).toEqual(expect.arrayContaining(['Night Ferry', 'Spare Keys']));
+  expect(there).not.toContain('Late Shift');
+  const id = await viewer.saveChannel(draft, false);
+  const card = (await viewer.channels()).find((c) => c.channel.id === id);
+  expect(card).toMatchObject({ count: there.length, channel: { title: 'Movies · Comedy or Thriller', notGenres: ['Crime'] } });
+  expect(viewer.own(id)).toEqual({ title: 'Movies · Comedy or Thriller', shared: false, words: 'Movies · Comedy or Thriller · Not Crime' });
+
+  const now = viewer.draft(id) as ChannelDraft;
+  expect(await viewer.saveChannel({ ...now, title: 'Laughs', notGenres: [] }, true)).toBe(id);
+  expect(viewer.own(id)).toEqual({ title: 'Laughs', shared: true, words: 'Movies · Comedy or Thriller' });
+  expect((await viewer.channel(id, 4))?.titles.map((t) => t.title)).toContain('Late Shift');
+  await viewer.removeChannel(id);
+  // Deleted elsewhere while it was being changed.
+  await expect(viewer.saveChannel(now, false)).rejects.toThrow('not there any more');
+  expect(viewer.draft(id)).toBeUndefined();
+  expect(changesSince(before)).toEqual([]);
+});
+it('narrows what a list shows, by more words', async () => {
+  const { viewer } = await signedIn(true);
+  const list = viewer.titles().filter((c) => c.genres.includes('Drama') || c.genres.includes('Comedy'));
+  const among = viewer.seekerIn(() => list);
+  const { signal } = new AbortController();
+  const films = await among.ask('movies, no romance', signal);
+  const titles = films.titles.map((m) => m.card);
+  expect(titles.length).toBeGreaterThan(0);
+  for (const c of titles) expect([c.type, c.genres.includes('Romance'), list.some((l) => l.id === c.id)]).toEqual(['Movie', false, true]);
+  const short = (await among.ask('under 100 minutes', signal, { before: films.plan })).titles.map((m) => m.card);
+  expect(short.length).toBeLessThan(titles.length);
+  expect(titles.map((c) => c.id)).toEqual(expect.arrayContaining(short.map((c) => c.id)));
+  expect(among.here('spare').map((m) => m.card.title)).toEqual(['Spare Keys']);
+  expect(among.here('night ferry')).toEqual([]);
 });
