@@ -144,15 +144,19 @@ For a stick with Vega OS, Amazon's newer system. Older ones run Fire OS and cann
 [Amazon's Vega tools](https://developer.amazon.com/docs/vega/latest/) and an Amazon developer account (free), with the stick on the same home network,
 and the JellyMind server running beside Jellyfin. `<stick>` is the stick's address: Settings, My Fire TV, About, Network.
 
-The build and the log command were tried, the log on Amazon's virtual Fire TV. The menus, `devmode`, `connect` and installing on a real
-stick were not, as none was at hand: they are from [Amazon's](https://developer.amazon.com/docs/vega/2.0/developer-mode)
-[pages](https://developer.amazon.com/docs/vega/2.0/vda-over-tcpip) and the tools' own help.
+The build was tried, and on Amazon's virtual Fire TV also `run-app`, `install-app`, `launch-app` and the log command. The menus, `devmode`,
+`connect` and anything on a real stick were not, as none was at hand: they are from
+[Amazon's](https://developer.amazon.com/docs/vega/2.0/developer-mode) [pages](https://developer.amazon.com/docs/vega/2.0/vda-over-tcpip) and the
+tools' own help.
+
+**Is the package built already?** Then leave out step 1, and in step 4 use its file instead of `apps/vega/build/…`: `out/stick/JellyMind-tv.vpkg` is
+the app, and `out/stick/JellyMind-tv-with-web-trial.vpkg` the same with a [web page trial](#the-web-trial). They are on the machine that built them and not in Git.
 
 1. **Build it**, in this folder:
 
    ```sh
    source ~/vega/env
-   pnpm install
+   npx -y pnpm@12.31.0 install
    npx -y pnpm@12.31.0 install --frozen-lockfile --dir apps/vega
    npx -y pnpm@12.31.0 --dir apps/vega run build
    ```
@@ -161,7 +165,7 @@ stick were not, as none was at hand: they are from [Amazon's](https://developer.
    Go back, open Developer options, then Developer Mode, then Continue. It shows a code that is good for five minutes. On the Mac:
 
    ```sh
-   vega devmode login                       # opens the browser
+   vega devmode login                       # gives an address and a code to sign in with, in the browser
    vega devmode enable-device --code <code>
    ```
 
@@ -176,18 +180,42 @@ stick were not, as none was at hand: they are from [Amazon's](https://developer.
    vega run-app apps/vega/build/armv7-release/vega_armv7.vpkg com.jellymind.tv.main -d <stick>:5555
    ```
 
-   For a newer version, build again and repeat the last line.
+   For a newer version, build again and put it over the old one. `run-app` would take the old one away first, and the sign-in and server address with it:
+
+   ```sh
+   vega device install-app -d <stick>:5555 -p apps/vega/build/armv7-release/vega_armv7.vpkg
+   vega device launch-app -d <stick>:5555 -a com.jellymind.tv.main
+   ```
 5. **In the app**, type the address of the JellyMind server, not Jellyfin's: that of the PC it runs on, with port 8765 unless you changed it, such as
    `192.168.1.10:8765`. Then sign in with the code, or with your Jellyfin name and password. It starts in read-only mode, like the other apps.
+
+### The web trial
+
+To find out whether YouTube can be watched inside the app. Install the app first and sign in. Then put the trial over it. Your sign-in stays:
+
+```sh
+vega device install-app -d <stick>:5555 -p out/stick/JellyMind-tv-with-web-trial.vpkg
+vega device launch-app -d <stick>:5555 -a com.jellymind.tv.main
+```
+
+- **Open it:** Web, the last in the menu on the left, then `https://www.youtube.com/`. The page does not show where you are. Press Down once and Select,
+  and the keyboard opens. Type a title, then "Go". On the results, Down, Down, Left and Select start the first video.
+- **Play it for a minute.** Does the picture keep moving? Is there sound? On the virtual Fire TV every video stopped after a few pictures, so this is the question.
+- **Press Back** until you are in JellyMind again. Does that work, also while the video plays? If the picture freezes, start the app again with the last line above.
+
+To go back to the app without it, use the same two lines with `out/stick/JellyMind-tv.vpkg`.
+
+### What is in it
 
 **In the menu on the left**, besides Home:
 
 - **Search.** Select opens the keyboard, whose microphone button also takes speech. The page says which kind of search it was: while the JellyMind
   server is away, only titles, genres and descriptions are searched. What it understood stands above the results, such as "Under 2 hours": Select takes
-  that part away. "Make a channel from this", beside what you typed, makes a channel of titles like those it found.
-- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, search
-  for something, or open the page of a movie or show, then "More" and "Start a channel from this". At the end of the row of a channel of yours is a button
-  to rename or delete it. What plays on it is changed on the computer.
+  that part away. "Make a channel from this", beside what you typed, makes a channel of titles like those it found, and "Narrow these down" keeps only those
+  that fit more words.
+- **Channels.** What each channel plays now and next. Select plays it, and it goes on with the next title by itself. To make one, press
+  "New channel" and choose its type, genres and what to leave out, or search for something, or open the page of a movie or show, then "More" and "Start a
+  channel from this". At the end of the row of a channel of yours is a button to rename, change or delete it. Titles are picked by hand on the computer.
 - **My list.** What you saved, your Watch later queue in its order, and your playlists and collections. To take something off, open it and press the same
   button again. Jellyfin does not let a signed-in app list its playlists, so of those only the ones made in JellyMind are here.
 - **Account.** Who is signed in, the titles you are not interested in (open one to have it suggested again), your watch history (Select takes a title out of it, the menu button opens

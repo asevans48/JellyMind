@@ -1632,8 +1632,17 @@ commit 8384079, not merged), on the virtual device only. Pictures in `out/web-sp
   the virtual device has software Widevine only), the screen reader in pages, memory on a stick (the
   app went from about 107 MB to over 200, with another 160 for the page).
 
-Next, when the owner has the stick in hand: install that branch's build, open Web, youtube.com, play one
+Next, when the owner has the stick in hand: install the trial's package, open Web, youtube.com, play one
 video. If it plays, a small version is worth building; if it stalls as here, the idea is dropped.
+
+Made ready for that on 2027-01-02: the trial was brought up to main on a local branch, `trial/fire-tv-web`
+(8377dbd, not for merging, and the one to install; 8384079 is the older state). Its test build had asked
+an address of the virtual device's host for scripts to run and told it of every page; that is taken out,
+since on a home network the address could be anyone's. Two packages lie in `out/stick/` on the Mac that
+built them: the app, and the app with the trial. They have the same app id. Put one over the other with
+`vega device install-app` and `launch-app`: the sign-in and the server's address stay, in both directions
+(tried on the virtual device). `vega run-app` takes the old app away first, and the sign-in with it, so
+it is only for the first install; the README said otherwise until then. No video was played.
 
 Seen twice on the virtual device, 2026-12-31, both times while other heavy work ran on the same Mac: back
 from the page that renames or deletes a channel, the guide had no focus, and the walk's next keys went
